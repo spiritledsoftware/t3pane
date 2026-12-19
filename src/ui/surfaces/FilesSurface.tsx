@@ -4,7 +4,15 @@ import { AsyncResult } from "effect/reactivity";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { truncateText, useGlobalShortcuts, useT3Ui } from "../context.tsx";
-import { KeyHintsBar, QuietAction, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
+import {
+  HighlightedText,
+  KeyHintsBar,
+  QuietAction,
+  SurfaceHeader,
+  ToastStack,
+} from "../components/Primitives.tsx";
+import { fuzzyMatch } from "../fuzzy.ts";
+import { clampHighlightIndices, formatSplitPath } from "../visuals.ts";
 
 export function FilesSurface(props: { readonly focused?: boolean; readonly standalone?: boolean }) {
   const ui = useT3Ui();
@@ -192,11 +200,36 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
             <For each={entries()}>
               {(entry, idx) => {
                 const selected = () => cursorIdx() === idx() || activeFilePath() === entry.path;
+                const treeW = () => (dims().width < 76 ? 22 : 30);
+                const q = () => filter().trim();
+                const maxChars = () => Math.max(10, treeW() - 5);
+                const splitPath = () => formatSplitPath(entry.path, maxChars(), truncateText);
+                const filteredMatch = createMemo(() => {
+                  const query = q();
+                  if (!query) return null;
+                  const max = maxChars();
+                  // Keep trailing basename visible for long paths when filtering
+                  const display =
+                    entry.path.length > max
+                      ? `…${entry.path.slice(-(max - 1))}`
+                      : entry.path;
+                  const fm = fuzzyMatch(query, display);
+                  if (!fm) return { display, indices: [] as number[] };
+                  const indices =
+                    entry.path.length > max
+                      ? fm.indices.filter((i) => i > 0)
+                      : clampHighlightIndices(fm.indices, display.length, max);
+                  return { display, indices };
+                });
+
                 return (
                   <box
+                    flexDirection="row"
                     width="100%"
                     height={1}
-                    paddingLeft={1}
+                    border={selected() ? ["left"] : []}
+                    borderColor={c().accent}
+                    paddingLeft={selected() ? 0 : 1}
                     paddingRight={1}
                     backgroundColor={selected() ? c().sidebarRowActive : undefined}
                     onMouseDown={() => {
@@ -204,9 +237,51 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
                       if (entry.kind === "file") ui.appState.setSelectedFilePath(entry.path);
                     }}
                   >
-                    <text fg={entry.kind === "directory" ? c().accent : c().sidebarForeground}>
-                      {`${ui.fileIcon(entry.path, entry.kind === "directory")} ${truncateText(entry.path, 25)}`}
+                    <text fg={entry.kind === "directory" ? c().accent : c().sidebarMutedForeground} flexShrink={0} wrapMode="none">
+                      {`${ui.fileIcon(entry.path, entry.kind === "directory")} `}
                     </text>
+                    <Show
+                      when={filteredMatch()}
+                      fallback={
+                        <box flexDirection="row" gap={0} flexShrink={1} overflow="hidden">
+                          <Show when={splitPath().dirText}>
+                            <text fg={c().sidebarMutedForeground} flexShrink={0} wrapMode="none">
+                              {splitPath().dirText}
+                            </text>
+                          </Show>
+                          <text
+                            fg={
+                              entry.kind === "directory"
+                                ? c().accent
+                                : selected()
+                                  ? c().text
+                                  : c().sidebarForeground
+                            }
+                            wrapMode="none"
+                          >
+                            {selected() ? <strong>{splitPath().baseText}</strong> : splitPath().baseText}
+                          </text>
+                        </box>
+                      }
+                    >
+                      {(match) => (
+                        <HighlightedText
+                          text={match().display}
+                          indices={match().indices}
+                          fg={
+                            entry.kind === "directory"
+                              ? c().accent
+                              : selected()
+                                ? c().text
+                                : c().sidebarForeground
+                          }
+                          matchFg={
+                            entry.kind === "directory" ? ui.theme().semantic.info : c().accent
+                          }
+                          bold={selected()}
+                        />
+                      )}
+                    </Show>
                   </box>
                 );
               }}

@@ -602,6 +602,10 @@ export const T3UiProvider: ParentComponent<{
       await surfaceManager.openOverlay({ kind: "model-picker" });
       return true;
     }
+    if (trimmed === "/theme") {
+      await surfaceManager.openOverlay({ kind: "theme-picker" });
+      return true;
+    }
     if (trimmed === "/diff") {
       await surfaceManager.openSurface("diff");
       return true;
@@ -689,6 +693,7 @@ export const T3UiProvider: ParentComponent<{
         appState.pushToast(`Send failed: ${String(res.cause)}`, "error");
         return false;
       }
+      appState.pushPromptHistory(trimmed);
       appState.setReplyQuote(null);
       appState.setComposerAttachments([]);
       return true;
@@ -750,6 +755,7 @@ export const T3UiProvider: ParentComponent<{
       appState.pushToast(`Could not start thread: ${String(res.cause)}`, "error");
       return false;
     }
+    appState.pushPromptHistory(trimmed);
     appState.setReplyQuote(null);
     appState.setComposerAttachments([]);
     appState.selectThread(targetProject.environmentId, newThreadId);

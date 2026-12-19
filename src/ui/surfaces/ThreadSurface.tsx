@@ -1,5 +1,10 @@
 import type { KeyBinding, ScrollBoxRenderable, TextareaRenderable } from "@opentui/core";
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
+import {
+  deriveLatestContextWindowSnapshot,
+  keptProviderTurns,
+  latestProviderTurnTokenUsage,
+} from "@t3tools/client-runtime/state/context-window";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { ThreadPendingApproval } from "@t3tools/client-runtime/state/thread-requests";
 import {
@@ -10,6 +15,7 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import { AsyncResult } from "effect/reactivity";
 import path from "node:path";
 import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
@@ -23,12 +29,16 @@ import {
   useT3Ui,
 } from "../context.tsx";
 import {
+  DiffStatPips,
+  HighlightedText,
   QuietAction,
   RailBlock,
+  ShimmerText,
   ToastStack,
   useElapsedClock,
   useSpinnerFrame,
 } from "../components/Primitives.tsx";
+import { fuzzyMatch } from "../fuzzy.ts";
 import {
   computeComposerLines,
   extractBlockFileRef,
@@ -39,6 +49,7 @@ import {
   summarizeWorkItem,
   type TimelineBlock,
 } from "../thread/timeline.ts";
+import { buildContextMeter, clampHighlightIndices, sliceInlineDiff } from "../visuals.ts";
 
 function StreamingAssistantMarkdown(props: {
   readonly threadRef: ScopedThreadRef;
@@ -87,6 +98,7 @@ function StreamingReasoningTrace(props: {
 
 const SLASH_SUGGESTIONS = [
   { cmd: "/model", desc: "Switch model & provider" },
+  { cmd: "/theme", desc: "Preview & switch color theme" },
   { cmd: "/clear", desc: "Start a fresh draft thread" },
   { cmd: "/diff", desc: "Open Diffs pane" },
   { cmd: "/files", desc: "Open Files explorer" },
@@ -179,6 +191,8 @@ export function ThreadSurface(props: {
 
   const [composerFocused, setComposerFocused] = createSignal(true);
   const [composerText, setComposerText] = createSignal("");
+  const [historyCursor, setHistoryCursor] = createSignal<number | null>(null);
+  const [historyDraftBackup, setHistoryDraftBackup] = createSignal("");
   const [blockCursor, setBlockCursor] = createSignal(0);
   const [pendingMotion, setPendingMotion] = createSignal<"[" | "]" | "z" | null>(null);
   const [expandedWorkGroups, setExpandedWorkGroups] = createSignal<ReadonlySet<string>>(new Set());
@@ -188,8 +202,102 @@ export function ThreadSurface(props: {
   const [triggerIndex, setTriggerIndex] = createSignal(0);
   const [secretInputText, setSecretInputText] = createSignal("");
   const [revealSecret, setRevealSecret] = createSignal(false);
+  const [scrolledAboveBottom, setScrolledAboveBottom] = createSignal(false);
   let textareaRef: TextareaRenderable | undefined;
   let scrollboxRef: ScrollBoxRenderable | undefined;
+
+  const syncScrolledAboveBottom = () => {
+    const sb = scrollboxRef;
+    if (!sb || sb.isDestroyed) return;
+    const maxTop = Math.max(0, sb.scrollHeight - sb.viewport.height);
+    setScrolledAboveBottom(maxTop > 1 && sb.scrollTop < maxTop - 1);
+  };
+
+  const scrollTranscriptBy = (delta: number) => {
+    scrollboxRef?.scrollBy(delta);
+    syncScrolledAboveBottom();
+  };
+
+  const applyComposerText = (next: string) => {
+    setComposerText(next);
+    ui.appState.setDraftText(draftKey(), next);
+    if (textareaRef && textareaRef.plainText !== next) {
+      textareaRef.setText(next);
+    }
+  };
+
+  const activeCwd = createMemo(
+    () =>
+      scopedShell()?.thread.worktreePath ??
+      scopedShell()?.project?.workspaceRoot ??
+      ui.activeProject()?.project.workspaceRoot ??
+      null,
+  );
+
+  // Live working-tree diff stat badge (`+add -del`) for statusline (OpenCode / Oh-My-Pi style)
+  const vcsStatusRes = useDynamicAtom(
+    ui.runtime.registry,
+    () => {
+      const envId = threadRef()?.environmentId ?? ui.primaryEnvId();
+      const dir = activeCwd();
+      if (!envId || !dir || !ui.runtime.atoms.vcs?.status) return null;
+      return ui.runtime.atoms.vcs.status({
+        environmentId: envId,
+        input: { cwd: dir, omitWorkingTreeFiles: true },
+      });
+    },
+    AsyncResult.initial(),
+  );
+
+  const workingTreeDelta = createMemo(() => {
+    const r = vcsStatusRes();
+    if (r._tag !== "Success") return null;
+    const wt = r.value.workingTree;
+    if (wt.insertions === 0 && wt.deletions === 0) return null;
+    return {
+      insertions: wt.insertions,
+      deletions: wt.deletions,
+    };
+  });
+
+  // Live context window meter (Claude Code / OpenCode / Codex CLI style)
+  const contextMeter = createMemo(() => {
+    const proj = threadDetail()?.projection;
+    if (!proj) return null;
+    const activeProviderThread =
+      proj.providerThreads.find((pt) => pt.id === proj.thread.activeProviderThreadId) ?? null;
+    const turns = keptProviderTurns(proj);
+    const liveUsage = latestProviderTurnTokenUsage(turns, proj, activeProviderThread);
+    const snap = deriveLatestContextWindowSnapshot(
+      proj.visibleTurnItems,
+      liveUsage,
+      activeProviderThread,
+    );
+    if (!snap) return null;
+    return buildContextMeter(snap.usedTokens, snap.maxTokens ?? null, snap.usedPercentage ?? null, 5);
+  });
+
+  // Live workspace file search when typing `@...` in composer (OpenCode / Claude Code style)
+  const activeAtQuery = createMemo<string | null>(() => {
+    const m = composerText().match(/(?:^|\s)@([^\s]*)$/);
+    return m ? (m[1] ?? "") : null;
+  });
+
+  const atFileSearchRes = useDynamicAtom(
+    ui.runtime.registry,
+    () => {
+      const q = activeAtQuery();
+      if (q === null) return null;
+      const envId = threadRef()?.environmentId ?? ui.primaryEnvId();
+      const dir = activeCwd();
+      if (!envId || !dir || !ui.runtime.atoms.projects?.searchEntries) return null;
+      return ui.runtime.atoms.projects.searchEntries({
+        environmentId: envId,
+        input: { cwd: dir, query: q, limit: 12 },
+      });
+    },
+    AsyncResult.initial(),
+  );
 
   // Keep shared modal mode in sync so SinglePaneShell & global leader chords know INSERT vs NORMAL
   createEffect(() => {
@@ -199,6 +307,14 @@ export function ThreadSurface(props: {
   // Sync composer draft per thread key
   const draftKey = createMemo(
     () => threadRef()?.threadId ?? ui.appState.activeDraft()?.draftId ?? "global",
+  );
+  // Reset prompt history browsing and scroll state ONLY when switching threads/drafts
+  createEffect(
+    on(draftKey, () => {
+      setHistoryCursor(null);
+      setHistoryDraftBackup("");
+      setScrolledAboveBottom(false);
+    }),
   );
   createEffect(() => {
     const key = draftKey();
@@ -267,6 +383,7 @@ export function ThreadSurface(props: {
         if (tick === 0 || !isFocused() || composerFocused()) return;
         setBlockCursor(0);
         scrollboxRef?.scrollTo(0);
+        syncScrolledAboveBottom();
       },
     ),
   );
@@ -321,48 +438,96 @@ export function ThreadSurface(props: {
     });
   }
 
-  // Inline `@` / `/` trigger completions
+  // Inline `@` (workspace files + threads + projects) / `/` trigger completions with fuzzy match indices
   const activeTrigger = createMemo<{
     kind: "/" | "@";
     query: string;
-    items: Array<{ label: string; insert: string; desc?: string }>;
+    items: Array<{
+      label: string;
+      insert: string;
+      desc?: string;
+      matchIndices?: ReadonlyArray<number>;
+    }>;
   } | null>(() => {
     const text = composerText();
     if (text.startsWith("/") && !text.includes("\n") && !text.includes(" ")) {
       const q = text.toLowerCase();
-      const matched = SLASH_SUGGESTIONS.filter((s) => s.cmd.startsWith(q));
+      const matched: Array<{
+        label: string;
+        insert: string;
+        desc?: string;
+        matchIndices?: ReadonlyArray<number>;
+        score: number;
+      }> = [];
+      for (const s of SLASH_SUGGESTIONS) {
+        const fm = q.length > 1 ? fuzzyMatch(q.slice(1), s.cmd.slice(1)) : { score: 0, indices: [] };
+        if (fm) {
+          matched.push({
+            label: s.cmd,
+            insert: s.cmd,
+            desc: s.desc,
+            matchIndices: fm.indices.map((i) => i + 1),
+            score: fm.score,
+          });
+        }
+      }
+      matched.sort((a, b) => b.score - a.score);
       if (matched.length > 0) {
-        return {
-          kind: "/",
-          query: q,
-          items: matched.map((m) => ({ label: m.cmd, insert: m.cmd, desc: m.desc })),
-        };
+        return { kind: "/", query: q, items: matched };
       }
     }
-    const atMatch = text.match(/(?:^|\s)@([^\s]*)$/);
-    if (atMatch) {
-      const q = (atMatch[1] ?? "").toLowerCase();
-      const candidates: Array<{ label: string; insert: string; desc?: string }> = [];
+    const atQuery = activeAtQuery();
+    if (atQuery !== null) {
+      const q = atQuery.trim();
+      const candidates: Array<{
+        label: string;
+        insert: string;
+        desc?: string;
+        matchIndices?: ReadonlyArray<number>;
+      }> = [];
+
+      // 1. Live workspace files & directories first (OpenCode / Claude Code style)
+      const fileRes = atFileSearchRes();
+      if (fileRes._tag === "Success") {
+        for (const entry of fileRes.value.entries.slice(0, 8)) {
+          const icon = ui.fileIcon(entry.path, entry.kind === "directory");
+          const prefix = icon.trim() ? `${icon} ` : "";
+          const label = `${prefix}${entry.path}`;
+          const fm = q ? fuzzyMatch(q, entry.path) : null;
+          candidates.push({
+            label,
+            insert: `@${entry.path}`,
+            desc: entry.kind === "directory" ? "dir" : "file",
+            matchIndices: fm ? fm.indices.map((i) => i + prefix.length) : undefined,
+          });
+        }
+      }
+
+      // 2. Threads & projects as secondary `@` references
       for (const t of ui.allThreads().slice(0, 12)) {
-        if (!q || t.thread.title.toLowerCase().includes(q)) {
+        const fm = q ? fuzzyMatch(q, t.thread.title) : { score: 0, indices: [] };
+        if (fm) {
           candidates.push({
             label: `@${truncateText(t.thread.title, 36)}`,
             insert: `@thread:${t.thread.id}`,
             desc: t.project?.title ?? "thread",
+            matchIndices: clampHighlightIndices(fm.indices, t.thread.title.length, 36, 1),
           });
         }
       }
       for (const p of ui.allProjects().slice(0, 8)) {
-        if (!q || p.project.title.toLowerCase().includes(q)) {
+        const fm = q ? fuzzyMatch(q, p.project.title) : { score: 0, indices: [] };
+        if (fm) {
           candidates.push({
             label: `@${p.project.title}`,
             insert: `@project:${p.project.workspaceRoot}`,
             desc: "project",
+            matchIndices: fm.indices.map((i) => i + 1),
           });
         }
       }
       if (candidates.length > 0) {
-        return { kind: "@", query: q, items: candidates.slice(0, 8) };
+        return { kind: "@", query: q, items: candidates.slice(0, 10) };
       }
     }
     return null;
@@ -374,6 +539,8 @@ export function ThreadSurface(props: {
     const key = draftKey();
     const ok = await ui.sendPrompt({ text, steer: opts?.steer, queue: opts?.queue });
     if (ok) {
+      setHistoryCursor(null);
+      setHistoryDraftBackup("");
       setComposerText("");
       ui.appState.setDraftText(key, "");
       if (textareaRef) textareaRef.clear();
@@ -623,9 +790,54 @@ export function ThreadSurface(props: {
               : cur.replace(/(?:^|\s)@[^\s]*$/, (m) =>
                   m.startsWith(" ") ? ` ${chosen.insert} ` : `${chosen.insert} `,
                 );
-          setComposerText(replaced);
-          ui.appState.setDraftText(draftKey(), replaced);
-          textareaRef?.setText(replaced);
+          applyComposerText(replaced);
+        }
+        return;
+      }
+    }
+
+    // Composer Prompt History Recall (Up on empty or row 0 while browsing; Down on last row)
+    if (
+      composerFocused() &&
+      !trig &&
+      !key.ctrl &&
+      !key.option &&
+      !key.meta &&
+      !key.super &&
+      !key.shift
+    ) {
+      const history = ui.appState.promptHistory();
+      const row = textareaRef?.logicalCursor.row ?? 0;
+      const lastRow = Math.max(0, (textareaRef?.lineCount ?? 1) - 1);
+      if (
+        key.name === "up" &&
+        history.length > 0 &&
+        (composerText().length === 0 || (historyCursor() !== null && row === 0))
+      ) {
+        key.preventDefault();
+        const cur = historyCursor();
+        if (cur === null) {
+          setHistoryDraftBackup(composerText());
+          const nextIdx = history.length - 1;
+          setHistoryCursor(nextIdx);
+          applyComposerText(history[nextIdx]!);
+        } else if (cur > 0) {
+          const nextIdx = cur - 1;
+          setHistoryCursor(nextIdx);
+          applyComposerText(history[nextIdx]!);
+        }
+        return;
+      }
+      if (key.name === "down" && historyCursor() !== null && row >= lastRow) {
+        key.preventDefault();
+        const cur = historyCursor()!;
+        if (cur + 1 < history.length) {
+          const nextIdx = cur + 1;
+          setHistoryCursor(nextIdx);
+          applyComposerText(history[nextIdx]!);
+        } else {
+          setHistoryCursor(null);
+          applyComposerText(historyDraftBackup());
         }
         return;
       }
@@ -666,22 +878,22 @@ export function ThreadSurface(props: {
         key.preventDefault();
         if (motion === "]" && key.name === "]") {
           setBlockCursor((cur) => findNextBlockIndex(blocks, cur, 1, "turn"));
-          scrollboxRef?.scrollBy(6);
+          scrollTranscriptBy(6);
           return;
         }
         if (motion === "[" && key.name === "[") {
           setBlockCursor((cur) => findNextBlockIndex(blocks, cur, -1, "turn"));
-          scrollboxRef?.scrollBy(-6);
+          scrollTranscriptBy(-6);
           return;
         }
         if (motion === "]" && key.name === "t") {
           setBlockCursor((cur) => findNextBlockIndex(blocks, cur, 1, "work-group"));
-          scrollboxRef?.scrollBy(4);
+          scrollTranscriptBy(4);
           return;
         }
         if (motion === "[" && key.name === "t") {
           setBlockCursor((cur) => findNextBlockIndex(blocks, cur, -1, "work-group"));
-          scrollboxRef?.scrollBy(-4);
+          scrollTranscriptBy(-4);
           return;
         }
         if (motion === "z" && key.name === "a") {
@@ -719,26 +931,26 @@ export function ThreadSurface(props: {
       if (!key.ctrl && !key.option && (key.name === "j" || key.name === "down")) {
         key.preventDefault();
         if (total > 0) setBlockCursor((i) => Math.min(total - 1, i + 1));
-        scrollboxRef?.scrollBy(3);
+        scrollTranscriptBy(3);
         return;
       }
       if (!key.ctrl && !key.option && (key.name === "k" || key.name === "up")) {
         key.preventDefault();
         setBlockCursor((i) => Math.max(0, i - 1));
-        scrollboxRef?.scrollBy(-3);
+        scrollTranscriptBy(-3);
         return;
       }
       if (key.ctrl && !key.option && key.name === "d") {
         key.preventDefault();
         const half = Math.max(4, Math.floor(dims().height / 2));
-        scrollboxRef?.scrollBy(half);
+        scrollTranscriptBy(half);
         if (total > 0) setBlockCursor((i) => Math.min(total - 1, i + 2));
         return;
       }
       if (key.ctrl && !key.option && key.name === "u") {
         key.preventDefault();
         const half = Math.max(4, Math.floor(dims().height / 2));
-        scrollboxRef?.scrollBy(-half);
+        scrollTranscriptBy(-half);
         setBlockCursor((i) => Math.max(0, i - 2));
         return;
       }
@@ -746,6 +958,7 @@ export function ThreadSurface(props: {
         key.preventDefault();
         if (total > 0) setBlockCursor(total - 1);
         scrollboxRef?.scrollTo(1_000_000);
+        setScrolledAboveBottom(false);
         return;
       }
 
@@ -1026,20 +1239,28 @@ export function ThreadSurface(props: {
         </box>
       </Show>
 
-      {/* Transcript Scroll Area */}
-      <scrollbox
-        ref={(el) => {
-          scrollboxRef = el;
-        }}
-        flexGrow={1}
-        width="100%"
-        stickyScroll={composerFocused()}
-        stickyStart="bottom"
-        scrollX={false}
-        horizontalScrollbarOptions={{ visible: false }}
-        verticalScrollbarOptions={{ visible: true }}
-        onMouseDown={() => setComposerFocused(false)}
-      >
+      {/* Transcript Scroll Area (relative wrapper anchors floating Jump-to-Latest pill cleanly above docks) */}
+      <box position="relative" flexGrow={1} width="100%">
+        <scrollbox
+          ref={(el) => {
+            scrollboxRef = el;
+          }}
+          flexGrow={1}
+          width="100%"
+          height="100%"
+          stickyScroll={composerFocused()}
+          stickyStart="bottom"
+          scrollX={false}
+          horizontalScrollbarOptions={{ visible: false }}
+          verticalScrollbarOptions={{ visible: true }}
+          onMouseDown={() => {
+            setComposerFocused(false);
+            syncScrolledAboveBottom();
+          }}
+          onMouseScroll={() => {
+            setTimeout(syncScrolledAboveBottom, 0);
+          }}
+        >
         <box
           flexDirection="column"
           width="100%"
@@ -1051,20 +1272,100 @@ export function ThreadSurface(props: {
           <Show
             when={threadRef() !== null}
             fallback={
-              <box flexDirection="column" paddingTop={2} gap={1}>
-                <text fg={c().text}>
-                  <strong>
-                    {ui.appState.activeDraft() ? "New thread" : "T3 Code"}
-                  </strong>
-                </text>
-                <text fg={c().textMuted}>
-                  {ui.appState.activeDraft()
-                    ? `${headerProjectTitle()} · ${ui.appState.workspaceMode()} · ${activeModelLabel()}`
-                    : "Select a thread or start typing below."}
-                </text>
-                <text fg={c().textMuted}>
-                  {"Esc normal · Space leader · g goto · Ctrl+K palette · ? keymap"}
-                </text>
+              <box flexDirection="column" paddingTop={dims().height < 22 ? 0 : 1} gap={1} width="100%">
+                {/* Crisp TUI Welcome Card (inspired by Charm Crush, OpenCode, & Posting) */}
+                <RailBlock railColor={c().accent} bg={c().surfaceRaised} paddingTop={0} paddingBottom={0}>
+                  <box flexDirection="row" justifyContent="space-between" width="100%">
+                    <text fg={c().accent}>
+                      <strong>
+                        {ui.appState.activeDraft() ? `${ui.icons().draft} New Thread` : `${ui.icons().brand} t3pane`}
+                      </strong>
+                    </text>
+                    <text fg={c().textMuted}>
+                      {`${ui.appState.workspaceMode()} · ${activeModelLabel()}`}
+                    </text>
+                  </box>
+                  <box flexDirection="row" gap={2} flexWrap="wrap">
+                    <text fg={c().text} wrapMode="none">
+                      {headerProjectTitle()}
+                    </text>
+                    <Show when={branchBadge()}>
+                      <text fg={c().accent} wrapMode="none">
+                        {`${ui.icons().branch} ${branchBadge()}`}
+                      </text>
+                    </Show>
+                  </box>
+                  <Show when={activeCwd()}>
+                    <text fg={c().textMuted}>{truncateText(activeCwd()!, Math.max(24, paneWidth() - 8))}</text>
+                  </Show>
+                </RailBlock>
+
+                {/* Quick-Start Actions */}
+                <Show when={dims().height >= 16}>
+                  <box flexDirection="row" gap={3} flexWrap="wrap" paddingLeft={1}>
+                    <QuietAction
+                      keyHint="SPC t"
+                      label="Switch thread"
+                      onPress={() => void ui.surfaceManager.openOverlay({ kind: "thread-switcher" })}
+                    />
+                    <QuietAction
+                      keyHint="SPC f"
+                      label="Open file"
+                      onPress={() => void ui.surfaceManager.openOverlay({ kind: "file-picker" })}
+                    />
+                    <QuietAction
+                      keyHint="g d"
+                      label="Diffs"
+                      onPress={() => void ui.dispatchCommand("diff.toggle")}
+                    />
+                    <QuietAction
+                      keyHint="SPC m"
+                      label="Model"
+                      onPress={() => void ui.dispatchCommand("modelPicker.toggle")}
+                    />
+                    <QuietAction
+                      keyHint="?"
+                      label="Keymap"
+                      onPress={() => void ui.dispatchCommand("keymap.open")}
+                    />
+                  </box>
+                </Show>
+
+                {/* Recent Threads Quick-Jump when not in a draft */}
+                <Show when={!ui.appState.activeDraft() && ui.allThreads().length > 0 && dims().height >= 20}>
+                  <box flexDirection="column" gap={0} paddingLeft={1}>
+                    <text fg={c().textMuted}>
+                      <strong>Recent threads</strong>
+                    </text>
+                    <For each={ui.allThreads().slice(0, 5)}>
+                      {(entry) => {
+                        const b = () => resolveThreadStatusBadge(entry.thread, ui.icons());
+                        return (
+                          <box
+                            flexDirection="row"
+                            justifyContent="space-between"
+                            width="100%"
+                            onMouseDown={() =>
+                              ui.appState.selectThread(entry.environmentId, entry.thread.id)
+                            }
+                          >
+                            <box flexDirection="row" gap={0} flexShrink={1} overflow="hidden">
+                              <text fg={toneColor(ui.theme(), b().tone)} flexShrink={0} wrapMode="none">
+                                {`${b().icon} `}
+                              </text>
+                              <text fg={c().text} wrapMode="none">
+                                {truncateText(entry.thread.title, Math.max(18, paneWidth() - 22))}
+                              </text>
+                            </box>
+                            <text fg={c().textMuted} flexShrink={0} wrapMode="none">
+                              {formatRelativeTime(entry.thread.updatedAt)}
+                            </text>
+                          </box>
+                        );
+                      }}
+                    </For>
+                  </box>
+                </Show>
               </box>
             }
           >
@@ -1121,22 +1422,30 @@ export function ThreadSurface(props: {
                           width="100%"
                           onMouseDown={() => toggleBlockFold(block)}
                         >
-                          <text
-                            fg={
-                              isActiveWork()
-                                ? ui.theme().semantic.info
-                                : isBlockSelected()
-                                  ? c().text
-                                  : c().textMuted
+                          <Show
+                            when={isActiveWork()}
+                            fallback={
+                              <text
+                                fg={isBlockSelected() ? c().text : c().textMuted}
+                                wrapMode="none"
+                              >
+                                {`${expanded() ? ui.icons().chevronDown : ui.icons().chevronRight} ${ui.icons().done} ${block.items.length} step${block.items.length === 1 ? "" : "s"} (${formatDuration(dur)})${digest() ? ` · ${digest()}` : ""}`}
+                              </text>
                             }
-                            wrapMode="none"
                           >
-                            {`${expanded() ? ui.icons().chevronDown : ui.icons().chevronRight} ${
-                              isActiveWork()
-                                ? `${spinner()} Working (${block.items.length})`
-                                : `${ui.icons().done} ${block.items.length} step${block.items.length === 1 ? "" : "s"} (${formatDuration(dur)})`
-                            }${digest() ? ` · ${digest()}` : ""}`}
-                          </text>
+                            <box flexDirection="row" gap={0} flexShrink={1} overflow="hidden">
+                              <text fg={ui.theme().semantic.info} flexShrink={0} wrapMode="none">
+                                {`${expanded() ? ui.icons().chevronDown : ui.icons().chevronRight} ${spinner()} `}
+                              </text>
+                              <ShimmerText
+                                text={`Working (${block.items.length})${digest() ? ` · ${digest()}` : ""}`}
+                                active={true}
+                                baseFg={ui.theme().semantic.info}
+                                peakFg={c().accent}
+                                midFg={c().text}
+                              />
+                            </box>
+                          </Show>
                           <Show when={isBlockSelected()}>
                             <text fg={c().textMuted} flexShrink={0}>
                               za fold · y yank
@@ -1146,38 +1455,80 @@ export function ThreadSurface(props: {
                         <Show when={expanded()}>
                           <box flexDirection="column" paddingLeft={1} gap={0}>
                             <For each={block.items}>
-                              {(workEntry) => {
+                              {(workEntry, wIdx) => {
+                                const isLastWork = () => wIdx() === block.items.length - 1;
+                                const branchGlyph = () => (isLastWork() ? "└─" : "├─");
+                                const contGlyph = () => (isLastWork() ? "   " : "│  ");
                                 const summary = () =>
                                   summarizeWorkItem(
                                     workEntry.item,
                                     ui.icons(),
                                     isActiveWork() ? spinner() : undefined,
                                   );
+                                const fileDiffPreview = createMemo(() => {
+                                  const wi = workEntry.item;
+                                  if (wi.type !== "file_change" || !wi.diffStr) return null;
+                                  const sliced = sliceInlineDiff(wi.diffStr, 8);
+                                  return sliced.lines.length > 0 ? sliced : null;
+                                });
                                 return (
                                   <box flexDirection="column">
-                                    <text
-                                      fg={
-                                        summary().isFailed
-                                          ? c().error
-                                          : summary().isRunning
-                                            ? ui.theme().semantic.info
-                                            : c().textMuted
-                                      }
-                                      wrapMode="none"
+                                    <box
+                                      flexDirection="row"
+                                      justifyContent="space-between"
+                                      width="100%"
+                                      gap={1}
                                     >
-                                      {`${summary().icon} ${truncateText(summary().title, Math.max(24, paneWidth() - 10))}`}
-                                    </text>
+                                      <box flexDirection="row" gap={0} flexShrink={1} overflow="hidden">
+                                        <text fg={c().border} flexShrink={0} wrapMode="none">
+                                          {`${branchGlyph()} `}
+                                        </text>
+                                        <text
+                                          fg={
+                                            summary().isFailed
+                                              ? c().error
+                                              : summary().isRunning
+                                                ? ui.theme().semantic.info
+                                                : c().textMuted
+                                          }
+                                          wrapMode="none"
+                                          flexShrink={1}
+                                        >
+                                          {`${summary().icon} ${truncateText(summary().title, Math.max(20, paneWidth() - 18))}`}
+                                        </text>
+                                      </box>
+                                      <Show when={workEntry.item.type === "file_change"}>
+                                        <DiffStatPips
+                                          insertions={
+                                            workEntry.item.type === "file_change"
+                                              ? (workEntry.item.additions ?? 0)
+                                              : 0
+                                          }
+                                          deletions={
+                                            workEntry.item.type === "file_change"
+                                              ? (workEntry.item.deletions ?? 0)
+                                              : 0
+                                          }
+                                          maxPips={5}
+                                        />
+                                      </Show>
+                                    </box>
                                     <Show
                                       when={workEntry.item.type === "reasoning" && threadRef()}
                                       fallback={
                                         <Show when={summary().detail}>
-                                          <text fg={c().textMuted}>
-                                            {`  ${truncateText(summary().detail!, Math.max(20, paneWidth() - 12))}`}
-                                          </text>
+                                          <box flexDirection="row" gap={0} overflow="hidden">
+                                            <text fg={c().border} flexShrink={0} wrapMode="none">
+                                              {contGlyph()}
+                                            </text>
+                                            <text fg={c().textMuted} wrapMode="none">
+                                              {truncateText(summary().detail!, Math.max(20, paneWidth() - 14))}
+                                            </text>
+                                          </box>
                                         </Show>
                                       }
                                     >
-                                      <box paddingLeft={2}>
+                                      <box paddingLeft={3}>
                                         <StreamingReasoningTrace
                                           threadRef={threadRef()!}
                                           itemId={workEntry.item.id}
@@ -1188,6 +1539,114 @@ export function ThreadSurface(props: {
                                           }
                                         />
                                       </box>
+                                    </Show>
+                                    {/* Inline step-by-step checklist for todo_list items (Claude Code / OpenCode style) */}
+                                    <Show
+                                      when={
+                                        workEntry.item.type === "todo_list" &&
+                                        (workEntry.item.steps?.length ?? 0) > 0
+                                      }
+                                    >
+                                      <box flexDirection="column">
+                                        <For
+                                          each={
+                                            workEntry.item.type === "todo_list"
+                                              ? workEntry.item.steps.slice(0, 8)
+                                              : []
+                                          }
+                                        >
+                                          {(step) => {
+                                            const sIcon = () =>
+                                              step.status === "completed"
+                                                ? ui.icons().done
+                                                : step.status === "running"
+                                                  ? spinner()
+                                                  : ui.icons().idle;
+                                            const sColor = () =>
+                                              step.status === "completed"
+                                                ? ui.theme().semantic.success
+                                                : step.status === "running"
+                                                  ? ui.theme().semantic.info
+                                                  : c().textMuted;
+                                            return (
+                                              <box flexDirection="row" gap={0} overflow="hidden">
+                                                <text fg={c().border} flexShrink={0} wrapMode="none">
+                                                  {contGlyph()}
+                                                </text>
+                                                <text fg={sColor()} wrapMode="none">
+                                                  {`${sIcon()} ${truncateText(step.text, Math.max(18, paneWidth() - 14))}`}
+                                                </text>
+                                              </box>
+                                            );
+                                          }}
+                                        </For>
+                                        <Show
+                                          when={
+                                            workEntry.item.type === "todo_list" &&
+                                            workEntry.item.steps.length > 8
+                                          }
+                                        >
+                                          <box flexDirection="row" gap={0} overflow="hidden">
+                                            <text fg={c().border} flexShrink={0} wrapMode="none">
+                                              {contGlyph()}
+                                            </text>
+                                            <text fg={c().textMuted} wrapMode="none">
+                                              {`… +${workEntry.item.type === "todo_list" ? workEntry.item.steps.length - 8 : 0} more steps`}
+                                            </text>
+                                          </box>
+                                        </Show>
+                                      </box>
+                                    </Show>
+                                    {/* Inline compact diff snippet for file_change items when diffStr is available */}
+                                    <Show when={fileDiffPreview()}>
+                                      {(slice) => (
+                                        <box flexDirection="row" gap={0} width="100%">
+                                          <text fg={c().border} flexShrink={0} wrapMode="none">
+                                            {contGlyph()}
+                                          </text>
+                                          <box
+                                            flexDirection="column"
+                                            flexGrow={1}
+                                            backgroundColor={c().codeBackground}
+                                            paddingLeft={1}
+                                            paddingRight={1}
+                                          >
+                                            <For each={slice().lines}>
+                                              {(dl) => (
+                                                <text
+                                                  fg={
+                                                    dl.kind === "added"
+                                                      ? ui.theme().semantic.diffAddFg
+                                                      : dl.kind === "deleted"
+                                                        ? ui.theme().semantic.diffRemoveFg
+                                                        : dl.kind === "hunk"
+                                                          ? ui.theme().semantic.info
+                                                          : c().textMuted
+                                                  }
+                                                  bg={
+                                                    dl.kind === "added"
+                                                      ? ui.theme().semantic.diffAddBg
+                                                      : dl.kind === "deleted"
+                                                        ? ui.theme().semantic.diffRemoveBg
+                                                        : undefined
+                                                  }
+                                                  wrapMode="none"
+                                                >
+                                                  {truncateText(dl.text, Math.max(20, paneWidth() - 16))}
+                                                </text>
+                                              )}
+                                            </For>
+                                            <Show when={slice().truncatedCount > 0}>
+                                              <text
+                                                fg={c().textMuted}
+                                                onMouseDown={() => void ui.dispatchCommand("diff.toggle")}
+                                              >
+                                                {`… +${slice().truncatedCount} more lines · g d full diff`}
+                                              </text>
+                                            </Show>
+                                          </box>
+                                        </box>
+                                      )}
                                     </Show>
                                   </box>
                                 );
@@ -1583,7 +2042,44 @@ export function ThreadSurface(props: {
             </Show>
           </Show>
         </box>
-      </scrollbox>
+        </scrollbox>
+
+        {/* Floating "Jump to Latest" Pill anchored inside transcript viewport (never overlaps docks) */}
+        <Show
+          when={
+            !composerFocused() &&
+            timelineBlocks().length > 0 &&
+            (scrolledAboveBottom() ||
+              (timelineBlocks().length > 1 && blockCursor() < timelineBlocks().length - 1))
+          }
+        >
+          <box
+            position="absolute"
+            right={2}
+            bottom={1}
+            zIndex={40}
+            border={true}
+            borderStyle="rounded"
+            borderColor={isRunning() ? ui.theme().semantic.info : c().accent}
+            backgroundColor={c().surfaceOverlay}
+            paddingLeft={1}
+            paddingRight={1}
+            onMouseDown={() => {
+              setBlockCursor(Math.max(0, timelineBlocks().length - 1));
+              scrollboxRef?.scrollTo(1_000_000);
+              setScrolledAboveBottom(false);
+            }}
+          >
+            <text fg={isRunning() ? ui.theme().semantic.info : c().accent} wrapMode="none">
+              <strong>
+                {isRunning()
+                  ? `${spinner()} Streaming below · G`
+                  : `↓ Latest (${blockCursor() + 1}/${timelineBlocks().length}) · G`}
+              </strong>
+            </text>
+          </box>
+        </Show>
+      </box>
 
       {/* Interactive Interrupt Dock 1: Pending Approvals (left warning rail) */}
       <Show when={(pendingRequests()?.approvals.length ?? 0) > 0}>
@@ -1784,7 +2280,7 @@ export function ThreadSurface(props: {
         </box>
       </Show>
 
-      {/* Inline @ / / Trigger Floating Popover */}
+      {/* Inline @ / / Trigger Floating Popover with Fuzzy Match Highlights */}
       <Show when={composerFocused() ? activeTrigger() : null}>
         {(trig) => (
           <box
@@ -1799,20 +2295,29 @@ export function ThreadSurface(props: {
             paddingRight={1}
           >
             <For each={trig().items}>
-              {(item, idx) => (
-                <box
-                  flexDirection="row"
-                  justifyContent="space-between"
-                  backgroundColor={
-                    idx() === triggerIndex() % trig().items.length ? c().sidebarRowActive : undefined
-                  }
-                >
-                  <text fg={c().text}>{item.label}</text>
-                  <Show when={item.desc}>
-                    <text fg={c().textMuted}>{item.desc}</text>
-                  </Show>
-                </box>
-              )}
+              {(item, idx) => {
+                const active = () => idx() === triggerIndex() % trig().items.length;
+                return (
+                  <box
+                    flexDirection="row"
+                    justifyContent="space-between"
+                    backgroundColor={active() ? c().sidebarRowActive : undefined}
+                  >
+                    <HighlightedText
+                      text={item.label}
+                      indices={item.matchIndices}
+                      fg={active() ? c().text : c().sidebarForeground}
+                      matchFg={c().accent}
+                      bold={active()}
+                    />
+                    <Show when={item.desc}>
+                      <text fg={c().textMuted} flexShrink={0} wrapMode="none">
+                        {` ${item.desc}`}
+                      </text>
+                    </Show>
+                  </box>
+                );
+              }}
             </For>
           </box>
         )}
@@ -1876,6 +2381,9 @@ export function ThreadSurface(props: {
             backgroundColor={c().surface}
             onContentChange={() => {
               const val = textareaRef?.plainText ?? "";
+              if (val !== composerText()) {
+                setHistoryCursor(null);
+              }
               setComposerText(val);
               ui.appState.setDraftText(draftKey(), val);
             }}
@@ -1964,8 +2472,50 @@ export function ThreadSurface(props: {
           </Show>
         </box>
 
-        {/* Right: Live Braille Spinner + Elapsed Timer / Queue / Stash / Action */}
+        {/* Right: Diff Delta · Context Meter · Block Pos · Stash · Queue · Live Spinner */}
         <box flexDirection="row" gap={1} flexShrink={0} paddingRight={1}>
+          <Show when={paneWidth() >= 78 ? workingTreeDelta() : null}>
+            {(delta) => (
+              <box
+                flexDirection="row"
+                gap={0}
+                flexShrink={0}
+                onMouseDown={() => void ui.dispatchCommand("diff.toggle")}
+              >
+                <text fg={ui.theme().semantic.success} wrapMode="none">
+                  {`+${delta().insertions}`}
+                </text>
+                <text fg={c().error} wrapMode="none">
+                  {` -${delta().deletions}`}
+                </text>
+              </box>
+            )}
+          </Show>
+          <Show when={paneWidth() >= 68 ? contextMeter() : null}>
+            {(meter) => {
+              const meterColor = () =>
+                meter().tone === "error"
+                  ? c().error
+                  : meter().tone === "warning"
+                    ? c().warning
+                    : ui.theme().semantic.success;
+              return (
+                <text
+                  fg={meterColor()}
+                  flexShrink={0}
+                  wrapMode="none"
+                  onMouseDown={() => void ui.dispatchCommand("usage.open")}
+                >
+                  {meter().bar ? `${meter().bar} ${meter().label}` : meter().label}
+                </text>
+              );
+            }}
+          </Show>
+          <Show when={!composerFocused() && timelineBlocks().length > 0 && paneWidth() >= 60}>
+            <text fg={c().textMuted} flexShrink={0} wrapMode="none">
+              {`[${blockCursor() + 1}/${timelineBlocks().length}]`}
+            </text>
+          </Show>
           <Show when={ui.appState.stashes().length > 0}>
             <text
               fg={c().textMuted}
@@ -1981,7 +2531,7 @@ export function ThreadSurface(props: {
               {`${ui.icons().queued}${queueWorkflow()!.queuedRuns.length}`}
             </text>
           </Show>
-          <Show when={checkpoints().length > 0 && paneWidth() >= 88}>
+          <Show when={checkpoints().length > 0 && paneWidth() >= 96}>
             <text
               fg={c().textMuted}
               flexShrink={0}
@@ -2000,7 +2550,7 @@ export function ThreadSurface(props: {
                 wrapMode="none"
                 onMouseDown={() => void ui.dispatchCommand("keymap.open")}
               >
-                {paneWidth() >= 72 ? "Space leader · ? help" : "? help"}
+                {paneWidth() >= 84 ? "Space leader · ?" : "? help"}
               </text>
             }
           >
