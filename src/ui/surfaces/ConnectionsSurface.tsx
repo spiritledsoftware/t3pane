@@ -43,13 +43,13 @@ function EnvironmentRow(props: {
       <box flexDirection="column">
         <text fg={c().text}>
           <strong>
-            {`${props.isPrimary ? "★ " : ""}${props.label || props.envId}${props.pinned ? " 📌" : ""}`}
+            {`${props.isPrimary ? `${ui.icons().pinned} ` : ""}${ui.icons().server} ${props.label || props.envId}`}
           </strong>
         </text>
         <text fg={c().textMuted}>{props.envId}</text>
       </box>
       <box flexDirection="row" gap={2}>
-        <text fg={dotColor()}>{`● ${phase()}`}</text>
+        <text fg={dotColor()}>{`${ui.icons().running} ${phase()}`}</text>
         <text fg={props.enabled ? ui.theme().semantic.success : c().textMuted}>
           {props.enabled ? "enabled" : "disabled"}
         </text>
@@ -401,7 +401,7 @@ export function ConnectionsSurface(props: {
                   >
                     <box flexDirection="row" justifyContent="space-between">
                       <text fg={c().text}>
-                        <strong>{peer.label}</strong>
+                        <strong>{`${ui.icons().link} ${peer.label}`}</strong>
                       </text>
                       <text
                         fg={
@@ -410,7 +410,7 @@ export function ConnectionsSurface(props: {
                             : c().error
                         }
                       >
-                        {`● ${peer.status} · ${peer.access}`}
+                        {`${peer.status === "reachable" ? ui.icons().done : ui.icons().error} ${peer.status} · ${peer.access}`}
                       </text>
                     </box>
                     <text fg={c().textMuted}>{peer.urls.join(", ")}</text>

@@ -42,6 +42,7 @@ export type TuiCommandId =
   | "scheduledTasks.open"
   | "theme.select"
   | "appearance.cycle"
+  | "nerdFonts.toggle"
   | "session.detach"
   | "session.quit";
 

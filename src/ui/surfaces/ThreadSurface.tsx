@@ -23,6 +23,7 @@ import {
   useT3Ui,
 } from "../context.tsx";
 import { KeyHintsBar, ToastStack } from "../components/Primitives.tsx";
+import type { TuiIcons } from "../theme/icons.ts";
 
 type ProjectedVisibleItem = OrchestrationV2ThreadProjection["visibleTurnItems"][number];
 
@@ -70,42 +71,51 @@ function groupTimelineItems(items: ReadonlyArray<ProjectedVisibleItem>): Timelin
   return blocks;
 }
 
-function summarizeWorkItem(item: OrchestrationV2TurnItem): { icon: string; title: string; detail?: string } {
+function summarizeWorkItem(
+  item: OrchestrationV2TurnItem,
+  icons: TuiIcons,
+): { icon: string; title: string; detail?: string } {
   switch (item.type) {
     case "reasoning":
       return {
-        icon: "◌",
+        icon: icons.toolReasoning,
         title: "Thinking",
         detail: item.text ? truncateText(item.text.replace(/\s+/g, " ").trim(), 120) : undefined,
       };
     case "command_execution":
       return {
-        icon: item.status === "failed" ? "✕" : item.status === "completed" ? "✓" : "●",
-        title: `$ ${truncateText(item.input || item.description || "command", 90)}`,
+        icon:
+          item.status === "failed"
+            ? icons.error
+            : item.status === "completed"
+              ? icons.done
+              : icons.toolCommand,
+        title: `${icons.toolCommand} ${truncateText(item.input || item.description || "command", 90)}`,
         detail: item.output ? truncateText(item.output.trim(), 160) : undefined,
       };
     case "file_change":
       return {
-        icon: "✎",
+        icon: icons.toolFileEdit,
         title: `Edited ${item.fileName}${item.additions || item.deletions ? ` (+${item.additions ?? 0} -${item.deletions ?? 0})` : ""}`,
-        detail: (item.changes ?? [])
-          .slice(0, 4)
-          .map((ch) => ch.path)
-          .join(", ") || undefined,
+        detail:
+          (item.changes ?? [])
+            .slice(0, 4)
+            .map((ch) => ch.path)
+            .join(", ") || undefined,
       };
     case "file_search":
       return {
-        icon: "⌕",
+        icon: icons.toolSearch,
         title: `Search: ${truncateText(item.pattern ?? "", 80)}`,
       };
     case "web_search":
       return {
-        icon: "🌐",
+        icon: icons.toolWeb,
         title: `Web: ${truncateText((item.patterns ?? []).join(", "), 80)}`,
       };
     case "dynamic_tool":
       return {
-        icon: item.status === "failed" ? "✕" : "⚙",
+        icon: item.status === "failed" ? icons.error : icons.toolMcp,
         title: item.toolName ?? "tool",
         detail:
           item.input !== undefined
@@ -117,11 +127,11 @@ function summarizeWorkItem(item: OrchestrationV2TurnItem): { icon: string; title
       };
     case "todo_list":
       return {
-        icon: "☑",
+        icon: icons.toolTodo,
         title: `Checklist (${item.steps?.length ?? 0} steps)`,
       };
     default:
-      return { icon: "•", title: item.type };
+      return { icon: icons.idle, title: item.type };
   }
 }
 
@@ -591,7 +601,7 @@ export function ThreadSurface(props: {
   };
   const statusBadge = createMemo(() => {
     const t = scopedShell()?.thread;
-    return t ? resolveThreadStatusBadge(t) : null;
+    return t ? resolveThreadStatusBadge(t, ui.icons()) : null;
   });
 
   const approxHeaderBudget = () => {
@@ -655,23 +665,23 @@ export function ThreadSurface(props: {
           </text>
           <Show when={branchBadge() && approxHeaderBudget() >= 36}>
             <text fg={c().textMuted} flexShrink={0} wrapMode="none">
-              {`⎇ ${truncateText(branchBadge()!, 14)}`}
+              {`${ui.icons().branch} ${truncateText(branchBadge()!, 14)}`}
             </text>
           </Show>
         </box>
 
         <box flexDirection="row" gap={1} flexShrink={0}>
           <text fg={c().textMuted} onMouseDown={() => void ui.dispatchCommand("diff.toggle")}>
-            [Diff]
+            {`[${ui.icons().diff} Diff]`}
           </text>
           <text fg={c().textMuted} onMouseDown={() => void ui.dispatchCommand("files.toggle")}>
-            [Files]
+            {`[${ui.icons().files} Files]`}
           </text>
           <text fg={c().textMuted} onMouseDown={() => void ui.dispatchCommand("terminal.toggle")}>
-            [Term]
+            {`[${ui.icons().terminal} Term]`}
           </text>
           <text fg={c().textMuted} onMouseDown={() => void ui.dispatchCommand("threadPanel.toggle")}>
-            [Info]
+            {`[${ui.icons().info} Info]`}
           </text>
         </box>
       </box>
@@ -774,7 +784,7 @@ export function ThreadSurface(props: {
                           }}
                         >
                           <text fg={isActiveWork() ? ui.theme().semantic.info : c().textMuted}>
-                            {`${expanded() ? "▾" : "▸"} ${
+                            {`${expanded() ? ui.icons().chevronDown : ui.icons().chevronRight} ${
                               isActiveWork()
                                 ? `Working (${block.items.length} step${block.items.length === 1 ? "" : "s"})…`
                                 : `Worked for ${formatDuration(dur)} (${block.items.length} step${block.items.length === 1 ? "" : "s"})`
@@ -785,17 +795,17 @@ export function ThreadSurface(props: {
                           <box flexDirection="column" paddingLeft={2} gap={0}>
                             <For each={block.items}>
                               {(workEntry) => {
-                                const summary = summarizeWorkItem(workEntry.item);
+                                const summary = () => summarizeWorkItem(workEntry.item, ui.icons());
                                 return (
                                   <box flexDirection="column">
                                     <text fg={workEntry.item.status === "failed" ? c().error : c().textMuted}>
-                                      {`${summary.icon} ${summary.title}`}
+                                      {`${summary().icon} ${summary().title}`}
                                     </text>
                                     <Show
                                       when={workEntry.item.type === "reasoning" && threadRef()}
                                       fallback={
-                                        <Show when={summary.detail}>
-                                          <text fg={c().textMuted}>{`   ${summary.detail}`}</text>
+                                        <Show when={summary().detail}>
+                                          <text fg={c().textMuted}>{`   ${summary().detail}`}</text>
                                         </Show>
                                       }
                                     >
@@ -935,7 +945,7 @@ export function ThreadSurface(props: {
                       >
                         <box flexDirection="row" justifyContent="space-between">
                           <text fg={ui.theme().semantic.indigo}>
-                            <strong>◈ Proposed Plan</strong>
+                            <strong>{`${ui.icons().plan} Proposed Plan`}</strong>
                           </text>
                           <box flexDirection="row" gap={2}>
                             <text
@@ -970,10 +980,10 @@ export function ThreadSurface(props: {
                   if (item.type === "subagent") {
                     const statusIcon =
                       item.status === "completed"
-                        ? "✓"
+                        ? ui.icons().done
                         : item.status === "failed"
-                          ? "✕"
-                          : "●";
+                          ? ui.icons().error
+                          : ui.icons().running;
                     const statusColor =
                       item.status === "completed"
                         ? ui.theme().semantic.success
@@ -1029,7 +1039,7 @@ export function ThreadSurface(props: {
                     return (
                       <box flexDirection="row" justifyContent="space-between" width="100%">
                         <text fg={c().textMuted}>
-                          {`─── Checkpoint · ${fileCount} file(s) ───`}
+                          {`─── ${ui.icons().checkpoint} Checkpoint · ${fileCount} file(s) ───`}
                         </text>
                         <text
                           fg={c().warning}
@@ -1078,7 +1088,7 @@ export function ThreadSurface(props: {
                         gap={0}
                       >
                         <text fg={c().warning}>
-                          <strong>{`🔑 Secret Request: ${item.label}`}</strong>
+                          <strong>{`${ui.icons().key} Secret Request: ${item.label}`}</strong>
                         </text>
                         <Show when={item.reason}>
                           <text fg={c().textMuted}>{item.reason}</text>
@@ -1135,7 +1145,7 @@ export function ThreadSurface(props: {
                         paddingRight={1}
                       >
                         <text fg={ui.theme().semantic.info}>
-                          {`⇄ Handoff requested${item.label ? `: ${item.label}` : ""}`}
+                          {`${ui.icons().link} Handoff requested${item.label ? `: ${item.label}` : ""}`}
                         </text>
                         <text
                           fg={c().accent}
@@ -1165,7 +1175,7 @@ export function ThreadSurface(props: {
                         paddingRight={1}
                       >
                         <text fg={c().error}>
-                          <strong>{`✕ Error: ${item.failure.message}`}</strong>
+                          <strong>{`${ui.icons().error} Error: ${item.failure.message}`}</strong>
                         </text>
                       </box>
                     );
@@ -1174,7 +1184,7 @@ export function ThreadSurface(props: {
                   if (item.type === "compaction") {
                     return (
                       <text fg={c().textMuted}>
-                        {`─── Context compacted (${item.status}) ───`}
+                        {`─── ${ui.icons().toolCompact} Context compacted (${item.status}) ───`}
                       </text>
                     );
                   }
@@ -1192,7 +1202,7 @@ export function ThreadSurface(props: {
                   }
 
                   if (item.type === "system_notice") {
-                    return <text fg={c().textMuted}>{`ℹ ${item.message}`}</text>;
+                    return <text fg={c().textMuted}>{`${ui.icons().info} ${item.message}`}</text>;
                   }
 
                   return null;
@@ -1203,7 +1213,7 @@ export function ThreadSurface(props: {
             {/* Settled Banner at end of transcript */}
             <Show when={isSettled()}>
               <box flexDirection="row" justifyContent="center" gap={2} paddingTop={1} paddingBottom={1}>
-                <text fg={c().textMuted}>✓ Thread settled</text>
+                <text fg={c().textMuted}>{`${ui.icons().done} Thread settled`}</text>
                 <text fg={c().accent} onMouseDown={() => void ui.dispatchCommand("thread.settle")}>
                   [Un-settle]
                 </text>
@@ -1229,7 +1239,7 @@ export function ThreadSurface(props: {
               paddingRight={1}
             >
               <text fg={c().warning}>
-                <strong>{`▲ Approval Required (${approval.requestKind})`}</strong>
+                <strong>{`${ui.icons().warning} Approval Required (${approval.requestKind})`}</strong>
               </text>
               <Show when={approval.detail}>
                 <text fg={c().text}>{truncateText(approval.detail!, 200)}</text>
@@ -1290,7 +1300,7 @@ export function ThreadSurface(props: {
                   <box flexDirection="row" justifyContent="space-between">
                     <text fg={ui.theme().semantic.indigo}>
                       <strong>
-                        {`? Question (${userInputStep() + 1}/${req().questions.length}): ${question().header}`}
+                        {`${ui.icons().question} Question (${userInputStep() + 1}/${req().questions.length}): ${question().header}`}
                       </strong>
                     </text>
                     <text fg={c().textMuted} onMouseDown={() => void handleDismissUserInput()}>
@@ -1377,7 +1387,7 @@ export function ThreadSurface(props: {
             {(queued) => (
               <box flexDirection="row" justifyContent="space-between">
                 <text fg={c().textMuted}>
-                  {`◷ Queued: ${truncateText(queued.message?.text ?? "message", 60)}`}
+                  {`${ui.icons().queued} Queued: ${truncateText(queued.message?.text ?? "message", 60)}`}
                 </text>
                 <box flexDirection="row" gap={2}>
                   <text
@@ -1417,7 +1427,7 @@ export function ThreadSurface(props: {
                       );
                     }}
                   >
-                    [✕]
+                    {`[${ui.icons().close}]`}
                   </text>
                 </box>
               </box>
@@ -1463,12 +1473,12 @@ export function ThreadSurface(props: {
         <box flexDirection="row" gap={2} paddingLeft={2} paddingRight={2}>
           <Show when={ui.appState.replyQuote()}>
             <text fg={ui.theme().semantic.info} onMouseDown={() => ui.appState.setReplyQuote(null)}>
-              {`↩ Replying: "${truncateText(ui.appState.replyQuote()!, 40)}" [✕]`}
+              {`${ui.icons().reply} Replying: "${truncateText(ui.appState.replyQuote()!, 40)}" [${ui.icons().close}]`}
             </text>
           </Show>
           <Show when={ui.appState.composerAttachments().length > 0}>
             <text fg={c().accent} onMouseDown={() => ui.appState.setComposerAttachments([])}>
-              {`📎 ${ui.appState.composerAttachments().length} file(s) [✕]`}
+              {`${ui.icons().attachment} ${ui.appState.composerAttachments().length} file(s) [${ui.icons().close}]`}
             </text>
           </Show>
         </box>
@@ -1531,21 +1541,21 @@ export function ThreadSurface(props: {
               flexShrink={0}
               onMouseDown={() => void ui.dispatchCommand("modelPicker.toggle")}
             >
-              {`◈ ${truncateText(activeModelLabel(), 22)}`}
+              {`${ui.icons().model} ${truncateText(activeModelLabel(), 22)}`}
             </text>
             <text
               fg={c().textMuted}
               flexShrink={0}
               onMouseDown={() => void ui.dispatchCommand("composer.effort")}
             >
-              {`⚡ ${activeEffortLabel()}`}
+              {`${ui.icons().effort} ${activeEffortLabel()}`}
             </text>
             <text
               fg={c().textMuted}
               flexShrink={0}
               onMouseDown={() => void ui.dispatchCommand("composer.mode")}
             >
-              {`🛡 ${ui.appState.runtimeMode()}`}
+              {`${ui.icons().shield} ${ui.appState.runtimeMode()}`}
             </text>
             <text
               fg={ui.appState.interactionMode() === "plan" ? ui.theme().semantic.indigo : c().textMuted}
@@ -1563,7 +1573,7 @@ export function ThreadSurface(props: {
                 }
               }}
             >
-              {ui.appState.interactionMode() === "plan" ? "[Plan]" : "[Default]"}
+              {ui.appState.interactionMode() === "plan" ? `[${ui.icons().plan} Plan]` : "[Default]"}
             </text>
             <Show when={ui.appState.stashes().length > 0}>
               <text
@@ -1571,7 +1581,7 @@ export function ThreadSurface(props: {
                 flexShrink={0}
                 onMouseDown={() => void ui.surfaceManager.openOverlay({ kind: "stash-picker" })}
               >
-                {`☰ ${ui.appState.stashes().length}`}
+                {`${ui.icons().stash} ${ui.appState.stashes().length}`}
               </text>
             </Show>
           </box>
@@ -1579,11 +1589,11 @@ export function ThreadSurface(props: {
           <box flexDirection="row" gap={2} flexShrink={0}>
             <Show when={isRunning()}>
               <text fg={c().error} onMouseDown={() => void ui.dispatchCommand("thread.stop")}>
-                <strong>■ Stop</strong>
+                <strong>{`${ui.icons().stop} Stop`}</strong>
               </text>
             </Show>
             <text fg={c().accent} onMouseDown={() => void handleSubmitPrompt()}>
-              <strong>{isRunning() ? "↵ Queue" : "↵ Send"}</strong>
+              <strong>{isRunning() ? `${ui.icons().queued} Queue` : `${ui.icons().send} Send`}</strong>
             </text>
           </box>
         </box>

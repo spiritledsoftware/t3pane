@@ -322,7 +322,7 @@ export function ScheduledTasksSurface(props: {
                     >
                       <box flexDirection="row" justifyContent="space-between">
                         <text fg={task.enabled ? c().text : c().textMuted}>
-                          <strong>{`${task.enabled ? "●" : "○"} ${truncateText(task.title, 26)}`}</strong>
+                          <strong>{`${task.enabled ? ui.icons().schedule : ui.icons().idle} ${truncateText(task.title, 26)}`}</strong>
                         </text>
                         <text fg={statusColor(task)}>{reportedScheduledRunStatus(task)}</text>
                       </box>

@@ -472,7 +472,7 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
             onMouseDown={() => setWorktreeDrawerOpen((v) => !v)}
           >
             {truncateText(
-              `⎇ ${thread()?.thread.branch ?? (vcsStatusRes()._tag === "Success" ? (vcsStatusRes() as { readonly value: { readonly branchChanges?: { readonly baseRef: string | null } } }).value.branchChanges?.baseRef ?? "working" : "working")}`,
+              `${ui.icons().branch} ${thread()?.thread.branch ?? (vcsStatusRes()._tag === "Success" ? (vcsStatusRes() as { readonly value: { readonly branchChanges?: { readonly baseRef: string | null } } }).value.branchChanges?.baseRef ?? "working" : "working")}`,
               14,
             )}
           </text>
@@ -598,7 +598,7 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
                 onMouseDown={() => setSelectedWtIdx(idx())}
               >
                 <text fg={wt.isMain ? c().text : c().accent}>
-                  {`${selectedWtIdx() === idx() ? "▸ " : "  "}${wt.branch}${wt.isMain ? " (main)" : ""}`}
+                  {`${selectedWtIdx() === idx() ? `${ui.icons().cursor} ` : "  "}${wt.isMain ? ui.icons().localCheckout : ui.icons().worktree} ${wt.branch}${wt.isMain ? " (main)" : ""}`}
                 </text>
                 <text fg={c().textMuted}>{`${wt.head} · ${truncateText(wt.path, 42)}`}</text>
               </box>
@@ -698,7 +698,7 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
                       onMouseDown={() => setSelectedFileIdx(idx())}
                     >
                       <text fg={active() ? c().text : c().sidebarForeground}>
-                        {truncateText(file.path, 18)}
+                        {`${ui.fileIcon(file.path)} ${truncateText(file.path, 16)}`.trim()}
                       </text>
                       <box flexDirection="row" gap={1}>
                         <text fg={ui.theme().semantic.success}>{`+${file.insertions}`}</text>

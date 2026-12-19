@@ -611,7 +611,7 @@ export function PullRequestsSurface(props: {
         borderColor={c().border}
         onMouseDown={() => setSearchFocused(true)}
       >
-        <text fg={c().textMuted}>{"/ "}</text>
+        <text fg={c().textMuted}>{`${ui.icons().search} `}</text>
         <Show
           when={searchFocused()}
           fallback={
@@ -668,7 +668,7 @@ export function PullRequestsSurface(props: {
                     >
                       <box flexDirection="row" justifyContent="space-between" gap={1}>
                         <text fg={stateColor(pr.state)} wrapMode="none" flexShrink={1}>
-                          <strong>{`#${pr.number} ${truncateText(pr.title, 17)}`}</strong>
+                          <strong>{`${ui.icons().pullRequest} #${pr.number} ${truncateText(pr.title, 15)}`}</strong>
                         </text>
                         <text fg={c().textMuted} flexShrink={0}>
                           {formatRelativeTime(pr.updatedAt)}
@@ -991,7 +991,7 @@ export function PullRequestsSurface(props: {
                                       : c().warning
                                 }
                               >
-                                {`${chk.status === "success" ? "✓" : chk.status === "failure" ? "✕" : "●"} ${chk.name}${chk.required ? " (required)" : ""}`}
+                                {`${chk.status === "success" ? ui.icons().done : chk.status === "failure" ? ui.icons().error : ui.icons().running} ${chk.name}${chk.required ? " (required)" : ""}`}
                               </text>
                             )}
                           </For>
@@ -1047,7 +1047,7 @@ export function PullRequestsSurface(props: {
                                       <text
                                         fg={th.isResolved ? ui.theme().semantic.success : c().warning}
                                       >
-                                        {th.isResolved ? "✓ Resolved" : "● Open"}
+                                        {th.isResolved ? `${ui.icons().done} Resolved` : `${ui.icons().running} Open`}
                                       </text>
                                       <text
                                         fg={c().accent}
@@ -1147,7 +1147,7 @@ export function PullRequestsSurface(props: {
                             >
                               <text fg={c().accent} wrapMode="none" flexShrink={1}>
                                 <strong>
-                                  {`File ${diffFileIdx() + 1}/${parsedFiles().length}: ${truncateText(file().path, 36)}`}
+                                  {`${ui.fileIcon(file().path)} ${diffFileIdx() + 1}/${parsedFiles().length}: ${truncateText(file().path, 34)}`.trim()}
                                 </strong>
                               </text>
                               <box flexDirection="row" gap={1} flexShrink={0}>
@@ -1224,7 +1224,7 @@ export function PullRequestsSurface(props: {
                                         onMouseDown={() => setDiffLineIdx(idx())}
                                       >
                                         <text fg={c().textMuted} flexShrink={0}>
-                                          {`${selected() ? "▸" : " "}${lnOld} ${lnNew} `}
+                                          {`${selected() ? ui.icons().cursor : " "}${lnOld} ${lnNew} `}
                                         </text>
                                         <text fg={fg()}>{line.text}</text>
                                       </box>
@@ -1236,7 +1236,7 @@ export function PullRequestsSurface(props: {
                                             border={["left"]}
                                             borderColor={c().accent}
                                           >
-                                            <text fg={c().accent}>{`💬 Draft: ${draft.body}`}</text>
+                                            <text fg={c().accent}>{`${ui.icons().comment} Draft: ${draft.body}`}</text>
                                           </box>
                                         )}
                                       </For>

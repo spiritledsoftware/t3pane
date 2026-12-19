@@ -32,6 +32,7 @@ import {
   resolveTuiTheme,
   type ResolvedTuiTheme,
 } from "./theme/palette.ts";
+import { getFileIcon, getIcons, UNICODE_ICONS, type TuiIcons } from "./theme/icons.ts";
 import type { SyntaxStyle } from "@opentui/core";
 
 export interface ScopedProject {
@@ -54,41 +55,44 @@ export interface ThreadStatusBadge {
   readonly urgent: boolean;
 }
 
-export function resolveThreadStatusBadge(thread: OrchestrationV2ThreadShell): ThreadStatusBadge {
+export function resolveThreadStatusBadge(
+  thread: OrchestrationV2ThreadShell,
+  icons: TuiIcons = UNICODE_ICONS,
+): ThreadStatusBadge {
   if (thread.pendingRuntimeRequest) {
     if (thread.pendingRuntimeRequest.kind === "user_input") {
-      return { icon: "?", label: "Input", tone: "indigo", urgent: true };
+      return { icon: icons.question, label: "Input", tone: "indigo", urgent: true };
     }
-    return { icon: "▲", label: "Approval", tone: "warning", urgent: true };
+    return { icon: icons.warning, label: "Approval", tone: "warning", urgent: true };
   }
   if ((thread.pendingGuestMessageCount ?? 0) > 0) {
-    return { icon: "◆", label: "Request", tone: "guest", urgent: true };
+    return { icon: icons.guest, label: "Request", tone: "guest", urgent: true };
   }
   if (thread.status === "failed" || thread.lastError) {
     if (thread.usageLimitResetAt) {
-      return { icon: "!", label: "Limited", tone: "warning", urgent: true };
+      return { icon: icons.warning, label: "Limited", tone: "warning", urgent: true };
     }
-    return { icon: "✕", label: "Failed", tone: "error", urgent: true };
+    return { icon: icons.error, label: "Failed", tone: "error", urgent: true };
   }
   if (thread.activeRunId || thread.status === "running" || thread.status === "starting" || thread.status === "preparing") {
     const label = thread.goal ? "Goal" : thread.status === "preparing" ? "Setting up" : "Working";
-    return { icon: "●", label, tone: "info", urgent: false };
+    return { icon: thread.goal ? icons.goal : icons.running, label, tone: "info", urgent: false };
   }
   if (thread.status === "waiting" || thread.blockedOnThreadWait) {
-    return { icon: "◐", label: "Waiting", tone: "muted", urgent: false };
+    return { icon: icons.queued, label: "Waiting", tone: "muted", urgent: false };
   }
   if (thread.snoozedUntil) {
     const wakeMs = DateTime.toEpochMillis(thread.snoozedUntil);
     if (wakeMs > Date.now()) {
-      return { icon: "◷", label: "Snoozed", tone: "muted", urgent: false };
+      return { icon: icons.snoozed, label: "Snoozed", tone: "muted", urgent: false };
     }
-    return { icon: "⏰", label: "Woke", tone: "info", urgent: true };
+    return { icon: icons.schedule, label: "Woke", tone: "info", urgent: true };
   }
   if (thread.settledAt || thread.settledOverride === "settled") {
-    return { icon: "✓", label: "Settled", tone: "muted", urgent: false };
+    return { icon: icons.done, label: "Settled", tone: "muted", urgent: false };
   }
   if (thread.hasActionableProposedPlan) {
-    return { icon: "!", label: "Needs you", tone: "indigo", urgent: true };
+    return { icon: icons.plan, label: "Needs you", tone: "indigo", urgent: true };
   }
   // Check unread completion
   const lastVisitMs = thread.lastVisitedAt ? DateTime.toEpochMillis(thread.lastVisitedAt) : 0;
@@ -96,9 +100,9 @@ export function resolveThreadStatusBadge(thread: OrchestrationV2ThreadShell): Th
     ? DateTime.toEpochMillis(thread.latestRunCompletedAt)
     : 0;
   if (completedMs > lastVisitMs && completedMs > 0) {
-    return { icon: "✓", label: "Done", tone: "success", urgent: false };
+    return { icon: icons.done, label: "Done", tone: "success", urgent: false };
   }
-  return { icon: "○", label: "Idle", tone: "muted", urgent: false };
+  return { icon: icons.idle, label: "Idle", tone: "muted", urgent: false };
 }
 
 export function formatRelativeTime(input: DateTime.Utc | string | number | null | undefined): string {
@@ -165,6 +169,8 @@ export function toneColor(theme: ResolvedTuiTheme, tone: ThreadStatusBadge["tone
 export interface T3UiContextValue extends SurfaceManagerContext {
   readonly surface: SurfaceRecord;
   readonly theme: Accessor<ResolvedTuiTheme>;
+  readonly icons: Accessor<TuiIcons>;
+  readonly fileIcon: (filePath: string, isDirectory?: boolean) => string;
   readonly syntaxStyle: Accessor<SyntaxStyle>;
   readonly environmentIds: Accessor<ReadonlyArray<EnvironmentId>>;
   readonly environmentLabels: Accessor<ReadonlyMap<EnvironmentId, string>>;
@@ -352,6 +358,10 @@ export const T3UiProvider: ParentComponent<{
       }));
     return resolveTuiTheme(prefs.themeId, prefs.appearance, custom);
   });
+
+  const icons = createMemo<TuiIcons>(() => getIcons(appState.tuiSettings().nerdFontIcons));
+  const fileIcon = (filePath: string, isDirectory = false) =>
+    getFileIcon(filePath, appState.tuiSettings().nerdFontIcons, isDirectory);
 
   // Per-renderer SyntaxStyle rebuilt whenever theme changes and destroyed cleanly on unmount
   let currentSyntaxStyle = buildSyntaxStyleForRenderer(renderer, theme());
@@ -865,6 +875,12 @@ export const T3UiProvider: ParentComponent<{
         appState.pushToast(`Appearance: ${next}`, "info");
         return;
       }
+      case "nerdFonts.toggle": {
+        const next = !appState.tuiSettings().nerdFontIcons;
+        appState.updateTuiSettings({ nerdFontIcons: next });
+        appState.pushToast(`Nerd Font icons: ${next ? "ON" : "OFF"}`, "success");
+        return;
+      }
       case "session.detach":
         await surfaceManager.detachAll();
         return;
@@ -878,6 +894,8 @@ export const T3UiProvider: ParentComponent<{
     ...props.managerContext,
     surface: props.surface,
     theme,
+    icons,
+    fileIcon,
     syntaxStyle,
     environmentIds,
     environmentLabels,

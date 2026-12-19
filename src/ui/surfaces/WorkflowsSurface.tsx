@@ -86,15 +86,24 @@ export function WorkflowsSurface(props: {
 
   const statusColor = (status: string) => {
     if (status === "completed") return ui.theme().semantic.success;
-    if (status === "failed") return c().error;
+    if (status === "failed" || status === "cancelled" || status === "stopped") return c().error;
     if (status === "running") return ui.theme().semantic.info;
     return c().warning;
+  };
+
+  const statusIcon = (status: string) => {
+    const ic = ui.icons();
+    if (status === "completed") return ic.done;
+    if (status === "failed" || status === "cancelled" || status === "stopped") return ic.error;
+    if (status === "running") return ic.running;
+    if (status === "skipped") return ic.idle;
+    return ic.warning;
   };
 
   return (
     <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>
       <SurfaceHeader
-        title="Workflows"
+        title={`${ui.icons().workflow} Workflows`}
         subtitle={`${runs().length} run(s) · ${snapshot()?.questions.length ?? 0} awaiting input`}
         active={isFocused()}
         right={
@@ -149,7 +158,9 @@ export function WorkflowsSurface(props: {
                     >
                       <box flexDirection="row" justifyContent="space-between">
                         <text fg={statusColor(run.status)}>
-                          <strong>{truncateText(run.title || run.workflow, 26)}</strong>
+                          <strong>
+                            {`${statusIcon(run.status)} ${truncateText(run.title || run.workflow, 24)}`}
+                          </strong>
                         </text>
                         <text fg={c().textMuted}>{formatRelativeTime(run.updatedAt)}</text>
                       </box>

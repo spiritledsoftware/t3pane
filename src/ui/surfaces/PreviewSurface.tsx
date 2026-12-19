@@ -94,12 +94,12 @@ export function PreviewSurface(props: { readonly focused?: boolean; readonly sta
   return (
     <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>
       <SurfaceHeader
-        title="Preview & Media"
+        title={`${ui.icons().preview} Preview & Media`}
         subtitle={`${sessions().length} preview(s) · ${viewedImages().length} image(s)`}
         active={isFocused()}
         right={
           <text fg={c().textMuted} onMouseDown={() => void ui.dispatchCommand("rightPanel.close")}>
-            [✕]
+            {`[${ui.icons().close}]`}
           </text>
         }
       />
@@ -138,7 +138,7 @@ export function PreviewSurface(props: { readonly focused?: boolean; readonly sta
                   >
                     <box flexDirection="column">
                       <text fg={c().text}>
-                        <strong>{truncateText(info().title || info().url || sess.tabId, 52)}</strong>
+                        <strong>{`${ui.icons().preview} ${truncateText(info().title || info().url || sess.tabId, 50)}`}</strong>
                       </text>
                       <text fg={ui.theme().semantic.info}>{info().url || `(${sess.navStatus._tag})`}</text>
                     </box>
@@ -169,7 +169,7 @@ export function PreviewSurface(props: { readonly focused?: boolean; readonly sta
                       fg={activeImg() === imgPath ? c().accent : c().textMuted}
                       onMouseDown={() => setSelectedImagePath(imgPath)}
                     >
-                      {`[${truncateText(imgPath.split("/").pop() ?? imgPath, 24)}]`}
+                      {`[${ui.fileIcon(imgPath)} ${truncateText(imgPath.split("/").pop() ?? imgPath, 22)}]`}
                     </text>
                   )}
                 </For>

@@ -29,6 +29,14 @@ export function getT3HomeDir(): string {
   return process.env.T3_HOME || path.join(os.homedir(), ".t3");
 }
 
+export function getT3UserdataDir(): string {
+  return path.join(getT3HomeDir(), "userdata");
+}
+
+export function getTuiSettingsPath(): string {
+  return path.join(getT3UserdataDir(), "tui-settings.json");
+}
+
 export function getDefaultSocketPath(sessionName = "default"): string {
   const safe = sessionName.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 48) || "default";
   const uid = typeof process.getuid === "function" ? process.getuid() : 0;

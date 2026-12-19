@@ -155,6 +155,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
         { id: "act:stash", group: "Composer", label: "Browse Prompt Stashes…", shortcut: "Ctrl+S", onSelect: () => ui.surfaceManager.openOverlay({ kind: "stash-picker" }) },
         { id: "act:theme", group: "Appearance", label: "Change Theme…", onSelect: () => ui.surfaceManager.openOverlay({ kind: "theme-picker" }) },
         { id: "act:appearance", group: "Appearance", label: "Toggle Light / Dark appearance", shortcut: "Alt+Shift+A", onSelect: () => ui.dispatchCommand("appearance.cycle") },
+        { id: "act:nerd-fonts", group: "Appearance", label: `Toggle Nerd Font Icons (${ui.appState.tuiSettings().nerdFontIcons ? "ON" : "OFF"})`, onSelect: () => ui.dispatchCommand("nerdFonts.toggle") },
         { id: "act:add-proj", group: "Projects", label: "Add Project…", onSelect: () => ui.surfaceManager.openOverlay({ kind: "add-project" }) },
         { id: "act:focus", group: "Session", label: "Focus Next Pane", shortcut: "F6", onSelect: () => ui.dispatchCommand("workspace.focusNext") },
         { id: "act:reopen", group: "Session", label: "Reopen Closed View", shortcut: "Alt+Shift+T", onSelect: () => ui.dispatchCommand("view.reopenClosed") },
@@ -232,7 +233,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
           list.push({
             id: `${provider.instanceId}:${model.slug}`,
             group: `${providerLabel}${provider.enabled ? "" : " (disabled)"}`,
-            label: `${isCurrent ? "✓ " : ""}${model.name || model.slug}`,
+            label: `${isCurrent ? `${ui.icons().done} ` : ""}${model.name || model.slug}`,
             detail: model.slug,
             onSelect: () => {
               ui.appState.setSelectedProvider(provider.instanceId);
@@ -292,7 +293,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
         .map((t) => ({
           id: t.id,
           group: "Themes",
-          label: `${t.label}${ui.appState.preferences().themeId === t.id ? " ✓" : ""}`,
+          label: `${ui.icons().palette} ${t.label}${ui.appState.preferences().themeId === t.id ? ` ${ui.icons().done}` : ""}`,
           detail: t.id,
           onSelect: () => {
             ui.appState.updatePreferences({ themeId: t.id });
@@ -328,7 +329,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
         .map((r) => ({
           id: `${r.isRemote ? "remote" : "local"}:${r.name}`,
           group: r.isRemote ? "Remote Branches" : "Local Branches",
-          label: `${r.current ? "★ " : ""}${r.name}`,
+          label: `${r.current ? `${ui.icons().pinned} ` : `${ui.icons().branch} `}${r.name}`,
           detail: r.isRemote ? (r.remoteName ?? "remote") : r.isDefault ? "default" : "local",
           onSelect: () => {
             ui.appState.setBaseBranch(r.name);
@@ -343,7 +344,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
       return items.map((entry) => ({
         id: entry.path,
         group: entry.kind === "directory" ? "Directories" : "Files",
-        label: entry.path,
+        label: `${ui.fileIcon(entry.path, entry.kind === "directory")} ${entry.path}`.trim(),
         onSelect: async () => {
           ui.appState.setSelectedFilePath(entry.path);
           await ui.surfaceManager.openSurface("files");
@@ -356,7 +357,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
       const matches = res._tag === "Success" ? res.value.matches : [];
       return matches.map((match, idx) => ({
         id: `${match.path}:${match.lineNumber}:${idx}`,
-        group: match.path,
+        group: `${ui.fileIcon(match.path)} ${match.path}`.trim(),
         label: `L${match.lineNumber}: ${truncateText(match.lineContent.trim(), 70)}`,
         onSelect: async () => {
           ui.appState.setSelectedFilePath(match.path);
@@ -732,7 +733,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
             borderColor={c().border}
           >
             <text fg={c().accent} flexShrink={0}>
-              {"> "}
+              {`${ui.icons().search} `}
             </text>
             <input
               focused={true}
@@ -789,7 +790,9 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
                       }}
                     >
                       <box flexDirection="row" gap={1} flexShrink={1}>
-                        <text fg={active() ? c().accent : c().textMuted}>{active() ? "▸" : " "}</text>
+                        <text fg={active() ? c().accent : c().textMuted}>
+                          {active() ? ui.icons().cursor : " "}
+                        </text>
                         <text fg={c().textMuted}>{`[${entry.group}]`}</text>
                         <text fg={c().text}>
                           {active() ? <strong>{entry.label}</strong> : entry.label}

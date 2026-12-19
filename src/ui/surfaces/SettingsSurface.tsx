@@ -16,6 +16,7 @@ import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from
 import {
   getT3TuiConfigDir,
   getT3TuiStateDir,
+  getTuiSettingsPath,
   getUserKeybindingsPath,
   getUserPreferencesPath,
 } from "../../runtime/paths.ts";
@@ -28,30 +29,32 @@ import {
 } from "../../state/keybindings.ts";
 import { formatRelativeTime, truncateText, useGlobalShortcuts, useT3Ui } from "../context.tsx";
 import { listAvailableThemes, resolveTuiTheme } from "../theme/palette.ts";
+import type { TuiIcons } from "../theme/icons.ts";
 import { KeyHintsBar, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
 
 interface SettingsSectionDef {
   readonly id: string;
   readonly label: string;
   readonly group: string;
+  readonly icon: keyof TuiIcons;
 }
 
 const SECTIONS: ReadonlyArray<SettingsSectionDef> = [
-  { id: "general", label: "General", group: "App" },
-  { id: "appearance", label: "Appearance & Themes", group: "App" },
-  { id: "chat", label: "Chat & Composer", group: "App" },
-  { id: "threads", label: "Threads & Sidebar", group: "App" },
-  { id: "archived", label: "Archived Threads", group: "App" },
-  { id: "diffs", label: "Diffs & Git", group: "App" },
-  { id: "worktrees", label: "Worktrees", group: "Workspace" },
-  { id: "projects", label: "Projects & Scripts", group: "Workspace" },
-  { id: "providers", label: "Providers & Models", group: "Workspace" },
-  { id: "tools", label: "Tools & MCP", group: "Workspace" },
-  { id: "keybindings", label: "Keybindings", group: "Workspace" },
-  { id: "connections", label: "Connections & Access", group: "System" },
-  { id: "source-control", label: "Source Control", group: "System" },
-  { id: "diagnostics", label: "Diagnostics", group: "System" },
-  { id: "about", label: "About t3tui", group: "System" },
+  { id: "general", label: "General", group: "App", icon: "settings" },
+  { id: "appearance", label: "Appearance & Themes", group: "App", icon: "palette" },
+  { id: "chat", label: "Chat & Composer", group: "App", icon: "comment" },
+  { id: "threads", label: "Threads & Sidebar", group: "App", icon: "group" },
+  { id: "archived", label: "Archived Threads", group: "App", icon: "stash" },
+  { id: "diffs", label: "Diffs & Git", group: "App", icon: "diff" },
+  { id: "worktrees", label: "Worktrees", group: "Workspace", icon: "worktree" },
+  { id: "projects", label: "Projects & Scripts", group: "Workspace", icon: "projects" },
+  { id: "providers", label: "Providers & Models", group: "Workspace", icon: "model" },
+  { id: "tools", label: "Tools & MCP", group: "Workspace", icon: "toolMcp" },
+  { id: "keybindings", label: "Keybindings", group: "Workspace", icon: "terminal" },
+  { id: "connections", label: "Connections & Access", group: "System", icon: "link" },
+  { id: "source-control", label: "Source Control", group: "System", icon: "branch" },
+  { id: "diagnostics", label: "Diagnostics", group: "System", icon: "workflow" },
+  { id: "about", label: "About t3tui", group: "System", icon: "info" },
 ];
 
 const RUNTIME_MODES: ReadonlyArray<RuntimeMode> = [
@@ -216,7 +219,7 @@ export function SettingsSurface(props: {
       case "general":
         return 6;
       case "appearance":
-        return themes().length + 1; // index 0 = dark/light toggle, 1..N = themes
+        return themes().length + 2; // index 0 = dark/light, 1 = Nerd Font icons, 2..N = themes
       case "chat":
         return 6;
       case "threads":
@@ -447,8 +450,12 @@ export function SettingsSurface(props: {
           const next = prefs().appearance === "dark" ? "light" : "dark";
           ui.appState.updatePreferences({ appearance: next });
           ui.appState.pushToast(`Appearance: ${next}`, "info");
+        } else if (idx === 1) {
+          const next = !ui.appState.tuiSettings().nerdFontIcons;
+          ui.appState.updateTuiSettings({ nerdFontIcons: next });
+          ui.appState.pushToast(`Nerd Font icons: ${next ? "ON" : "OFF"}`, "success");
         } else {
-          const chosen = themes()[idx - 1];
+          const chosen = themes()[idx - 2];
           if (chosen) {
             ui.appState.updatePreferences({ themeId: chosen.id });
             ui.appState.pushToast(`Theme: ${chosen.label}`, "success");
@@ -730,7 +737,7 @@ export function SettingsSurface(props: {
         <box flexDirection="column" flexShrink={1} overflow="hidden">
           <box flexDirection="row" gap={1}>
             <text fg={selected() ? c().accent : c().text} wrapMode="none">
-              {`${selected() ? "▸ " : "  "}${p.label}`}
+              {`${selected() ? `${ui.icons().cursor} ` : "  "}${p.label}`}
             </text>
             <Show when={p.badge}>
               <text fg={c().textMuted} flexShrink={0} wrapMode="none">
@@ -755,12 +762,12 @@ export function SettingsSurface(props: {
   return (
     <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>
       <SurfaceHeader
-        title="Settings"
+        title={`${ui.icons().settings} Settings`}
         subtitle={`${SECTIONS.find((s) => s.id === section())?.label ?? section()} · ${paneFocus() === "nav" ? "Nav" : "Edit"}`}
         active={isFocused()}
         right={
           <text fg={c().textMuted} onMouseDown={() => void ui.dispatchCommand("rightPanel.close")}>
-            [✕]
+            {`[${ui.icons().close}]`}
           </text>
         }
       />
@@ -787,7 +794,7 @@ export function SettingsSurface(props: {
             borderColor={c().border}
             onMouseDown={() => setSearchFocused(true)}
           >
-            <text fg={c().textMuted}>{"/ "}</text>
+            <text fg={c().textMuted}>{`${ui.icons().search} `}</text>
             <Show
               when={searchFocused()}
               fallback={
@@ -827,8 +834,11 @@ export function SettingsSurface(props: {
                       setPaneFocus("content");
                     }}
                   >
-                    <text fg={active() ? c().accent : c().sidebarForeground}>
-                      {`${active() ? "▸ " : "  "}${s.label}`}
+                    <text fg={active() ? c().accent : c().sidebarForeground} wrapMode="none">
+                      {truncateText(
+                        `${active() ? `${ui.icons().cursor} ` : "  "}${ui.icons()[s.icon]} ${s.label}`,
+                        23,
+                      )}
                     </text>
                   </box>
                 );
@@ -900,8 +910,9 @@ export function SettingsSurface(props: {
                   valueColor={boolColor(serverSettings()?.promptSuggestionsEnabled ?? true)}
                   onActivate={() => toggleGeneralItem(5)}
                 />
-                <text fg={c().textMuted}>{`Config: ${getUserPreferencesPath()}`}</text>
-                <text fg={c().textMuted}>{`State:  ${getT3TuiStateDir()}`}</text>
+                <text fg={c().textMuted}>{`TUI Settings: ${getTuiSettingsPath()}`}</text>
+                <text fg={c().textMuted}>{`Preferences:  ${getUserPreferencesPath()}`}</text>
+                <text fg={c().textMuted}>{`State:        ${getT3TuiStateDir()}`}</text>
               </Match>
 
               {/* APPEARANCE & THEMES */}
@@ -919,10 +930,23 @@ export function SettingsSurface(props: {
                     })
                   }
                 />
+                <SettingRow
+                  index={1}
+                  label="Nerd Font Icons"
+                  badge="tui-settings.json"
+                  detail={getTuiSettingsPath()}
+                  valueText={boolText(ui.appState.tuiSettings().nerdFontIcons)}
+                  valueColor={boolColor(ui.appState.tuiSettings().nerdFontIcons)}
+                  onActivate={() => {
+                    const next = !ui.appState.tuiSettings().nerdFontIcons;
+                    ui.appState.updateTuiSettings({ nerdFontIcons: next });
+                    ui.appState.pushToast(`Nerd Font icons: ${next ? "ON" : "OFF"}`, "success");
+                  }}
+                />
                 <For each={themes()}>
                   {(t, idx) => {
                     const active = () => prefs().themeId === t.id;
-                    const focusedRow = () => paneFocus() === "content" && contentIdx() === idx() + 1;
+                    const focusedRow = () => paneFocus() === "content" && contentIdx() === idx() + 2;
                     const preview = () => resolveTuiTheme(t.id, prefs().appearance, customEnvThemes());
                     return (
                       <box
@@ -936,13 +960,13 @@ export function SettingsSurface(props: {
                         borderColor={focusedRow() || active() ? c().accent : c().border}
                         onMouseDown={() => {
                           setPaneFocus("content");
-                          setContentIdx(idx() + 1);
+                          setContentIdx(idx() + 2);
                           ui.appState.updatePreferences({ themeId: t.id });
                         }}
                       >
                         <box flexDirection="row" gap={1}>
                           <text fg={focusedRow() || active() ? c().accent : c().text}>
-                            {`${focusedRow() ? "▸ " : "  "}${active() ? "● " : "○ "}${t.label}`}
+                            {`${focusedRow() ? `${ui.icons().cursor} ` : "  "}${active() ? `${ui.icons().unread} ` : `${ui.icons().idle} `}${t.label}`}
                           </text>
                           <text fg={preview().colors.accent}>██</text>
                           <text fg={preview().colors.sidebar}>██</text>
@@ -1308,7 +1332,7 @@ export function SettingsSurface(props: {
                         <box flexDirection="row" justifyContent="space-between">
                           <text fg={c().text}>
                             <strong>
-                              {`${entry.project.pinnedAt ? "★ " : ""}${entry.project.title}`}
+                              {`${entry.project.pinnedAt ? `${ui.icons().pinned} ` : `${ui.icons().folder} `}${entry.project.title}`}
                             </strong>
                           </text>
                           <text fg={c().textMuted}>
@@ -1551,7 +1575,7 @@ export function SettingsSurface(props: {
                         }}
                       >
                         <text fg={selected() ? c().accent : c().text}>
-                          {`${selected() ? "▸ " : "  "}${rule.description}`}
+                          {`${selected() ? `${ui.icons().cursor} ` : "  "}${rule.description}`}
                         </text>
                         <text fg={c().accent}>{`[${rule.key}]`}</text>
                       </box>
@@ -1640,6 +1664,8 @@ export function SettingsSurface(props: {
                 <text fg={c().textMuted}>{`Server Version: ${ui.activeServerConfig()?.environment.serverVersion ?? "unknown"}`}</text>
                 <text fg={c().textMuted}>{`Runtime:        Bun ${Bun.version} · Effect-TS · OpenTUI Solid`}</text>
                 <text fg={c().textMuted}>{`Multiplexer:    ${ui.mux.name} (${ui.surfaceManager.isNativeSplitMode ? "native split-pane" : "single-pane"})`}</text>
+                <text fg={c().textMuted}>{`TUI Settings:   ${getTuiSettingsPath()}`}</text>
+                <text fg={c().textMuted}>{`Nerd Fonts:     ${ui.appState.tuiSettings().nerdFontIcons ? "enabled" : "disabled"}`}</text>
                 <text fg={c().textMuted}>{`Active Theme:   ${ui.theme().label} (${ui.theme().appearance})`}</text>
               </Match>
             </Switch>

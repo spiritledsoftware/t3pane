@@ -74,7 +74,7 @@ export function SectionHeader(props: {
       onMouseDown={() => props.onToggle?.()}
     >
       <text fg={c().sidebarMutedForeground}>
-        {`${props.expanded ? "▾" : "▸"} ${props.title}${props.count !== undefined ? ` (${props.count})` : ""}`}
+        {`${props.expanded ? ui.icons().chevronDown : ui.icons().chevronRight} ${props.title}${props.count !== undefined ? ` (${props.count})` : ""}`}
       </text>
       <Show when={props.right}>{props.right}</Show>
     </box>

@@ -87,11 +87,11 @@ export function DetailsSurface(props: { readonly focused?: boolean; readonly sta
       borderColor={props.focused ? c().accent : c().sidebarBorder}
     >
       <SurfaceHeader
-        title="Thread Details"
+        title={`${ui.icons().info} Thread Details`}
         active={props.focused || props.standalone}
         right={
           <text fg={c().textMuted} onMouseDown={() => void ui.dispatchCommand("threadPanel.toggle")}>
-            [✕]
+            {`[${ui.icons().close}]`}
           </text>
         }
       />
@@ -104,7 +104,7 @@ export function DetailsSurface(props: { readonly focused?: boolean; readonly sta
               <strong>ENVIRONMENT</strong>
             </text>
             <text fg={c().text}>
-              {envId() ? ui.environmentLabels().get(envId()!) ?? envId() : "Disconnected"}
+              {`${ui.icons().server} ${envId() ? ui.environmentLabels().get(envId()!) ?? envId() : "Disconnected"}`}
             </text>
             <Show when={ui.activeServerConfig()?.environment.serverVersion}>
               <text fg={c().textMuted}>
@@ -119,7 +119,9 @@ export function DetailsSurface(props: { readonly focused?: boolean; readonly sta
               <strong>WORKSPACE</strong>
             </text>
             <text fg={c().text}>
-              {thread()?.thread.worktreePath ? "⎇ Dedicated Worktree" : "▣ Local Checkout"}
+              {thread()?.thread.worktreePath
+                ? `${ui.icons().worktree} Dedicated Worktree`
+                : `${ui.icons().localCheckout} Local Checkout`}
             </text>
             <Show when={cwd()}>
               <text fg={c().textMuted}>{truncateText(cwd()!, 28)}</text>
@@ -184,7 +186,7 @@ export function DetailsSurface(props: { readonly focused?: boolean; readonly sta
               <strong>GIT &amp; PULL REQUESTS</strong>
             </text>
             <text fg={c().text}>
-              {`⎇ ${thread()?.thread.branch ?? vcsStatus()?.branchChanges?.baseRef ?? "(local)"}`}
+              {`${ui.icons().branch} ${thread()?.thread.branch ?? vcsStatus()?.branchChanges?.baseRef ?? "(local)"}`}
             </text>
             <Show when={vcsStatus()}>
               {(st) => (
@@ -214,7 +216,7 @@ export function DetailsSurface(props: { readonly focused?: boolean; readonly sta
                       void ui.dispatchCommand("pullRequests.open");
                     }}
                   >
-                    {`PR #${pr().number} · ${pr().repository}`}
+                    {`${ui.icons().pullRequest} #${pr().number} · ${pr().repository}`}
                   </text>
                 );
               })()}
@@ -241,7 +243,7 @@ export function DetailsSurface(props: { readonly focused?: boolean; readonly sta
                       });
                     }}
                   >
-                    {`▸ ${sub.driver} (${sub.status})`}
+                    {`${ui.icons().subagent} ${sub.driver} (${sub.status})`}
                   </text>
                 )}
               </For>
@@ -284,7 +286,7 @@ export function DetailsSurface(props: { readonly focused?: boolean; readonly sta
           {/* 7. Status & Checkpoints */}
           <Show when={thread()}>
             {(t) => {
-              const badge = createMemo(() => resolveThreadStatusBadge(t().thread));
+              const badge = createMemo(() => resolveThreadStatusBadge(t().thread, ui.icons()));
               return (
                 <box flexDirection="column">
                   <text fg={c().sidebarMutedForeground}>
@@ -293,7 +295,7 @@ export function DetailsSurface(props: { readonly focused?: boolean; readonly sta
                   <text fg={toneColor(ui.theme(), badge().tone)}>
                     {`${badge().icon} ${badge().label}`}
                   </text>
-                  <text fg={c().textMuted}>{`${checkpoints().length} checkpoint(s)`}</text>
+                  <text fg={c().textMuted}>{`${ui.icons().checkpoint} ${checkpoints().length} checkpoint(s)`}</text>
                 </box>
               );
             }}

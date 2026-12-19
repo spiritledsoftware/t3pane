@@ -257,7 +257,7 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
       backgroundColor={c().terminalBackground}
     >
       <SurfaceHeader
-        title={`Terminal`}
+        title={`${ui.icons().terminal} Terminal`}
         subtitle={captureInput() ? "PTY LIVE" : "SCROLL"}
         active={isFocused()}
         right={
@@ -305,7 +305,7 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
               </text>
             </Show>
             <text fg={c().textMuted} onMouseDown={() => void ui.dispatchCommand("rightPanel.close")}>
-              [✕]
+              {`[${ui.icons().close}]`}
             </text>
           </box>
         }

@@ -8,6 +8,12 @@ import type {
 } from "@t3tools/contracts";
 import type { ThemeAppearance } from "@t3tools/shared/themePalettes";
 import { getUserPreferencesPath, writeFileAtomicSecure } from "../runtime/paths.ts";
+import {
+  loadTuiSettings,
+  saveTuiSettings,
+  watchTuiSettings,
+  type TuiSettings,
+} from "../runtime/tuiSettings.ts";
 import { buildKeybindingTable, type KeyBindingRule } from "./keybindings.ts";
 
 export type SurfaceKind =
@@ -134,9 +140,20 @@ export interface LocalDraftThread {
 
 export function createAppState() {
   const [preferences, setPreferencesSignal] = createSignal<PersistedPreferences>(loadPreferences());
+  const [tuiSettings, setTuiSettingsSignal] = createSignal<TuiSettings>(loadTuiSettings());
   const [keybindings, setKeybindings] = createSignal<ReadonlyArray<KeyBindingRule>>(
     buildKeybindingTable(),
   );
+
+  // Live-reload `~/.t3/userdata/tui-settings.json` when edited externally
+  watchTuiSettings((next) => {
+    setTuiSettingsSignal(next);
+  });
+
+  const updateTuiSettings = (patch: Partial<TuiSettings>) => {
+    const next = saveTuiSettings(patch);
+    setTuiSettingsSignal(next);
+  };
 
   const updatePreferences = (patch: Partial<PersistedPreferences>) => {
     setPreferencesSignal((prev) => {
@@ -319,6 +336,8 @@ export function createAppState() {
   return {
     preferences,
     updatePreferences,
+    tuiSettings,
+    updateTuiSettings,
     keybindings,
     setKeybindings,
     activeEnvironmentId,

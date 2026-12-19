@@ -125,7 +125,8 @@ Mirrors stock T3 Code with terminal-safe `Ctrl`/`Alt` chords (plus Kitty keyboar
 
 ### User Configuration
 
-- **Preferences & Theme:** `~/.config/t3tui/preferences.json`
+- **TUI Settings:** `~/.t3/userdata/tui-settings.json` (live-reloaded on edit; supports `{ "nerdFontIcons": true }` to enable Nerd Font v3 icons & file Devicons across all surfaces, also toggleable via **Settings → Appearance & Themes** or Command Palette)
+- **UI Preferences & Theme:** `~/.config/t3tui/preferences.json`
 - **Custom Keybindings:** `~/.config/t3tui/keybindings.json` (array of `{ "key": "alt+k", "command": "commandPalette.toggle" }` overrides)
 - **Runtime Cache & DPoP Key:** `~/.local/state/t3tui/`
 
@@ -154,6 +155,7 @@ bun test tests/mux.test.ts
 bun test tests/storage.test.ts
 bun test tests/theme.test.ts
 bun test tests/keybindings.test.ts
+bun test tests/tui-settings.test.ts
 bun test tests/multi-env.test.ts
 bun test tests/terminal-vt.test.ts
 bun test tests/pr-diff-parser.test.ts

@@ -619,17 +619,19 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
         backgroundColor={c().toolbar}
       >
         <box flexDirection="row" gap={1}>
-          <text fg={ui.activeShellSnapshot() ? ui.theme().semantic.success : c().warning}>●</text>
+          <text fg={ui.activeShellSnapshot() ? ui.theme().semantic.success : c().warning}>
+            {ui.icons().brand}
+          </text>
           <text fg={c().sidebarForeground}>
             <strong>T3 Code</strong>
           </text>
         </box>
         <box flexDirection="row" gap={1}>
           <text fg={c().sidebarMutedForeground} onMouseDown={() => ui.appState.goBack()}>
-            ‹
+            {ui.icons().back}
           </text>
           <text fg={c().sidebarMutedForeground} onMouseDown={() => ui.appState.goForward()}>
-            ›
+            {ui.icons().forward}
           </text>
           <text
             fg={c().accent}
@@ -637,7 +639,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
               void ui.dispatchCommand("chat.new");
             }}
           >
-            <strong>+</strong>
+            <strong>{ui.icons().plus}</strong>
           </text>
         </box>
       </box>
@@ -652,7 +654,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
         backgroundColor={searchFocused() ? c().surfaceRaised : c().sidebarControlSurface}
         onMouseDown={() => setSearchFocused(true)}
       >
-        <text fg={c().sidebarMutedForeground}>{"/ "}</text>
+        <text fg={c().sidebarMutedForeground}>{`${ui.icons().search} `}</text>
         <Show
           when={searchFocused()}
           fallback={
@@ -691,7 +693,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
             ui.appState.setSelectedProjectId(projects[idx + 1]?.project.id ?? null);
           }}
         >
-          {truncateText(`▤ ${activeFilterProject()}`, width() - 10)}
+          {truncateText(`${ui.icons().projects} ${activeFilterProject()}`, width() - 10)}
         </text>
         <text
           fg={ui.appState.preferences().boringSidebar ? c().accent : c().sidebarMutedForeground}
@@ -724,7 +726,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
               ui.appState.setSelectedEnvFilter(envs[idx + 1] ?? null);
             }}
           >
-            {truncateText(`◉ Env: ${activeFilterEnvLabel()}`, width() - 6)}
+            {truncateText(`${ui.icons().server} Env: ${activeFilterEnvLabel()}`, width() - 6)}
           </text>
           <text fg={c().textMuted}>[e]</text>
         </box>
@@ -758,12 +760,23 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
               const isCursor = () => isFocused() && cursorIndex() === idx();
 
               if (row.kind === "header" || row.kind === "group" || row.kind === "project-folder") {
+                const ic = ui.icons();
+                const prefix =
+                  row.kind === "header"
+                    ? row.expanded
+                      ? ic.chevronDown
+                      : ic.chevronRight
+                    : row.kind === "group"
+                      ? `${row.expanded ? ic.chevronDown : ic.chevronRight} ${ic.group}`
+                      : row.expanded
+                        ? ic.folderOpen
+                        : ic.folder;
                 const label =
                   row.kind === "header"
                     ? row.label
                     : row.kind === "group"
-                      ? `◫ ${row.name}`
-                      : `▸ ${row.project.title}`;
+                      ? row.name
+                      : row.project.title;
                 return (
                   <box
                     flexDirection="row"
@@ -780,7 +793,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
                   >
                     <text fg={row.kind === "header" ? c().sidebarMutedForeground : c().sidebarForeground}>
                       <strong>
-                        {`${row.expanded ? "▾" : "▸"} ${truncateText(label.replace(/^▸ /, ""), width() - 8)}`}
+                        {`${prefix} ${truncateText(label, width() - 9)}`}
                       </strong>
                     </text>
                     <text fg={c().sidebarMutedForeground}>{String(row.count)}</text>
@@ -799,7 +812,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
                     onMouseDown={() => activateRow(row)}
                   >
                     <text fg={c().accent}>
-                      <strong>{`✎ ${truncateText(row.title, width() - 4)}`}</strong>
+                      <strong>{`${ui.icons().draft} ${truncateText(row.title, width() - 4)}`}</strong>
                     </text>
                     <text fg={c().sidebarMutedForeground}>{truncateText(row.subtitle, width() - 4)}</text>
                   </box>
@@ -823,7 +836,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
               // Thread Row matching stock T3 Code density & badges
               const item = row.item;
               const isActive = () => ui.appState.activeThread()?.threadId === item.thread.id;
-              const badge = createMemo(() => resolveThreadStatusBadge(item.thread));
+              const badge = createMemo(() => resolveThreadStatusBadge(item.thread, ui.icons()));
               const prCount = () =>
                 item.thread.pullRequests?.length ??
                 (item.thread.linkedPullRequest || item.thread.branchPullRequest ? 1 : 0);
@@ -870,13 +883,13 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
                             {isActive() ? (
                               <strong>
                                 {truncateText(
-                                  `${item.thread.pinnedAt ? "★ " : ""}${item.thread.title}`,
+                                  `${item.thread.pinnedAt ? `${ui.icons().pinned} ` : ""}${item.thread.title}`,
                                   Math.max(8, width() - 6 - row.indent - relTime().length),
                                 )}
                               </strong>
                             ) : (
                               truncateText(
-                                `${item.thread.pinnedAt ? "★ " : ""}${item.thread.title}`,
+                                `${item.thread.pinnedAt ? `${ui.icons().pinned} ` : ""}${item.thread.title}`,
                                 Math.max(8, width() - 6 - row.indent - relTime().length),
                               )
                             )}
@@ -920,11 +933,11 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
                     </box>
                     <box flexDirection="row" gap={1}>
                       <Show when={item.thread.worktreePath}>
-                        <text fg={c().sidebarMutedForeground}>⎇</text>
+                        <text fg={c().sidebarMutedForeground}>{ui.icons().worktree}</text>
                       </Show>
                       <Show when={prCount() > 0}>
                         <text fg={ui.theme().semantic.info}>
-                          {firstPrNum() ? `#${firstPrNum()}` : `PR×${prCount()}`}
+                          {firstPrNum() ? `${ui.icons().pullRequest}#${firstPrNum()}` : `${ui.icons().pullRequest}×${prCount()}`}
                         </text>
                       </Show>
                       <Show when={row.jumpIndex !== undefined}>
@@ -952,19 +965,19 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
         borderColor={c().sidebarBorder}
       >
         <text fg={c().sidebarMutedForeground} onMouseDown={() => void ui.dispatchCommand("settings.open")}>
-          ⚙ Set
+          {`${ui.icons().settings} Set`}
         </text>
         <text fg={c().sidebarMutedForeground} onMouseDown={() => void ui.dispatchCommand("pullRequests.open")}>
-          ⎇ PRs
+          {`${ui.icons().pullRequest} PRs`}
         </text>
         <text fg={c().sidebarMutedForeground} onMouseDown={() => void ui.dispatchCommand("issues.open")}>
-          ◎ Iss
+          {`${ui.icons().issue} Iss`}
         </text>
         <text fg={c().sidebarMutedForeground} onMouseDown={() => void ui.dispatchCommand("usage.open")}>
-          ▮ Use
+          {`${ui.icons().usage} Use`}
         </text>
         <text fg={c().sidebarMutedForeground} onMouseDown={() => void ui.dispatchCommand("workflows.open")}>
-          ⚡ Wf
+          {`${ui.icons().workflow} Wf`}
         </text>
       </box>
 

@@ -291,7 +291,7 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
   return (
     <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>
       <SurfaceHeader
-        title="Usage"
+        title={`${ui.icons().usage} Usage`}
         subtitle={`${dateRange().sinceDay.slice(5)}→${dateRange().untilDay.slice(5)}`}
         active={isFocused()}
         right={

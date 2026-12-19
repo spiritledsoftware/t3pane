@@ -195,7 +195,7 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
         borderColor={c().border}
         onMouseDown={() => setSearchFocused(true)}
       >
-        <text fg={c().textMuted}>{"/ "}</text>
+        <text fg={c().textMuted}>{`${ui.icons().search} `}</text>
         <Show
           when={searchFocused()}
           fallback={
@@ -250,7 +250,7 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
                     >
                       <box flexDirection="row" justifyContent="space-between">
                         <text fg={c().accent}>
-                          <strong>{`${iss.displayKey} ${truncateText(iss.title, 24)}`}</strong>
+                          <strong>{`${ui.icons().issue} ${iss.displayKey} ${truncateText(iss.title, 22)}`}</strong>
                         </text>
                         <text fg={c().textMuted}>{formatRelativeTime(iss.updatedAt)}</text>
                       </box>

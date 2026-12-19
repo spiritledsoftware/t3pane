@@ -147,7 +147,7 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
               [Search Contents]
             </text>
             <text fg={c().textMuted} onMouseDown={() => void ui.dispatchCommand("rightPanel.close")}>
-              [✕]
+              {`[${ui.icons().close}]`}
             </text>
           </box>
         }
@@ -171,7 +171,7 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
             backgroundColor={filterFocused() ? c().surfaceRaised : c().sidebarControlSurface}
             onMouseDown={() => setFilterFocused(true)}
           >
-            <text fg={c().sidebarMutedForeground}>{"/ "}</text>
+            <text fg={c().sidebarMutedForeground}>{`${ui.icons().search} `}</text>
             <Show
               when={filterFocused()}
               fallback={
@@ -211,7 +211,7 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
                     }}
                   >
                     <text fg={entry.kind === "directory" ? c().accent : c().sidebarForeground}>
-                      {`${entry.kind === "directory" ? "▸ " : "  "}${truncateText(entry.path, 25)}`}
+                      {`${ui.fileIcon(entry.path, entry.kind === "directory")} ${truncateText(entry.path, 25)}`}
                     </text>
                   </box>
                 );

@@ -8,6 +8,7 @@ import type { MuxProviderName } from "../mux/types.ts";
 import { createT3ClientRuntime } from "../runtime/clientRuntime.ts";
 import { isProcessAlive } from "../runtime/discovery.ts";
 import { getDefaultSocketPath, getSessionRecordPath } from "../runtime/paths.ts";
+import { ensureTuiSettingsFile } from "../runtime/tuiSettings.ts";
 import { createAppState } from "../state/appState.ts";
 import { mountSurface } from "../ui/mountSurface.tsx";
 import { startDaemonServer, type SessionRecordFile } from "./server.ts";
@@ -70,6 +71,7 @@ export async function runDaemonProcess(options: LaunchOptions): Promise<void> {
     token: options.token,
     pairingToken: options.pairingToken,
   });
+  ensureTuiSettingsFile();
   const appState = createAppState();
 
   const handle = await startDaemonServer({
@@ -113,6 +115,7 @@ async function runDirectSinglePane(options: LaunchOptions): Promise<number> {
     token: options.token,
     pairingToken: options.pairingToken,
   });
+  ensureTuiSettingsFile();
   const appState = createAppState();
 
   let resolveExit: ((code: number) => void) | null = null;
