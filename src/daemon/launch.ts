@@ -1,0 +1,244 @@
+import { createCliRenderer } from "@opentui/core";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { runAttach, sendControlCommand } from "../attach/client.ts";
+import { resolveMuxProvider } from "../mux/detect.ts";
+import type { MuxProviderName } from "../mux/types.ts";
+import { createT3ClientRuntime } from "../runtime/clientRuntime.ts";
+import { isProcessAlive } from "../runtime/discovery.ts";
+import { getDefaultSocketPath, getSessionRecordPath } from "../runtime/paths.ts";
+import { createAppState } from "../state/appState.ts";
+import { mountSurface } from "../ui/mountSurface.tsx";
+import { startDaemonServer, type SessionRecordFile } from "./server.ts";
+
+export interface LaunchOptions {
+  readonly sessionName: string;
+  readonly single: boolean;
+  readonly mux: MuxProviderName | "auto";
+  readonly url?: string;
+  readonly token?: string;
+  readonly pairingToken?: string;
+  readonly daemonMode: boolean;
+  readonly socketPath?: string;
+  readonly originPaneId?: string;
+}
+
+const CLI_ENTRY_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../cli.ts");
+
+function readLiveSession(sessionName: string): SessionRecordFile | null {
+  const recordPath = getSessionRecordPath(sessionName);
+  if (!fs.existsSync(recordPath)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(recordPath, "utf8")) as SessionRecordFile;
+    if (!parsed.pid || !parsed.socketPath) return null;
+    if (!isProcessAlive(parsed.pid)) return null;
+    if (!fs.existsSync(parsed.socketPath)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+async function waitForDaemonReady(socketPath: string, timeoutMs = 8000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (fs.existsSync(socketPath)) {
+      try {
+        const res = await sendControlCommand(socketPath, { action: "ping" }, 1000);
+        if (res.ok) return;
+      } catch {}
+    }
+    await Bun.sleep(50);
+  }
+  throw new Error(`Timed out waiting for t3tui daemon at ${socketPath}`);
+}
+
+/**
+ * Runs inside the background daemon process (`t3tui __daemon ...`).
+ */
+export async function runDaemonProcess(options: LaunchOptions): Promise<void> {
+  const socketPath = options.socketPath ?? getDefaultSocketPath(options.sessionName);
+  const mux = await resolveMuxProvider({
+    single: options.single,
+    preferred: options.mux,
+  });
+  const originPaneId = options.originPaneId ?? (await mux.findCurrentPane());
+
+  const runtime = await createT3ClientRuntime({
+    url: options.url,
+    token: options.token,
+    pairingToken: options.pairingToken,
+  });
+  const appState = createAppState();
+
+  const handle = await startDaemonServer({
+    sessionName: options.sessionName,
+    socketPath,
+    runtime,
+    appState,
+    mux,
+    cliEntryPath: CLI_ENTRY_PATH,
+    mountFn: mountSurface,
+    originPaneId,
+    onShutdownComplete: () => {
+      process.exit(0);
+    },
+  });
+
+  if (mux.capabilities.nativeSplits) {
+    await handle.surfaceManager.materializeInitialSplit(originPaneId);
+  }
+
+  const onSignal = () => {
+    void handle.surfaceManager.quitAll();
+  };
+  process.on("SIGTERM", onSignal);
+  process.on("SIGINT", onSignal);
+
+  // Keep event loop alive while socket server listens
+  await new Promise<void>(() => {});
+}
+
+/**
+ * Direct single-pane interactive runner (`--single` or plain terminal without multiplexer).
+ * Renders directly onto `process.stdin`/`process.stdout` with zero socket overhead,
+ * while also exposing the control socket so `t3tui status` / `t3tui open` / `t3tui quit` work.
+ */
+async function runDirectSinglePane(options: LaunchOptions): Promise<number> {
+  const socketPath = options.socketPath ?? getDefaultSocketPath(options.sessionName);
+  const mux = await resolveMuxProvider({ single: true });
+  const runtime = await createT3ClientRuntime({
+    url: options.url,
+    token: options.token,
+    pairingToken: options.pairingToken,
+  });
+  const appState = createAppState();
+
+  let resolveExit: ((code: number) => void) | null = null;
+  const exitPromise = new Promise<number>((res) => {
+    resolveExit = res;
+  });
+
+  const daemon = await startDaemonServer({
+    sessionName: options.sessionName,
+    socketPath,
+    runtime,
+    appState,
+    mux,
+    cliEntryPath: CLI_ENTRY_PATH,
+    mountFn: mountSurface,
+    onShutdownComplete: () => {
+      resolveExit?.(0);
+    },
+  });
+
+  const surface = daemon.surfaceManager.registerSurface({
+    id: "main",
+    kind: "single-shell",
+    primary: true,
+    title: "T3 Code",
+  });
+
+  const renderer = await createCliRenderer({
+    exitOnCtrlC: false,
+    exitSignals: ["SIGTERM", "SIGHUP"],
+    consoleMode: "disabled",
+    externalOutputMode: "passthrough",
+    openConsoleOnError: false,
+    useMouse: true,
+    enableMouseMovement: false,
+    synchronizedOutput: "auto",
+    useKittyKeyboard: {
+      disambiguate: true,
+      alternateKeys: true,
+    },
+    onDestroy: () => {
+      void daemon.close();
+    },
+  });
+
+  await mountSurface(renderer, surface, {
+    runtime,
+    appState,
+    mux,
+    surfaceManager: daemon.surfaceManager,
+  });
+
+  const code = await exitPromise;
+  if (!renderer.isDestroyed) {
+    renderer.destroy();
+    await renderer.closed.catch(() => {});
+  }
+  return code;
+}
+
+/**
+ * Primary user entry point for `t3tui`.
+ * - In `--single` or plain terminal: runs direct single-pane mode.
+ * - Inside Rex / herdr / herdr-app / tmux / zellij:
+ *   1. Reattaches immediately if a warm daemon already exists for this session.
+ *   2. Otherwise spawns a background daemon, which materializes `[Sidebar | Active Thread]`
+ *      natively, and attaches this terminal directly to `main-thread`!
+ */
+export async function launchT3Tui(options: LaunchOptions): Promise<number> {
+  if (options.daemonMode) {
+    await runDaemonProcess(options);
+    return 0;
+  }
+
+  const mux = await resolveMuxProvider({
+    single: options.single,
+    preferred: options.mux,
+  });
+
+  if (!mux.capabilities.nativeSplits) {
+    return runDirectSinglePane(options);
+  }
+
+  const originPaneId = await mux.findCurrentPane();
+  const socketPath = options.socketPath ?? getDefaultSocketPath(options.sessionName);
+  const existing = readLiveSession(options.sessionName);
+
+  if (existing) {
+    try {
+      const ping = await sendControlCommand(existing.socketPath, { action: "ping" }, 1000);
+      if (ping.ok) {
+        await sendControlCommand(
+          existing.socketPath,
+          { action: "reattach", originPaneId: originPaneId ?? undefined },
+          5000,
+        );
+        return runAttach({ socketPath: existing.socketPath, surfaceId: "main-thread" });
+      }
+    } catch {}
+  }
+
+  // Spawn background daemon detached so `Detach` keeps `@t3tools/client-runtime` warm in RAM
+  const daemonArgs: string[] = [
+    process.execPath,
+    CLI_ENTRY_PATH,
+    "__daemon",
+    "--session",
+    options.sessionName,
+    "--socket",
+    socketPath,
+    "--mux",
+    mux.name,
+  ];
+  if (originPaneId) daemonArgs.push("--origin-pane", originPaneId);
+  if (options.url) daemonArgs.push("--url", options.url);
+  if (options.token) daemonArgs.push("--token", options.token);
+  if (options.pairingToken) daemonArgs.push("--pair", options.pairingToken);
+
+  const daemonProc = Bun.spawn(daemonArgs, {
+    stdin: "ignore",
+    stdout: "ignore",
+    stderr: "ignore",
+    detached: true,
+  });
+  daemonProc.unref();
+
+  await waitForDaemonReady(socketPath);
+  return runAttach({ socketPath, surfaceId: "main-thread" });
+}

@@ -1,0 +1,242 @@
+import fs from "node:fs";
+import net from "node:net";
+import {
+  FrameDecoder,
+  FrameType,
+  decodeJsonPayload,
+  decodeResizePayload,
+  encodeJsonFrame,
+  type ControlReply,
+  type ControlRequest,
+  type HelloPayload,
+} from "../attach/protocol.ts";
+import type { MuxProvider } from "../mux/types.ts";
+import type { T3ClientRuntime } from "../runtime/clientRuntime.ts";
+import { getSessionRecordPath, writeFileAtomicSecure } from "../runtime/paths.ts";
+import type { AppState, SurfaceKind } from "../state/appState.ts";
+import { SurfaceManager, type SurfaceMountFn } from "./surfaceManager.ts";
+
+export interface SessionRecordFile {
+  readonly sessionName: string;
+  readonly pid: number;
+  readonly socketPath: string;
+  readonly mux: string;
+  readonly startedAt: string;
+}
+
+export interface DaemonServerHandle {
+  readonly socketPath: string;
+  readonly surfaceManager: SurfaceManager;
+  readonly close: () => Promise<void>;
+}
+
+export async function startDaemonServer(options: {
+  readonly sessionName: string;
+  readonly socketPath: string;
+  readonly runtime: T3ClientRuntime;
+  readonly appState: AppState;
+  readonly mux: MuxProvider;
+  readonly cliEntryPath: string;
+  readonly mountFn: SurfaceMountFn;
+  readonly originPaneId?: string | null;
+  readonly onShutdownComplete?: () => void;
+}): Promise<DaemonServerHandle> {
+  const { socketPath, sessionName, runtime, appState, mux } = options;
+
+  try {
+    fs.unlinkSync(socketPath);
+  } catch {}
+
+  let shuttingDown = false;
+  let server: net.Server;
+
+  const closeServer = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    }).catch(() => {});
+    try {
+      fs.unlinkSync(socketPath);
+    } catch {}
+    try {
+      fs.unlinkSync(getSessionRecordPath(sessionName));
+    } catch {}
+    await runtime.dispose().catch(() => {});
+    options.onShutdownComplete?.();
+  };
+
+  const surfaceManager = new SurfaceManager({
+    runtime,
+    appState,
+    mux,
+    socketPath,
+    cliEntryPath: options.cliEntryPath,
+    mountFn: options.mountFn,
+    originPaneId: options.originPaneId,
+    onQuit: closeServer,
+  });
+
+  const handleControl = async (req: ControlRequest): Promise<ControlReply> => {
+    switch (req.action) {
+      case "ping":
+        return { ok: true, data: { pid: process.pid, mux: mux.name, sessionName } };
+      case "status":
+        return {
+          ok: true,
+          data: {
+            pid: process.pid,
+            sessionName,
+            socketPath,
+            mux: mux.name,
+            capabilities: mux.capabilities,
+            serverUrl: runtime.discovered?.httpBaseUrl ?? null,
+            surfaces: surfaceManager.listSurfaces(),
+          },
+        };
+      case "list-surfaces":
+        return { ok: true, data: surfaceManager.listSurfaces() };
+      case "open-surface": {
+        const opened = await surfaceManager.openSurface(req.kind as SurfaceKind, {
+          params: req.params,
+          floating: req.floating,
+        });
+        return { ok: true, data: opened ? { id: opened.id, paneId: opened.paneId } : null };
+      }
+      case "focus-surface": {
+        const ok = await surfaceManager.focusSurface(req.surfaceId);
+        return ok ? { ok: true } : { ok: false, error: `Surface not found: ${req.surfaceId}` };
+      }
+      case "close-surface":
+        await surfaceManager.closeSurface(req.surfaceId);
+        return { ok: true };
+      case "reattach":
+        await surfaceManager.materializeInitialSplit(req.originPaneId ?? null);
+        return { ok: true, data: { surfaces: surfaceManager.listSurfaces() } };
+      case "detach":
+        await surfaceManager.detachAll();
+        return { ok: true };
+      case "quit":
+        setImmediate(() => {
+          void surfaceManager.quitAll();
+        });
+        return { ok: true };
+    }
+  };
+
+  server = net.createServer((socket) => {
+    const decoder = new FrameDecoder();
+    let attachedSurfaceId: string | null = null;
+    let processing = Promise.resolve();
+
+    socket.on("data", (chunk: Buffer) => {
+      let frames;
+      try {
+        frames = decoder.push(chunk);
+      } catch {
+        socket.destroy();
+        return;
+      }
+
+      for (const frame of frames) {
+        processing = processing.then(async () => {
+          switch (frame.type) {
+            case FrameType.HELLO: {
+              const hello = decodeJsonPayload<HelloPayload>(frame.payload);
+              attachedSurfaceId = hello.surfaceId;
+              await surfaceManager.attachClient(socket, hello);
+              break;
+            }
+            case FrameType.INPUT: {
+              if (attachedSurfaceId) {
+                const surface = surfaceManager.getSurface(attachedSurfaceId);
+                surface?.tty?.feedInput(frame.payload);
+              }
+              break;
+            }
+            case FrameType.RESIZE: {
+              if (attachedSurfaceId) {
+                const { cols, rows } = decodeResizePayload(frame.payload);
+                const surface = surfaceManager.getSurface(attachedSurfaceId);
+                surface?.tty?.resize(cols, rows);
+              }
+              break;
+            }
+            case FrameType.DETACH: {
+              if (attachedSurfaceId) {
+                const sid = attachedSurfaceId;
+                attachedSurfaceId = null;
+                await surfaceManager.handleClientDisconnect(sid, socket);
+              }
+              socket.end();
+              break;
+            }
+            case FrameType.CONTROL: {
+              const req = decodeJsonPayload<ControlRequest>(frame.payload);
+              try {
+                const reply = await handleControl(req);
+                if (!socket.destroyed && socket.writable) {
+                  socket.write(encodeJsonFrame(FrameType.CONTROL_REPLY, reply));
+                }
+              } catch (err) {
+                if (!socket.destroyed && socket.writable) {
+                  socket.write(
+                    encodeJsonFrame(FrameType.CONTROL_REPLY, {
+                      ok: false,
+                      error: String(err),
+                    } satisfies ControlReply),
+                  );
+                }
+              }
+              break;
+            }
+            default:
+              break;
+          }
+        });
+      }
+    });
+
+    socket.on("close", () => {
+      if (attachedSurfaceId) {
+        const sid = attachedSurfaceId;
+        attachedSurfaceId = null;
+        void surfaceManager.handleClientDisconnect(sid, socket);
+      }
+    });
+
+    socket.on("error", () => {
+      if (attachedSurfaceId) {
+        const sid = attachedSurfaceId;
+        attachedSurfaceId = null;
+        void surfaceManager.handleClientDisconnect(sid, socket);
+      }
+    });
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(socketPath, () => {
+      server.off("error", reject);
+      try {
+        fs.chmodSync(socketPath, 0o600);
+      } catch {}
+      resolve();
+    });
+  });
+
+  const record: SessionRecordFile = {
+    sessionName,
+    pid: process.pid,
+    socketPath,
+    mux: mux.name,
+    startedAt: new Date().toISOString(),
+  };
+  writeFileAtomicSecure(getSessionRecordPath(sessionName), `${JSON.stringify(record, null, 2)}\n`, 0o600);
+
+  return {
+    socketPath,
+    surfaceManager,
+    close: closeServer,
+  };
+}

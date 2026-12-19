@@ -1,0 +1,610 @@
+import type { CliRenderer } from "@opentui/core";
+import type net from "node:net";
+import { FrameType, encodeJsonFrame, type HelloPayload } from "../attach/protocol.ts";
+import { MuxUnsupportedError, type MuxProvider, type SplitDirection } from "../mux/types.ts";
+import type { T3ClientRuntime } from "../runtime/clientRuntime.ts";
+import type { AppState, OverlayMode, SurfaceKind } from "../state/appState.ts";
+import { createSocketRenderer, type VirtualTtyConnection } from "./virtualTty.ts";
+
+export interface SurfaceRecord {
+  readonly id: string;
+  readonly kind: SurfaceKind;
+  readonly primary: boolean;
+  readonly floating: boolean;
+  readonly params: Record<string, string>;
+  paneId: string | null;
+  socket: net.Socket | null;
+  tty: VirtualTtyConnection | null;
+  title: string;
+}
+
+export type SurfaceMountFn = (
+  renderer: CliRenderer,
+  surface: SurfaceRecord,
+  context: SurfaceManagerContext,
+) => Promise<void>;
+
+export interface SurfaceManagerContext {
+  readonly runtime: T3ClientRuntime;
+  readonly appState: AppState;
+  readonly mux: MuxProvider;
+  readonly surfaceManager: SurfaceManager;
+}
+
+export class SurfaceManager {
+  private readonly surfaces = new Map<string, SurfaceRecord>();
+  private readonly shellPaneIds = new Set<string>();
+  private readonly runtime: T3ClientRuntime;
+  private readonly appState: AppState;
+  private readonly mux: MuxProvider;
+  private readonly socketPath: string;
+  private readonly cliEntryPath: string;
+  private readonly mountFn: SurfaceMountFn;
+  private readonly onQuit: () => Promise<void>;
+  private originPaneId: string | null = null;
+  private seq = 1;
+
+  constructor(options: {
+    readonly runtime: T3ClientRuntime;
+    readonly appState: AppState;
+    readonly mux: MuxProvider;
+    readonly socketPath: string;
+    readonly cliEntryPath: string;
+    readonly mountFn: SurfaceMountFn;
+    readonly onQuit: () => Promise<void>;
+    readonly originPaneId?: string | null;
+  }) {
+    this.runtime = options.runtime;
+    this.appState = options.appState;
+    this.mux = options.mux;
+    this.socketPath = options.socketPath;
+    this.cliEntryPath = options.cliEntryPath;
+    this.mountFn = options.mountFn;
+    this.onQuit = options.onQuit;
+    this.originPaneId = options.originPaneId ?? null;
+  }
+
+  get isNativeSplitMode(): boolean {
+    return this.mux.capabilities.nativeSplits;
+  }
+
+  get isNativeFloatMode(): boolean {
+    return this.mux.capabilities.nativeFloats;
+  }
+
+  setOriginPaneId(paneId: string | null): void {
+    this.originPaneId = paneId;
+  }
+
+  getOriginPaneId(): string | null {
+    return this.originPaneId;
+  }
+
+  private buildAttachArgv(surfaceId: string): string[] {
+    return [process.execPath, this.cliEntryPath, "attach", "--socket", this.socketPath, "--surface", surfaceId];
+  }
+
+  registerSurface(options: {
+    readonly id: string;
+    readonly kind: SurfaceKind;
+    readonly primary?: boolean;
+    readonly floating?: boolean;
+    readonly params?: Record<string, string>;
+    readonly title?: string;
+    readonly paneId?: string | null;
+  }): SurfaceRecord {
+    const existing = this.surfaces.get(options.id);
+    if (existing) {
+      if (options.paneId !== undefined) existing.paneId = options.paneId;
+      return existing;
+    }
+    const record: SurfaceRecord = {
+      id: options.id,
+      kind: options.kind,
+      primary: Boolean(options.primary),
+      floating: Boolean(options.floating),
+      params: options.params ?? {},
+      paneId: options.paneId ?? null,
+      socket: null,
+      tty: null,
+      title: options.title ?? `T3 ${options.kind}`,
+    };
+    this.surfaces.set(record.id, record);
+    return record;
+  }
+
+  listSurfaces(): ReadonlyArray<{
+    readonly id: string;
+    readonly kind: SurfaceKind;
+    readonly primary: boolean;
+    readonly floating: boolean;
+    readonly paneId: string | null;
+    readonly attached: boolean;
+    readonly title: string;
+  }> {
+    return [...this.surfaces.values()].map((s) => ({
+      id: s.id,
+      kind: s.kind,
+      primary: s.primary,
+      floating: s.floating,
+      paneId: s.paneId,
+      attached: s.socket !== null,
+      title: s.title,
+    }));
+  }
+
+  getSurface(id: string): SurfaceRecord | undefined {
+    return this.surfaces.get(id);
+  }
+
+  /**
+   * Immediately materialize the stock `[Sidebar | Active Thread]` native split on launch
+   * when running inside a supported multiplexer.
+   */
+  async materializeInitialSplit(originPaneId: string | null): Promise<void> {
+    if (originPaneId) this.originPaneId = originPaneId;
+
+    if (!this.isNativeSplitMode) {
+      this.registerSurface({
+        id: "main",
+        kind: "single-shell",
+        primary: true,
+        title: "T3 Code",
+      });
+      return;
+    }
+
+    this.registerSurface({
+      id: "main-thread",
+      kind: "thread",
+      primary: true,
+      paneId: this.originPaneId,
+      title: "T3 Thread",
+    });
+
+    const sidebar = this.registerSurface({
+      id: "sidebar",
+      kind: "sidebar",
+      primary: true,
+      title: "T3 Sidebar",
+    });
+
+    if (!sidebar.paneId) {
+      try {
+        const paneId = await this.mux.openSplit(this.buildAttachArgv("sidebar"), {
+          direction: "left",
+          originPaneId: this.originPaneId ?? undefined,
+          sizeCells: 32,
+          ratio: 0.22,
+          title: "T3 Sidebar",
+          focus: false,
+        });
+        sidebar.paneId = paneId;
+      } catch (err) {
+        this.appState.pushToast(`Could not open native sidebar split: ${String(err)}`, "warning");
+      }
+    }
+  }
+
+  /**
+   * Open (or focus if already open) any surface by kind.
+   * Handles native split panes, native floating panes (with automatic in-pane fallback),
+   * and single-pane layout switching seamlessly.
+   */
+  async openSurface(
+    kind: SurfaceKind,
+    options?: {
+      readonly id?: string;
+      readonly params?: Record<string, string>;
+      readonly direction?: SplitDirection;
+      readonly ratio?: number;
+      readonly floating?: boolean;
+      readonly title?: string;
+      readonly focus?: boolean;
+    },
+  ): Promise<SurfaceRecord | null> {
+    if (!this.isNativeSplitMode) {
+      // Single-pane mode routes inside SinglePaneShell
+      if (kind === "sidebar") {
+        this.appState.setSidebarVisible((v) => !v);
+        return null;
+      }
+      if (kind === "details") {
+        this.appState.updatePreferences({
+          detailsRailOpen: !this.appState.preferences().detailsRailOpen,
+        });
+        return null;
+      }
+      if (
+        kind === "pull-requests" ||
+        kind === "issues" ||
+        kind === "workflows" ||
+        kind === "usage" ||
+        kind === "settings" ||
+        kind === "connections" ||
+        kind === "scheduled-tasks"
+      ) {
+        this.appState.setSingleMainView(kind);
+        this.appState.setFocusedRegion("main");
+        return null;
+      }
+      if (kind === "thread") {
+        this.appState.setSingleMainView("thread");
+        this.appState.setFocusedRegion("main");
+        return null;
+      }
+      // Secondary right-panel surfaces: diff, files, terminal, preview
+      if (this.appState.singleRightSurface() === kind) {
+        this.appState.recordClosedView(kind);
+        this.appState.setSingleRightSurface(null);
+        this.appState.setFocusedRegion("main");
+      } else {
+        this.appState.setSingleRightSurface(kind);
+        this.appState.setFocusedRegion("right");
+      }
+      return null;
+    }
+
+    const id = options?.id ?? (kind === "thread" ? `thread-${this.seq++}` : kind);
+    const existing = this.surfaces.get(id);
+    if (existing?.paneId) {
+      try {
+        await this.mux.focusPane(existing.paneId);
+        this.appState.setFocusedSurfaceId(existing.id);
+        return existing;
+      } catch {
+        // Stale pane ID -> reopen below
+        existing.paneId = null;
+      }
+    }
+
+    const wantFloat = Boolean(options?.floating);
+    const record = this.registerSurface({
+      id,
+      kind,
+      primary: id === "sidebar" || id === "main-thread",
+      floating: wantFloat && this.isNativeFloatMode,
+      params: options?.params,
+      title: options?.title ?? `T3 ${kind}`,
+    });
+
+    const argv = this.buildAttachArgv(record.id);
+    const anchor = this.surfaces.get("main-thread")?.paneId ?? this.originPaneId ?? undefined;
+
+    if (wantFloat && this.isNativeFloatMode) {
+      try {
+        record.paneId = await this.mux.openFloat(argv, {
+          originPaneId: anchor,
+          widthCols: 88,
+          heightRows: 28,
+          title: record.title,
+          focus: options?.focus ?? true,
+        });
+        this.appState.setFocusedSurfaceId(record.id);
+        return record;
+      } catch (err) {
+        if (!(err instanceof MuxUnsupportedError)) {
+          this.appState.pushToast(`Float fallback: ${String(err)}`, "warning");
+        }
+      }
+    }
+
+    try {
+      const direction: SplitDirection =
+        options?.direction ?? (kind === "terminal" ? "down" : kind === "sidebar" ? "left" : "right");
+      const ratio = options?.ratio ?? (kind === "sidebar" ? 0.22 : kind === "terminal" ? 0.32 : 0.42);
+      record.paneId = await this.mux.openSplit(argv, {
+        direction,
+        originPaneId: anchor,
+        ratio,
+        title: record.title,
+        focus: options?.focus ?? true,
+      });
+      this.appState.setFocusedSurfaceId(record.id);
+      return record;
+    } catch (err) {
+      this.surfaces.delete(record.id);
+      this.appState.pushToast(`Could not open ${kind} pane: ${String(err)}`, "error");
+      return null;
+    }
+  }
+
+  /**
+   * Open an overlay (Command Palette, Pickers, Prompts):
+   * - Uses a native floating pane when the multiplexer supports native floats (`rex`, `zellij`, `tmux >= 3.7`).
+   * - Falls back cleanly to an in-pane modal overlay (`appState.setOverlay`) on `herdr`, `herdr-app`, `tmux < 3.7`, and `--single`.
+   */
+  async openOverlay(mode: OverlayMode): Promise<void> {
+    this.appState.setOverlay(mode);
+    if (mode.kind === "none") {
+      await this.closeSurface("overlay");
+      return;
+    }
+    if (this.isNativeSplitMode && this.isNativeFloatMode) {
+      const titleMap: Record<OverlayMode["kind"], string> = {
+        none: "T3",
+        "command-palette": "Command Palette",
+        "file-picker": "Go to File",
+        "content-search": "Search Project Contents",
+        "model-picker": "Select Model",
+        "effort-picker": "Reasoning Effort",
+        "branch-picker": "Select Branch",
+        "stash-picker": "Prompt Stash",
+        "theme-picker": "Select Theme",
+        "add-project": "Add Project",
+        handoff: "Hand Off Thread",
+        "thread-context-menu": "Thread Actions",
+        confirm: "Confirm",
+      };
+      await this.openSurface("overlay", {
+        id: "overlay",
+        floating: true,
+        title: titleMap[mode.kind] ?? "T3 Overlay",
+        focus: true,
+      });
+    }
+  }
+
+  async closeOverlay(): Promise<void> {
+    this.appState.setOverlay({ kind: "none" });
+    if (this.surfaces.has("overlay")) {
+      await this.closeSurface("overlay");
+      const mainPane = this.surfaces.get("main-thread")?.paneId;
+      if (mainPane) {
+        await this.mux.focusPane(mainPane).catch(() => {});
+      }
+    }
+  }
+
+  /**
+   * Open terminal for a thread:
+   * - Local environment in native split mode -> real interactive shell pane in thread worktree `cwd`!
+   * - Single-pane mode or remote/linked environment -> T3 server-backed PTY surface (`TerminalSurface`).
+   */
+  async openTerminal(options: {
+    readonly cwd: string;
+    readonly isLocalEnvironment: boolean;
+    readonly title?: string;
+  }): Promise<void> {
+    if (this.isNativeSplitMode && options.isLocalEnvironment && this.mux.capabilities.nativeShell) {
+      try {
+        const anchor = this.surfaces.get("main-thread")?.paneId ?? this.originPaneId ?? undefined;
+        const paneId = await this.mux.openShell(options.cwd, {
+          direction: "down",
+          originPaneId: anchor,
+          ratio: 0.32,
+          title: options.title ?? "Shell",
+          focus: true,
+        });
+        this.shellPaneIds.add(paneId);
+        return;
+      } catch (err) {
+        this.appState.pushToast(`Native shell failed, using T3 PTY: ${String(err)}`, "warning");
+      }
+    }
+    await this.openSurface("terminal", {
+      direction: "down",
+      ratio: 0.35,
+      title: options.title ?? "T3 Terminal",
+    });
+  }
+
+  async focusSurface(surfaceId: string): Promise<boolean> {
+    const surface = this.surfaces.get(surfaceId);
+    if (!surface?.paneId) return false;
+    await this.mux.focusPane(surface.paneId);
+    this.appState.setFocusedSurfaceId(surfaceId);
+    return true;
+  }
+
+  async focusNextSurface(delta: 1 | -1 = 1): Promise<void> {
+    if (!this.isNativeSplitMode) {
+      const regions: Array<"sidebar" | "main" | "right" | "details"> = [];
+      if (this.appState.sidebarVisible()) regions.push("sidebar");
+      regions.push("main");
+      if (this.appState.singleRightSurface() !== null) regions.push("right");
+      if (this.appState.preferences().detailsRailOpen && this.appState.singleMainView() === "thread") {
+        regions.push("details");
+      }
+      const idx = Math.max(0, regions.indexOf(this.appState.focusedRegion()));
+      const next = regions[(idx + delta + regions.length) % regions.length] ?? "main";
+      this.appState.setFocusedRegion(next);
+      return;
+    }
+
+    const open = [...this.surfaces.values()].filter((s) => s.paneId && !s.floating);
+    if (open.length <= 1) return;
+    const idx = Math.max(0, open.findIndex((s) => s.id === this.appState.focusedSurfaceId()));
+    const target = open[(idx + delta + open.length) % open.length];
+    if (target?.paneId) {
+      await this.mux.focusPane(target.paneId).catch(() => {});
+      this.appState.setFocusedSurfaceId(target.id);
+    }
+  }
+
+  /**
+   * Attach a newly connected `t3tui attach` socket to a registered surface (creating its isolated OpenTUI renderer).
+   */
+  async attachClient(socket: net.Socket, hello: HelloPayload): Promise<SurfaceRecord> {
+    let surface = this.surfaces.get(hello.surfaceId);
+    if (!surface) {
+      const inferredKind: SurfaceKind =
+        hello.surfaceId === "main"
+          ? "single-shell"
+          : hello.surfaceId === "sidebar"
+            ? "sidebar"
+            : hello.surfaceId === "main-thread"
+              ? "thread"
+              : hello.surfaceId === "overlay"
+                ? "overlay"
+                : "thread";
+      surface = this.registerSurface({
+        id: hello.surfaceId,
+        kind: inferredKind,
+        primary: hello.surfaceId === "main" || hello.surfaceId === "sidebar" || hello.surfaceId === "main-thread",
+      });
+    }
+
+    // If a previous attach client was connected to the same surface ID, detach it cleanly first
+    if (surface.tty) {
+      await surface.tty.destroy();
+      surface.tty = null;
+    }
+    if (surface.socket && surface.socket !== socket) {
+      try {
+        surface.socket.write(encodeJsonFrame(FrameType.DETACH, { reason: "replaced" }));
+        surface.socket.end();
+      } catch {}
+    }
+
+    surface.socket = socket;
+    const tty = await createSocketRenderer(socket, hello);
+    surface.tty = tty;
+
+    tty.renderer.on("focus", () => {
+      this.appState.setFocusedSurfaceId(surface.id);
+      this.runtime.notifyWakeup("application-focused");
+    });
+
+    await this.mountFn(tty.renderer, surface, {
+      runtime: this.runtime,
+      appState: this.appState,
+      mux: this.mux,
+      surfaceManager: this,
+    });
+
+    return surface;
+  }
+
+  /**
+   * Detach a single client socket (e.g., user closed a secondary pane in their multiplexer).
+   * Closing a secondary pane detaches ONLY that surface; closing does NOT kill the daemon!
+   */
+  async handleClientDisconnect(surfaceId: string, socket: net.Socket): Promise<void> {
+    const surface = this.surfaces.get(surfaceId);
+    if (!surface || surface.socket !== socket) return;
+
+    surface.socket = null;
+    const tty = surface.tty;
+    surface.tty = null;
+    if (tty) {
+      await tty.destroy();
+    }
+
+    if (surface.id === "overlay") {
+      this.appState.setOverlay({ kind: "none" });
+    }
+
+    if (!surface.primary) {
+      if (surface.kind !== "overlay") {
+        this.appState.recordClosedView(surface.kind);
+      }
+      this.surfaces.delete(surface.id);
+    } else {
+      surface.paneId = null;
+    }
+  }
+
+  /** Close a specific secondary surface and its native multiplexer pane. */
+  async closeSurface(surfaceId: string): Promise<void> {
+    if (!this.isNativeSplitMode) {
+      const right = this.appState.singleRightSurface();
+      if (right) {
+        this.appState.recordClosedView(right);
+        this.appState.setSingleRightSurface(null);
+        this.appState.setFocusedRegion("main");
+      } else if (this.appState.singleMainView() !== "thread") {
+        this.appState.recordClosedView(this.appState.singleMainView());
+        this.appState.setSingleMainView("thread");
+      }
+      return;
+    }
+
+    const surface = this.surfaces.get(surfaceId);
+    if (!surface) return;
+    const paneId = surface.paneId;
+    const sock = surface.socket;
+    const tty = surface.tty;
+
+    surface.socket = null;
+    surface.tty = null;
+    surface.paneId = null;
+
+    if (tty) await tty.destroy();
+    if (sock && !sock.destroyed) {
+      try {
+        sock.write(encodeJsonFrame(FrameType.CLOSE, { code: 0 }));
+        sock.end();
+      } catch {}
+    }
+    if (paneId) {
+      await this.mux.closePane(paneId).catch(() => {});
+    }
+    if (!surface.primary) {
+      if (surface.kind !== "overlay") {
+        this.appState.recordClosedView(surface.kind);
+      }
+      this.surfaces.delete(surface.id);
+    }
+  }
+
+  /** Detach all clients while keeping the daemon + `@t3tools/client-runtime` warm in RAM. */
+  async detachAll(): Promise<void> {
+    const snapshot = Array.from(this.surfaces.values());
+    for (const surface of snapshot) {
+      const tty = surface.tty;
+      const sock = surface.socket;
+      surface.tty = null;
+      surface.socket = null;
+      if (tty) await tty.destroy();
+      if (sock && !sock.destroyed) {
+        try {
+          sock.write(encodeJsonFrame(FrameType.DETACH, { reason: "session-detach" }));
+          sock.end();
+        } catch {}
+      }
+      if (!surface.primary) {
+        if (surface.paneId) {
+          await this.mux.closePane(surface.paneId).catch(() => {});
+        }
+        this.surfaces.delete(surface.id);
+      } else {
+        // Close spawned sidebar pane so reattach cleanly recreates `[Sidebar | Thread]`
+        if (surface.id === "sidebar" && surface.paneId) {
+          await this.mux.closePane(surface.paneId).catch(() => {});
+        }
+        surface.paneId = null;
+      }
+    }
+  }
+
+  /** Quit the entire `t3tui` session: close all tracked panes and shut down the daemon cleanly. */
+  async quitAll(): Promise<void> {
+    const panesToClose = new Set<string>();
+    for (const surface of this.surfaces.values()) {
+      if (surface.paneId) panesToClose.add(surface.paneId);
+      const tty = surface.tty;
+      const sock = surface.socket;
+      surface.tty = null;
+      surface.socket = null;
+      if (tty) await tty.destroy();
+      if (sock && !sock.destroyed) {
+        try {
+          sock.write(encodeJsonFrame(FrameType.CLOSE, { code: 0 }));
+          sock.end();
+        } catch {}
+      }
+    }
+    for (const shellPane of this.shellPaneIds) {
+      panesToClose.add(shellPane);
+    }
+    // Close non-origin panes first, then origin pane last so quit completes cleanly
+    for (const paneId of panesToClose) {
+      if (paneId === this.originPaneId) continue;
+      await this.mux.closePane(paneId).catch(() => {});
+    }
+    this.surfaces.clear();
+    this.shellPaneIds.clear();
+    await this.onQuit();
+  }
+}
