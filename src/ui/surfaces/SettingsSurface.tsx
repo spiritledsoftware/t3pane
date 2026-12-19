@@ -1,8 +1,18 @@
 import { useKeyboard } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import type { RuntimeMode } from "@t3tools/contracts";
+import type {
+  ClientServerSettingsPatch,
+  McpServerConfig,
+  ProjectScript,
+  PullRequestMergeMethod,
+  RuntimeMode,
+  WorktreeSubmodules,
+} from "@t3tools/contracts";
+
+type ServerPatch = (typeof ClientServerSettingsPatch)["Type"];
+import type { ThemeDefinition } from "@t3tools/shared/themePalettes";
 import { AsyncResult } from "effect/reactivity";
-import { For, Match, Show, Switch, createMemo, createSignal } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from "solid-js";
 import {
   getT3TuiConfigDir,
   getT3TuiStateDir,
@@ -10,8 +20,14 @@ import {
   getUserPreferencesPath,
 } from "../../runtime/paths.ts";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
+import {
+  formatKeyEventChord,
+  resetUserKeybindingOverrides,
+  saveUserKeybindingOverride,
+  type TuiCommandId,
+} from "../../state/keybindings.ts";
 import { formatRelativeTime, truncateText, useGlobalShortcuts, useT3Ui } from "../context.tsx";
-import { listAvailableThemes } from "../theme/palette.ts";
+import { listAvailableThemes, resolveTuiTheme } from "../theme/palette.ts";
 import { KeyHintsBar, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
 
 interface SettingsSectionDef {
@@ -45,6 +61,20 @@ const RUNTIME_MODES: ReadonlyArray<RuntimeMode> = [
   "approval-required",
 ];
 
+const AUTO_SETTLE_DAYS: ReadonlyArray<number | null> = [null, 3, 7, 14, 30];
+const MERGE_METHODS: ReadonlyArray<PullRequestMergeMethod> = [
+  "squash",
+  "merge",
+  "rebase",
+  "fast-forward",
+];
+const SUBMODULE_MODES: ReadonlyArray<WorktreeSubmodules | null> = [
+  null,
+  "recursive",
+  "top-level",
+  "none",
+];
+
 function formatBytes(bytes: number): string {
   if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -60,17 +90,59 @@ export function SettingsSurface(props: {
   const c = () => ui.theme().colors;
   const isFocused = () => props.standalone || props.focused === true;
 
+  const [paneFocus, setPaneFocus] = createSignal<"nav" | "content">("nav");
+  const [contentIdx, setContentIdx] = createSignal(0);
   const [search, setSearch] = createSignal("");
   const [searchFocused, setSearchFocused] = createSignal(false);
-  const [archivedIdx, setArchivedIdx] = createSignal(0);
+
+  // Inline Add MCP Server modal
+  const [mcpFormOpen, setMcpFormOpen] = createSignal(false);
+  const [mcpField, setMcpField] = createSignal<"name" | "target">("name");
+  const [mcpName, setMcpName] = createSignal("");
+  const [mcpTarget, setMcpTarget] = createSignal("");
+
+  // Inline Add Project Script modal
+  const [scriptFormOpen, setScriptFormOpen] = createSignal(false);
+  const [scriptField, setScriptField] = createSignal<"name" | "cmd">("name");
+  const [scriptName, setScriptName] = createSignal("");
+  const [scriptCmd, setScriptCmd] = createSignal("");
+
+  // Keybinding rebind capture state
+  const [rebindingCmd, setRebindingCmd] = createSignal<TuiCommandId | null>(null);
+
+  const inForm = () =>
+    searchFocused() || mcpFormOpen() || scriptFormOpen() || rebindingCmd() !== null;
 
   if (props.standalone) {
-    useGlobalShortcuts({ inEditor: () => searchFocused() });
+    useGlobalShortcuts({ inEditor: inForm });
   }
 
   const envId = () => ui.primaryEnvId();
   const section = () => ui.appState.settingsSection();
   const prefs = () => ui.appState.preferences();
+  const serverSettings = () => ui.activeServerConfig()?.settings ?? null;
+
+  createEffect(() => {
+    void section();
+    setContentIdx(0);
+  });
+
+  const patchServerSettings = async (patch: ServerPatch, toastMsg?: string) => {
+    const e = envId();
+    if (!e) {
+      ui.appState.pushToast("No connected T3 Code server", "warning");
+      return;
+    }
+    const res = await runAtomCommand(ui.runtime.registry, ui.runtime.atoms.server.updateSettings, {
+      environmentId: e,
+      input: patch,
+    });
+    if (res._tag === "Success") {
+      if (toastMsg) ui.appState.pushToast(toastMsg, "success");
+    } else {
+      ui.appState.pushToast("Server rejected settings update", "error");
+    }
+  };
 
   const filteredSections = createMemo(() => {
     const q = search().trim().toLowerCase();
@@ -80,7 +152,23 @@ export function SettingsSurface(props: {
     );
   });
 
-  const themes = createMemo(() => listAvailableThemes());
+  const customEnvThemes = createMemo<ReadonlyArray<ThemeDefinition>>(() =>
+    (ui.activeServerConfig()?.environmentThemes ?? [])
+      .filter((et) => et.colors !== undefined)
+      .map((et) => ({
+        id: et.id,
+        label: et.name,
+        appearance: et.appearance,
+        colors: et.colors as ThemeDefinition["colors"],
+        variants: et.variants as ThemeDefinition["variants"],
+      })),
+  );
+
+  const themes = createMemo(() => listAvailableThemes(customEnvThemes()));
+
+  const mcpEntries = createMemo(() =>
+    Object.entries(serverSettings()?.mcpServers ?? {}),
+  );
 
   // Archived threads query (only active when Archived section is open)
   const archivedRes = useDynamicAtom(
@@ -122,8 +210,341 @@ export function SettingsSurface(props: {
     return r._tag === "Success" ? r.value : null;
   });
 
+  // Interactive actions list per section so keyboard j/k + Enter works cleanly in EVERY section
+  const activeSectionItemCount = (): number => {
+    switch (section()) {
+      case "general":
+        return 6;
+      case "appearance":
+        return themes().length + 1; // index 0 = dark/light toggle, 1..N = themes
+      case "chat":
+        return 6;
+      case "threads":
+        return 9;
+      case "archived":
+        return archivedThreads().length;
+      case "diffs":
+        return 5;
+      case "worktrees":
+        return 3;
+      case "projects":
+        return ui.allProjects().length;
+      case "providers":
+        return ui.activeServerConfig()?.providers.length ?? 0;
+      case "tools":
+        return mcpEntries().length + 1; // index 0 = mcpGatewayEnabled
+      case "keybindings":
+        return ui.appState.keybindings().length;
+      default:
+        return 0;
+    }
+  };
+
+  const submitAddMcp = async () => {
+    const name = mcpName().trim().toLowerCase();
+    const target = mcpTarget().trim();
+    setMcpFormOpen(false);
+    setMcpName("");
+    setMcpTarget("");
+    if (!name || !target) return;
+
+    const isHttp = /^https?:\/\//i.test(target);
+    let config: McpServerConfig;
+    if (isHttp) {
+      config = {
+        enabled: true,
+        transport: { type: "http", url: target, headers: [] },
+      };
+    } else {
+      const parts = target.split(/\s+/).filter(Boolean);
+      config = {
+        enabled: true,
+        transport: {
+          type: "stdio",
+          command: parts[0]!,
+          args: parts.slice(1),
+          env: [],
+        },
+      };
+    }
+    await patchServerSettings(
+      { mcpServers: { [name]: config } as ServerPatch["mcpServers"] },
+      `Saved MCP server "${name}"`,
+    );
+  };
+
+  const submitAddScript = async () => {
+    const proj = ui.allProjects()[contentIdx()];
+    const name = scriptName().trim();
+    const cmd = scriptCmd().trim();
+    setScriptFormOpen(false);
+    setScriptName("");
+    setScriptCmd("");
+    if (!proj || !name || !cmd) return;
+
+    const nextScript: ProjectScript = {
+      id: `script-${Date.now().toString(36)}`,
+      name,
+      command: cmd,
+      icon: "play",
+      runOnWorktreeCreate: false,
+    };
+    const res = await runAtomCommand(ui.runtime.registry, ui.runtime.atoms.projects.update, {
+      environmentId: proj.environmentId,
+      input: {
+        projectId: proj.project.id,
+        scripts: [...proj.project.scripts, nextScript],
+      },
+    });
+    if (res._tag === "Success") {
+      ui.appState.pushToast(`Added script "${name}" to ${proj.project.title}`, "success");
+    } else {
+      ui.appState.pushToast("Could not add project script", "error");
+    }
+  };
+
+  const toggleGeneralItem = (idx: number) => {
+    const s = serverSettings();
+    if (idx === 0) {
+      const cur = s?.defaultRuntimeMode ?? prefs().defaultRuntimeMode;
+      const next = RUNTIME_MODES[(RUNTIME_MODES.indexOf(cur) + 1) % RUNTIME_MODES.length]!;
+      ui.appState.updatePreferences({ defaultRuntimeMode: next });
+      ui.appState.setRuntimeMode(next);
+      void patchServerSettings({ defaultRuntimeMode: next }, `Default permission mode: ${next}`);
+    } else if (idx === 1) {
+      const next = !(s?.defaultAutoPull ?? false);
+      void patchServerSettings({ defaultAutoPull: next }, `Auto-pull: ${next ? "ON" : "OFF"}`);
+    } else if (idx === 2) {
+      const next = !(s?.workflowsEnabled ?? false);
+      void patchServerSettings({ workflowsEnabled: next }, `Workflows: ${next ? "ON" : "OFF"}`);
+    } else if (idx === 3) {
+      const next = !(s?.guestSharingEnabled ?? false);
+      void patchServerSettings({ guestSharingEnabled: next }, `Guest sharing: ${next ? "ON" : "OFF"}`);
+    } else if (idx === 4) {
+      const next = !prefs().detailsRailOpen;
+      ui.appState.updatePreferences({ detailsRailOpen: next });
+    } else if (idx === 5) {
+      const next = !(s?.promptSuggestionsEnabled ?? true);
+      void patchServerSettings(
+        { promptSuggestionsEnabled: next },
+        `Prompt suggestions: ${next ? "ON" : "OFF"}`,
+      );
+    }
+  };
+
+  const toggleChatItem = (idx: number) => {
+    const s = serverSettings();
+    if (idx === 0) ui.appState.updatePreferences({ showThinking: !prefs().showThinking });
+    else if (idx === 1) ui.appState.updatePreferences({ showToolCalls: !prefs().showToolCalls });
+    else if (idx === 2) ui.appState.updatePreferences({ sendOnEnter: !prefs().sendOnEnter });
+    else if (idx === 3) {
+      ui.appState.updatePreferences({
+        followUpBehavior: prefs().followUpBehavior === "queue" ? "steer" : "queue",
+      });
+    } else if (idx === 4) {
+      const next = !(s?.promptSuggestionsEnabled ?? true);
+      void patchServerSettings({ promptSuggestionsEnabled: next }, `Prompt suggestions: ${next ? "ON" : "OFF"}`);
+    } else if (idx === 5) {
+      const next = !(s?.backgroundCompactionEnabled ?? true);
+      void patchServerSettings({ backgroundCompactionEnabled: next }, `Background compaction: ${next ? "ON" : "OFF"}`);
+    }
+  };
+
+  const toggleThreadsItem = (idx: number) => {
+    const s = serverSettings();
+    if (idx === 0) ui.appState.updatePreferences({ boringSidebar: !prefs().boringSidebar });
+    else if (idx === 1) ui.appState.updatePreferences({ workingExpanded: !prefs().workingExpanded });
+    else if (idx === 2) ui.appState.updatePreferences({ snoozedExpanded: !prefs().snoozedExpanded });
+    else if (idx === 3) ui.appState.updatePreferences({ settledExpanded: !prefs().settledExpanded });
+    else if (idx === 4) {
+      const next = !(s?.threadGroupsEnabled ?? true);
+      void patchServerSettings({ threadGroupsEnabled: next }, `Thread groups: ${next ? "ON" : "OFF"}`);
+    } else if (idx === 5) {
+      const cur = s?.sidebarAutoSettleAfterDays ?? null;
+      const i = AUTO_SETTLE_DAYS.indexOf(cur);
+      const next = AUTO_SETTLE_DAYS[(i + 1) % AUTO_SETTLE_DAYS.length] ?? null;
+      void patchServerSettings(
+        { sidebarAutoSettleAfterDays: next },
+        `Auto-settle after: ${next === null ? "Off" : `${next}d`}`,
+      );
+    } else if (idx === 6) {
+      const next = !(s?.sidebarAutoSettleKeepPullRequests ?? true);
+      void patchServerSettings(
+        { sidebarAutoSettleKeepPullRequests: next },
+        `Keep open-PR threads unsettled: ${next ? "ON" : "OFF"}`,
+      );
+    } else if (idx === 7) {
+      const next = !(s?.sidebarAutoSettleOnMerge ?? true);
+      void patchServerSettings(
+        { sidebarAutoSettleOnMerge: next },
+        `Auto-settle on PR merge: ${next ? "ON" : "OFF"}`,
+      );
+    } else if (idx === 8) {
+      const next = !(s?.autoResumeLimitedThreads ?? false);
+      void patchServerSettings(
+        { autoResumeLimitedThreads: next },
+        `Auto-resume rate-limited threads: ${next ? "ON" : "OFF"}`,
+      );
+    }
+  };
+
+  const toggleDiffsItem = (idx: number) => {
+    const s = serverSettings();
+    if (idx === 0) {
+      ui.appState.updatePreferences({
+        diffLayout: prefs().diffLayout === "unified" ? "split" : "unified",
+      });
+    } else if (idx === 1) {
+      ui.appState.updatePreferences({ diffIgnoreWhitespace: !prefs().diffIgnoreWhitespace });
+    } else if (idx === 2) {
+      const cur = s?.pullRequestMergeMethod ?? "squash";
+      const next = MERGE_METHODS[(MERGE_METHODS.indexOf(cur) + 1) % MERGE_METHODS.length]!;
+      void patchServerSettings({ pullRequestMergeMethod: next }, `Default PR merge: ${next}`);
+    } else if (idx === 3) {
+      const next = !(s?.reviewGuidesEnabled ?? true);
+      void patchServerSettings({ reviewGuidesEnabled: next }, `AI Review Guides: ${next ? "ON" : "OFF"}`);
+    } else if (idx === 4) {
+      const next = !(s?.removeAgentCreditsOnMerge ?? false);
+      void patchServerSettings(
+        { removeAgentCreditsOnMerge: next },
+        `Remove agent credits on merge: ${next ? "ON" : "OFF"}`,
+      );
+    }
+  };
+
+  const toggleWorktreesItem = (idx: number) => {
+    const s = serverSettings();
+    if (idx === 0) {
+      const next = prefs().defaultWorkspaceMode === "local" ? "worktree" : "local";
+      ui.appState.updatePreferences({ defaultWorkspaceMode: next });
+      ui.appState.setWorkspaceMode(next);
+      void patchServerSettings({ defaultThreadEnvMode: next }, `Default thread env: ${next}`);
+    } else if (idx === 1) {
+      const next = !(s?.newWorktreesStartFromOrigin ?? true);
+      void patchServerSettings(
+        { newWorktreesStartFromOrigin: next },
+        `Start new worktrees from origin: ${next ? "ON" : "OFF"}`,
+      );
+    } else if (idx === 2) {
+      const cur = s?.worktreeSubmodules ?? null;
+      const i = SUBMODULE_MODES.indexOf(cur);
+      const next = SUBMODULE_MODES[(i + 1) % SUBMODULE_MODES.length] ?? null;
+      void patchServerSettings(
+        { worktreeSubmodules: next },
+        `Worktree submodules: ${next ?? "default"}`,
+      );
+    }
+  };
+
+  const activateContentItem = () => {
+    const idx = contentIdx();
+    switch (section()) {
+      case "general":
+        toggleGeneralItem(idx);
+        return;
+      case "appearance":
+        if (idx === 0) {
+          const next = prefs().appearance === "dark" ? "light" : "dark";
+          ui.appState.updatePreferences({ appearance: next });
+          ui.appState.pushToast(`Appearance: ${next}`, "info");
+        } else {
+          const chosen = themes()[idx - 1];
+          if (chosen) {
+            ui.appState.updatePreferences({ themeId: chosen.id });
+            ui.appState.pushToast(`Theme: ${chosen.label}`, "success");
+          }
+        }
+        return;
+      case "chat":
+        toggleChatItem(idx);
+        return;
+      case "threads":
+        toggleThreadsItem(idx);
+        return;
+      case "diffs":
+        toggleDiffsItem(idx);
+        return;
+      case "worktrees":
+        toggleWorktreesItem(idx);
+        return;
+      case "tools":
+        if (idx === 0) {
+          const next = !(serverSettings()?.mcpGatewayEnabled ?? true);
+          void patchServerSettings({ mcpGatewayEnabled: next }, `MCP Gateway: ${next ? "ON" : "OFF"}`);
+        } else {
+          const entry = mcpEntries()[idx - 1];
+          if (entry) {
+            const [name, cfg] = entry;
+            void patchServerSettings(
+              {
+                mcpServers: {
+                  [name]: { ...cfg, enabled: !cfg.enabled },
+                } as ServerPatch["mcpServers"],
+              },
+              `${cfg.enabled ? "Disabled" : "Enabled"} MCP "${name}"`,
+            );
+          }
+        }
+        return;
+      case "keybindings": {
+        const rule = ui.appState.keybindings()[idx];
+        if (rule) {
+          setRebindingCmd(rule.command);
+          ui.appState.pushToast(`Press new key chord for "${rule.description}" (Esc cancels)…`, "info");
+        }
+        return;
+      }
+      default:
+        return;
+    }
+  };
+
   useKeyboard((key) => {
     if (!isFocused() || ui.appState.overlay().kind !== "none") return;
+
+    // Capturing a new keybinding chord
+    if (rebindingCmd() !== null) {
+      key.preventDefault();
+      if (key.name === "escape") {
+        setRebindingCmd(null);
+        return;
+      }
+      const chord = formatKeyEventChord(key);
+      const cmd = rebindingCmd()!;
+      setRebindingCmd(null);
+      const updated = saveUserKeybindingOverride(cmd, chord);
+      ui.appState.setKeybindings(updated);
+      ui.appState.pushToast(`Bound "${cmd}" to [${chord}]`, "success");
+      return;
+    }
+
+    if (mcpFormOpen()) {
+      if (key.name === "escape") {
+        key.preventDefault();
+        setMcpFormOpen(false);
+      } else if (key.name === "tab") {
+        key.preventDefault();
+        setMcpField((f) => (f === "name" ? "target" : "name"));
+      } else if (key.name === "return" && mcpField() === "target") {
+        key.preventDefault();
+        void submitAddMcp();
+      }
+      return;
+    }
+
+    if (scriptFormOpen()) {
+      if (key.name === "escape") {
+        key.preventDefault();
+        setScriptFormOpen(false);
+      } else if (key.name === "tab") {
+        key.preventDefault();
+        setScriptField((f) => (f === "name" ? "cmd" : "name"));
+      } else if (key.name === "return" && scriptField() === "cmd") {
+        key.preventDefault();
+        void submitAddScript();
+      }
+      return;
+    }
 
     if (searchFocused()) {
       if (key.name === "escape" || key.name === "return") {
@@ -133,38 +554,135 @@ export function SettingsSurface(props: {
       return;
     }
 
-    const list = filteredSections();
-    const curIdx = Math.max(
-      0,
-      list.findIndex((s) => s.id === section()),
-    );
+    if (key.name === "tab") {
+      key.preventDefault();
+      setPaneFocus((p) => (p === "nav" ? "content" : "nav"));
+      return;
+    }
 
     if (key.name === "/") {
       key.preventDefault();
       setSearchFocused(true);
-    } else if (key.name === "down" || key.name === "j") {
-      key.preventDefault();
-      if (section() === "archived" && archivedThreads().length > 0 && key.shift) {
-        setArchivedIdx((i) => Math.min(archivedThreads().length - 1, i + 1));
-      } else if (list.length > 0) {
-        ui.appState.setSettingsSection(list[Math.min(list.length - 1, curIdx + 1)]!.id);
+      return;
+    }
+
+    // Left Nav focus
+    if (paneFocus() === "nav") {
+      const list = filteredSections();
+      const curIdx = Math.max(
+        0,
+        list.findIndex((s) => s.id === section()),
+      );
+      if (key.name === "down" || key.name === "j") {
+        key.preventDefault();
+        if (list.length > 0) {
+          ui.appState.setSettingsSection(list[Math.min(list.length - 1, curIdx + 1)]!.id);
+        }
+      } else if (key.name === "up" || key.name === "k") {
+        key.preventDefault();
+        if (list.length > 0) {
+          ui.appState.setSettingsSection(list[Math.max(0, curIdx - 1)]!.id);
+        }
+      } else if (key.name === "return" || key.name === "right" || key.name === "l") {
+        key.preventDefault();
+        setPaneFocus("content");
       }
-    } else if (key.name === "up" || key.name === "k") {
+      return;
+    }
+
+    // Right Content focus
+    const count = activeSectionItemCount();
+    if (key.name === "escape" || key.name === "left" || key.name === "h") {
       key.preventDefault();
-      if (section() === "archived" && archivedThreads().length > 0 && key.shift) {
-        setArchivedIdx((i) => Math.max(0, i - 1));
-      } else if (list.length > 0) {
-        ui.appState.setSettingsSection(list[Math.max(0, curIdx - 1)]!.id);
-      }
-    } else if (section() === "archived" && key.name === "u") {
-      const target = archivedThreads()[archivedIdx()];
+      setPaneFocus("nav");
+      return;
+    }
+    if (key.name === "down" || key.name === "j") {
+      key.preventDefault();
+      if (count > 0) setContentIdx((i) => Math.min(count - 1, i + 1));
+      return;
+    }
+    if (key.name === "up" || key.name === "k") {
+      key.preventDefault();
+      setContentIdx((i) => Math.max(0, i - 1));
+      return;
+    }
+    if (key.name === "return" || key.name === "space") {
+      key.preventDefault();
+      activateContentItem();
+      return;
+    }
+
+    // Section-specific hotkeys
+    if (section() === "archived") {
+      const target = archivedThreads()[contentIdx()];
       const e = envId();
-      if (target && e) {
+      if (target && e && key.name === "u") {
         void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.unarchive, {
           environmentId: e,
           input: { threadId: target.id },
         });
         ui.appState.pushToast(`Unarchived "${target.title}"`, "success");
+      } else if (target && e && key.name === "d") {
+        ui.appState.setOverlay({
+          kind: "confirm",
+          title: "Delete Archived Thread",
+          message: `Permanently delete "${target.title}"?`,
+          confirmLabel: "Delete",
+          onConfirm: () => {
+            void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.delete, {
+              environmentId: e,
+              input: { threadId: target.id },
+            });
+            ui.appState.pushToast(`Deleted "${target.title}"`, "info");
+          },
+        });
+      }
+    } else if (section() === "tools") {
+      if (key.name === "a") {
+        setMcpField("name");
+        setMcpFormOpen(true);
+      } else if (key.name === "d" && contentIdx() > 0) {
+        const entry = mcpEntries()[contentIdx() - 1];
+        if (entry) {
+          const [name] = entry;
+          ui.appState.setOverlay({
+            kind: "confirm",
+            title: "Remove MCP Server",
+            message: `Remove MCP server "${name}" from this T3 Code environment?`,
+            confirmLabel: "Remove",
+            onConfirm: () => {
+              void patchServerSettings(
+                { mcpServers: { [name]: null } as ServerPatch["mcpServers"] },
+                `Removed MCP server "${name}"`,
+              );
+            },
+          });
+        }
+      }
+    } else if (section() === "projects") {
+      const proj = ui.allProjects()[contentIdx()];
+      if (key.name === "n") {
+        ui.appState.setOverlay({ kind: "add-project" });
+      } else if (proj && key.name === "s") {
+        setScriptField("name");
+        setScriptFormOpen(true);
+      } else if (proj && key.name === "p") {
+        const isPinned = Boolean(proj.project.pinnedAt);
+        void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.projects.update, {
+          environmentId: proj.environmentId,
+          input: { projectId: proj.project.id, pinned: !isPinned },
+        });
+        ui.appState.pushToast(`${isPinned ? "Unpinned" : "Pinned"} ${proj.project.title}`, "info");
+      } else if (proj && key.name === "a") {
+        void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.projects.update, {
+          environmentId: proj.environmentId,
+          input: { projectId: proj.project.id, autoPull: !proj.project.autoPull },
+        });
+        ui.appState.pushToast(
+          `Auto-pull ${!proj.project.autoPull ? "enabled" : "disabled"} for ${proj.project.title}`,
+          "info",
+        );
       }
     } else if (section() === "providers" && key.name === "r") {
       const e = envId();
@@ -175,43 +693,67 @@ export function SettingsSurface(props: {
         });
         ui.appState.pushToast("Refreshing provider status & catalogs…", "info");
       }
+    } else if (section() === "keybindings" && key.name === "r" && key.shift) {
+      const defaults = resetUserKeybindingOverrides();
+      ui.appState.setKeybindings(defaults);
+      ui.appState.pushToast("Reset all keybindings to defaults", "success");
     }
   });
 
-  const ToggleRow = (p: {
+  const SettingRow = (p: {
+    readonly index: number;
     readonly label: string;
-    readonly value: boolean;
+    readonly valueText: string;
+    readonly valueColor?: string;
     readonly detail?: string;
-    readonly onToggle: () => void;
-  }) => (
-    <box
-      flexDirection="row"
-      justifyContent="space-between"
-      paddingLeft={1}
-      paddingRight={1}
-      backgroundColor={c().surfaceRaised}
-      border={true}
-      borderStyle="rounded"
-      borderColor={c().border}
-      onMouseDown={p.onToggle}
-    >
-      <box flexDirection="column">
-        <text fg={c().text}>{p.label}</text>
-        <Show when={p.detail}>
-          <text fg={c().textMuted}>{p.detail}</text>
-        </Show>
+    readonly badge?: string;
+    readonly onActivate: () => void;
+  }) => {
+    const selected = () => paneFocus() === "content" && contentIdx() === p.index;
+    return (
+      <box
+        flexDirection="row"
+        justifyContent="space-between"
+        paddingLeft={1}
+        paddingRight={1}
+        backgroundColor={selected() ? c().sidebarRowActive : c().surfaceRaised}
+        border={true}
+        borderStyle="rounded"
+        borderColor={selected() ? c().accent : c().border}
+        onMouseDown={() => {
+          setPaneFocus("content");
+          setContentIdx(p.index);
+          p.onActivate();
+        }}
+      >
+        <box flexDirection="column" flexShrink={1}>
+          <box flexDirection="row" gap={1}>
+            <text fg={selected() ? c().accent : c().text}>
+              {`${selected() ? "▸ " : "  "}${p.label}`}
+            </text>
+            <Show when={p.badge}>
+              <text fg={c().textMuted}>{`(${p.badge})`}</text>
+            </Show>
+          </box>
+          <Show when={p.detail}>
+            <text fg={c().textMuted}>{`  ${p.detail}`}</text>
+          </Show>
+        </box>
+        <text fg={p.valueColor ?? c().accent} flexShrink={0}>
+          <strong>{p.valueText}</strong>
+        </text>
       </box>
-      <text fg={p.value ? ui.theme().semantic.success : c().textMuted}>
-        <strong>{p.value ? "[ON]" : "[OFF]"}</strong>
-      </text>
-    </box>
-  );
+    );
+  };
+
+  const boolColor = (v: boolean) => (v ? ui.theme().semantic.success : c().textMuted);
+  const boolText = (v: boolean) => (v ? "[ON]" : "[OFF]");
 
   return (
     <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>
       <SurfaceHeader
         title="Settings"
-        subtitle={SECTIONS.find((s) => s.id === section())?.label ?? section()}
+        subtitle={`${SECTIONS.find((s) => s.id === section())?.label ?? section()} · ${paneFocus() === "nav" ? "Nav" : "Edit"}`}
         active={isFocused()}
         right={
           <text fg={c().textMuted} onMouseDown={() => void ui.dispatchCommand("rightPanel.close")}>
@@ -227,8 +769,9 @@ export function SettingsSurface(props: {
           width={26}
           height="100%"
           border={["right"]}
-          borderColor={c().border}
+          borderColor={paneFocus() === "nav" && isFocused() ? c().accent : c().border}
           backgroundColor={c().sidebar}
+          onMouseDown={() => setPaneFocus("nav")}
         >
           <box
             flexDirection="row"
@@ -261,7 +804,12 @@ export function SettingsSurface(props: {
             </Show>
           </box>
 
-          <scrollbox flexGrow={1} width="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }}>
+          <scrollbox
+            flexGrow={1}
+            width="100%"
+            scrollX={false}
+            horizontalScrollbarOptions={{ visible: false }}
+          >
             <For each={filteredSections()}>
               {(s) => {
                 const active = () => section() === s.id;
@@ -271,7 +819,10 @@ export function SettingsSurface(props: {
                     paddingRight={1}
                     height={1}
                     backgroundColor={active() ? c().sidebarRowActive : undefined}
-                    onMouseDown={() => ui.appState.setSettingsSection(s.id)}
+                    onMouseDown={() => {
+                      ui.appState.setSettingsSection(s.id);
+                      setPaneFocus("content");
+                    }}
                   >
                     <text fg={active() ? c().accent : c().sidebarForeground}>
                       {`${active() ? "▸ " : "  "}${s.label}`}
@@ -284,41 +835,67 @@ export function SettingsSurface(props: {
         </box>
 
         {/* Right Section Content */}
-        <scrollbox flexGrow={1} height="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }} verticalScrollbarOptions={{ visible: true }}>
+        <scrollbox
+          flexGrow={1}
+          height="100%"
+          scrollX={false}
+          horizontalScrollbarOptions={{ visible: false }}
+          verticalScrollbarOptions={{ visible: true }}
+          onMouseDown={() => setPaneFocus("content")}
+        >
           <box flexDirection="column" padding={1} gap={1}>
             <Switch>
               {/* GENERAL */}
               <Match when={section() === "general"}>
                 <text fg={c().text}>
-                  <strong>General Preferences</strong>
+                  <strong>General Preferences</strong> (synced to T3 server where marked)
                 </text>
-                <box
-                  flexDirection="row"
-                  justifyContent="space-between"
-                  paddingLeft={1}
-                  paddingRight={1}
-                  backgroundColor={c().surfaceRaised}
-                  border={true}
-                  borderStyle="rounded"
-                  borderColor={c().border}
-                  onMouseDown={() => {
-                    const idx = RUNTIME_MODES.indexOf(prefs().defaultRuntimeMode);
-                    const next = RUNTIME_MODES[(idx + 1) % RUNTIME_MODES.length]!;
-                    ui.appState.updatePreferences({ defaultRuntimeMode: next });
-                    ui.appState.setRuntimeMode(next);
-                  }}
-                >
-                  <text fg={c().text}>Default Permission Mode (click to cycle)</text>
-                  <text fg={c().accent}>
-                    <strong>{prefs().defaultRuntimeMode}</strong>
-                  </text>
-                </box>
-                <ToggleRow
-                  label="Open Thread Details Rail by default"
-                  value={prefs().detailsRailOpen}
-                  onToggle={() =>
-                    ui.appState.updatePreferences({ detailsRailOpen: !prefs().detailsRailOpen })
-                  }
+                <SettingRow
+                  index={0}
+                  label="Default Permission Mode"
+                  badge="server"
+                  valueText={serverSettings()?.defaultRuntimeMode ?? prefs().defaultRuntimeMode}
+                  onActivate={() => toggleGeneralItem(0)}
+                />
+                <SettingRow
+                  index={1}
+                  label="Auto-Pull Repositories on Open"
+                  badge="server"
+                  valueText={boolText(serverSettings()?.defaultAutoPull ?? false)}
+                  valueColor={boolColor(serverSettings()?.defaultAutoPull ?? false)}
+                  onActivate={() => toggleGeneralItem(1)}
+                />
+                <SettingRow
+                  index={2}
+                  label="Enable Workflows"
+                  badge="server"
+                  valueText={boolText(serverSettings()?.workflowsEnabled ?? false)}
+                  valueColor={boolColor(serverSettings()?.workflowsEnabled ?? false)}
+                  onActivate={() => toggleGeneralItem(2)}
+                />
+                <SettingRow
+                  index={3}
+                  label="Enable Guest Thread Sharing"
+                  badge="server"
+                  valueText={boolText(serverSettings()?.guestSharingEnabled ?? false)}
+                  valueColor={boolColor(serverSettings()?.guestSharingEnabled ?? false)}
+                  onActivate={() => toggleGeneralItem(3)}
+                />
+                <SettingRow
+                  index={4}
+                  label="Open Thread Details Rail on Wide Terminals"
+                  badge="local"
+                  valueText={boolText(prefs().detailsRailOpen)}
+                  valueColor={boolColor(prefs().detailsRailOpen)}
+                  onActivate={() => toggleGeneralItem(4)}
+                />
+                <SettingRow
+                  index={5}
+                  label="Prompt Suggestions"
+                  badge="server"
+                  valueText={boolText(serverSettings()?.promptSuggestionsEnabled ?? true)}
+                  valueColor={boolColor(serverSettings()?.promptSuggestionsEnabled ?? true)}
+                  onActivate={() => toggleGeneralItem(5)}
                 />
                 <text fg={c().textMuted}>{`Config: ${getUserPreferencesPath()}`}</text>
                 <text fg={c().textMuted}>{`State:  ${getT3TuiStateDir()}`}</text>
@@ -329,38 +906,45 @@ export function SettingsSurface(props: {
                 <text fg={c().text}>
                   <strong>Appearance &amp; Theme Palettes</strong>
                 </text>
-                <box flexDirection="row" gap={2}>
-                  <text
-                    fg={prefs().appearance === "dark" ? c().accent : c().textMuted}
-                    onMouseDown={() => ui.appState.updatePreferences({ appearance: "dark" })}
-                  >
-                    <strong>[Dark Mode]</strong>
-                  </text>
-                  <text
-                    fg={prefs().appearance === "light" ? c().accent : c().textMuted}
-                    onMouseDown={() => ui.appState.updatePreferences({ appearance: "light" })}
-                  >
-                    <strong>[Light Mode]</strong>
-                  </text>
-                </box>
+                <SettingRow
+                  index={0}
+                  label="Color Appearance (Dark / Light)"
+                  valueText={prefs().appearance === "dark" ? "[Dark Mode]" : "[Light Mode]"}
+                  onActivate={() =>
+                    ui.appState.updatePreferences({
+                      appearance: prefs().appearance === "dark" ? "light" : "dark",
+                    })
+                  }
+                />
                 <For each={themes()}>
-                  {(t) => {
+                  {(t, idx) => {
                     const active = () => prefs().themeId === t.id;
+                    const focusedRow = () => paneFocus() === "content" && contentIdx() === idx() + 1;
+                    const preview = () => resolveTuiTheme(t.id, prefs().appearance, customEnvThemes());
                     return (
                       <box
                         flexDirection="row"
                         justifyContent="space-between"
                         paddingLeft={1}
                         paddingRight={1}
-                        backgroundColor={active() ? c().sidebarRowActive : c().surfaceRaised}
+                        backgroundColor={focusedRow() || active() ? c().sidebarRowActive : c().surfaceRaised}
                         border={true}
                         borderStyle="rounded"
-                        borderColor={active() ? c().accent : c().border}
-                        onMouseDown={() => ui.appState.updatePreferences({ themeId: t.id })}
+                        borderColor={focusedRow() || active() ? c().accent : c().border}
+                        onMouseDown={() => {
+                          setPaneFocus("content");
+                          setContentIdx(idx() + 1);
+                          ui.appState.updatePreferences({ themeId: t.id });
+                        }}
                       >
-                        <text fg={active() ? c().accent : c().text}>
-                          {`${active() ? "● " : "○ "}${t.label}`}
-                        </text>
+                        <box flexDirection="row" gap={1}>
+                          <text fg={active() ? c().accent : c().text}>
+                            {`${active() ? "● " : "○ "}${t.label}`}
+                          </text>
+                          <text fg={preview().colors.accent}>██</text>
+                          <text fg={preview().colors.sidebar}>██</text>
+                          <text fg={preview().semantic.success}>██</text>
+                        </box>
                         <text fg={c().textMuted}>{t.id}</text>
                       </box>
                     );
@@ -373,48 +957,54 @@ export function SettingsSurface(props: {
                 <text fg={c().text}>
                   <strong>Chat &amp; Composer</strong>
                 </text>
-                <ToggleRow
+                <SettingRow
+                  index={0}
                   label="Show Thinking / Reasoning Blocks"
-                  value={prefs().showThinking}
-                  onToggle={() =>
-                    ui.appState.updatePreferences({ showThinking: !prefs().showThinking })
-                  }
+                  badge="local"
+                  valueText={boolText(prefs().showThinking)}
+                  valueColor={boolColor(prefs().showThinking)}
+                  onActivate={() => toggleChatItem(0)}
                 />
-                <ToggleRow
+                <SettingRow
+                  index={1}
                   label="Show Tool Calls & Work Log"
-                  value={prefs().showToolCalls}
-                  onToggle={() =>
-                    ui.appState.updatePreferences({ showToolCalls: !prefs().showToolCalls })
-                  }
+                  badge="local"
+                  valueText={boolText(prefs().showToolCalls)}
+                  valueColor={boolColor(prefs().showToolCalls)}
+                  onActivate={() => toggleChatItem(1)}
                 />
-                <ToggleRow
+                <SettingRow
+                  index={2}
                   label="Send Message on Enter"
+                  badge="local"
                   detail="When off, use Ctrl+Enter to submit."
-                  value={prefs().sendOnEnter}
-                  onToggle={() =>
-                    ui.appState.updatePreferences({ sendOnEnter: !prefs().sendOnEnter })
-                  }
+                  valueText={boolText(prefs().sendOnEnter)}
+                  valueColor={boolColor(prefs().sendOnEnter)}
+                  onActivate={() => toggleChatItem(2)}
                 />
-                <box
-                  flexDirection="row"
-                  justifyContent="space-between"
-                  paddingLeft={1}
-                  paddingRight={1}
-                  backgroundColor={c().surfaceRaised}
-                  border={true}
-                  borderStyle="rounded"
-                  borderColor={c().border}
-                  onMouseDown={() =>
-                    ui.appState.updatePreferences({
-                      followUpBehavior: prefs().followUpBehavior === "queue" ? "steer" : "queue",
-                    })
-                  }
-                >
-                  <text fg={c().text}>Follow-up while Running (click to toggle)</text>
-                  <text fg={c().accent}>
-                    <strong>{prefs().followUpBehavior}</strong>
-                  </text>
-                </box>
+                <SettingRow
+                  index={3}
+                  label="Follow-up while Running"
+                  badge="local"
+                  valueText={prefs().followUpBehavior}
+                  onActivate={() => toggleChatItem(3)}
+                />
+                <SettingRow
+                  index={4}
+                  label="Inline Prompt Suggestions"
+                  badge="server"
+                  valueText={boolText(serverSettings()?.promptSuggestionsEnabled ?? true)}
+                  valueColor={boolColor(serverSettings()?.promptSuggestionsEnabled ?? true)}
+                  onActivate={() => toggleChatItem(4)}
+                />
+                <SettingRow
+                  index={5}
+                  label="Background Thread Compaction"
+                  badge="server"
+                  valueText={boolText(serverSettings()?.backgroundCompactionEnabled ?? true)}
+                  valueColor={boolColor(serverSettings()?.backgroundCompactionEnabled ?? true)}
+                  onActivate={() => toggleChatItem(5)}
+                />
               </Match>
 
               {/* THREADS & SIDEBAR */}
@@ -422,34 +1012,80 @@ export function SettingsSurface(props: {
                 <text fg={c().text}>
                   <strong>Threads &amp; Sidebar</strong>
                 </text>
-                <ToggleRow
+                <SettingRow
+                  index={0}
                   label="Boring Sidebar (Project-First Hierarchy)"
-                  detail="Groups threads strictly under projects instead of inbox sections."
-                  value={prefs().boringSidebar}
-                  onToggle={() =>
-                    ui.appState.updatePreferences({ boringSidebar: !prefs().boringSidebar })
-                  }
+                  badge="local"
+                  valueText={boolText(prefs().boringSidebar)}
+                  valueColor={boolColor(prefs().boringSidebar)}
+                  onActivate={() => toggleThreadsItem(0)}
                 />
-                <ToggleRow
+                <SettingRow
+                  index={1}
                   label="Expand Working Section"
-                  value={prefs().workingExpanded}
-                  onToggle={() =>
-                    ui.appState.updatePreferences({ workingExpanded: !prefs().workingExpanded })
-                  }
+                  badge="local"
+                  valueText={boolText(prefs().workingExpanded)}
+                  valueColor={boolColor(prefs().workingExpanded)}
+                  onActivate={() => toggleThreadsItem(1)}
                 />
-                <ToggleRow
+                <SettingRow
+                  index={2}
                   label="Expand Snoozed Section"
-                  value={prefs().snoozedExpanded}
-                  onToggle={() =>
-                    ui.appState.updatePreferences({ snoozedExpanded: !prefs().snoozedExpanded })
-                  }
+                  badge="local"
+                  valueText={boolText(prefs().snoozedExpanded)}
+                  valueColor={boolColor(prefs().snoozedExpanded)}
+                  onActivate={() => toggleThreadsItem(2)}
                 />
-                <ToggleRow
+                <SettingRow
+                  index={3}
                   label="Expand Settled Section"
-                  value={prefs().settledExpanded}
-                  onToggle={() =>
-                    ui.appState.updatePreferences({ settledExpanded: !prefs().settledExpanded })
+                  badge="local"
+                  valueText={boolText(prefs().settledExpanded)}
+                  valueColor={boolColor(prefs().settledExpanded)}
+                  onActivate={() => toggleThreadsItem(3)}
+                />
+                <SettingRow
+                  index={4}
+                  label="Thread Groups"
+                  badge="server"
+                  valueText={boolText(serverSettings()?.threadGroupsEnabled ?? true)}
+                  valueColor={boolColor(serverSettings()?.threadGroupsEnabled ?? true)}
+                  onActivate={() => toggleThreadsItem(4)}
+                />
+                <SettingRow
+                  index={5}
+                  label="Auto-Settle Idle Threads After"
+                  badge="server"
+                  valueText={
+                    serverSettings()?.sidebarAutoSettleAfterDays
+                      ? `${serverSettings()!.sidebarAutoSettleAfterDays}d`
+                      : "Off"
                   }
+                  onActivate={() => toggleThreadsItem(5)}
+                />
+                <SettingRow
+                  index={6}
+                  label="Keep Open-PR Threads Unsettled"
+                  badge="server"
+                  valueText={boolText(serverSettings()?.sidebarAutoSettleKeepPullRequests ?? true)}
+                  valueColor={boolColor(serverSettings()?.sidebarAutoSettleKeepPullRequests ?? true)}
+                  onActivate={() => toggleThreadsItem(6)}
+                />
+                <SettingRow
+                  index={7}
+                  label="Auto-Settle Thread on PR Merge"
+                  badge="server"
+                  valueText={boolText(serverSettings()?.sidebarAutoSettleOnMerge ?? true)}
+                  valueColor={boolColor(serverSettings()?.sidebarAutoSettleOnMerge ?? true)}
+                  onActivate={() => toggleThreadsItem(7)}
+                />
+                <SettingRow
+                  index={8}
+                  label="Auto-Resume Rate-Limited Threads"
+                  badge="server"
+                  valueText={boolText(serverSettings()?.autoResumeLimitedThreads ?? false)}
+                  valueColor={boolColor(serverSettings()?.autoResumeLimitedThreads ?? false)}
+                  onActivate={() => toggleThreadsItem(8)}
                 />
               </Match>
 
@@ -459,7 +1095,7 @@ export function SettingsSurface(props: {
                   <strong>{`Archived Threads (${archivedThreads().length})`}</strong>
                 </text>
                 <text fg={c().textMuted}>
-                  Click or press `u` to unarchive a thread back to the sidebar.
+                  Tab into list · j/k select · u unarchive · d permanently delete
                 </text>
                 <Show
                   when={archivedThreads().length > 0}
@@ -471,15 +1107,22 @@ export function SettingsSurface(props: {
                     </text>
                   }
                 >
-                  <For each={archivedThreads().slice(0, 40)}>
+                  <For each={archivedThreads().slice(0, 60)}>
                     {(th, idx) => (
                       <box
                         flexDirection="row"
                         justifyContent="space-between"
                         paddingLeft={1}
                         paddingRight={1}
-                        backgroundColor={archivedIdx() === idx() ? c().sidebarRowActive : c().surfaceRaised}
-                        onMouseDown={() => setArchivedIdx(idx())}
+                        backgroundColor={
+                          paneFocus() === "content" && contentIdx() === idx()
+                            ? c().sidebarRowActive
+                            : c().surfaceRaised
+                        }
+                        onMouseDown={() => {
+                          setPaneFocus("content");
+                          setContentIdx(idx());
+                        }}
                       >
                         <text fg={c().text}>{truncateText(th.title, 44)}</text>
                         <box flexDirection="row" gap={2}>
@@ -511,36 +1154,45 @@ export function SettingsSurface(props: {
               {/* DIFFS & GIT */}
               <Match when={section() === "diffs"}>
                 <text fg={c().text}>
-                  <strong>Diffs &amp; Git</strong>
+                  <strong>Diffs &amp; Source Control</strong>
                 </text>
-                <box
-                  flexDirection="row"
-                  justifyContent="space-between"
-                  paddingLeft={1}
-                  paddingRight={1}
-                  backgroundColor={c().surfaceRaised}
-                  border={true}
-                  borderStyle="rounded"
-                  borderColor={c().border}
-                  onMouseDown={() =>
-                    ui.appState.updatePreferences({
-                      diffLayout: prefs().diffLayout === "unified" ? "split" : "unified",
-                    })
-                  }
-                >
-                  <text fg={c().text}>Diff View Mode</text>
-                  <text fg={c().accent}>
-                    <strong>{prefs().diffLayout}</strong>
-                  </text>
-                </box>
-                <ToggleRow
+                <SettingRow
+                  index={0}
+                  label="Diff Layout Mode"
+                  badge="local"
+                  valueText={prefs().diffLayout}
+                  onActivate={() => toggleDiffsItem(0)}
+                />
+                <SettingRow
+                  index={1}
                   label="Ignore Whitespace Changes"
-                  value={prefs().diffIgnoreWhitespace}
-                  onToggle={() =>
-                    ui.appState.updatePreferences({
-                      diffIgnoreWhitespace: !prefs().diffIgnoreWhitespace,
-                    })
-                  }
+                  badge="local"
+                  valueText={boolText(prefs().diffIgnoreWhitespace)}
+                  valueColor={boolColor(prefs().diffIgnoreWhitespace)}
+                  onActivate={() => toggleDiffsItem(1)}
+                />
+                <SettingRow
+                  index={2}
+                  label="Default Pull Request Merge Method"
+                  badge="server"
+                  valueText={serverSettings()?.pullRequestMergeMethod ?? "squash"}
+                  onActivate={() => toggleDiffsItem(2)}
+                />
+                <SettingRow
+                  index={3}
+                  label="AI Pull Request Review Guides"
+                  badge="server"
+                  valueText={boolText(serverSettings()?.reviewGuidesEnabled ?? true)}
+                  valueColor={boolColor(serverSettings()?.reviewGuidesEnabled ?? true)}
+                  onActivate={() => toggleDiffsItem(3)}
+                />
+                <SettingRow
+                  index={4}
+                  label="Remove Agent Credits on Merge"
+                  badge="server"
+                  valueText={boolText(serverSettings()?.removeAgentCreditsOnMerge ?? false)}
+                  valueColor={boolColor(serverSettings()?.removeAgentCreditsOnMerge ?? false)}
+                  onActivate={() => toggleDiffsItem(4)}
                 />
               </Match>
 
@@ -549,63 +1201,126 @@ export function SettingsSurface(props: {
                 <text fg={c().text}>
                   <strong>Worktrees</strong>
                 </text>
-                <box
-                  flexDirection="row"
-                  justifyContent="space-between"
-                  paddingLeft={1}
-                  paddingRight={1}
-                  backgroundColor={c().surfaceRaised}
-                  border={true}
-                  borderStyle="rounded"
-                  borderColor={c().border}
-                  onMouseDown={() => {
-                    const next = prefs().defaultWorkspaceMode === "local" ? "worktree" : "local";
-                    ui.appState.updatePreferences({ defaultWorkspaceMode: next });
-                    ui.appState.setWorkspaceMode(next);
-                  }}
-                >
-                  <text fg={c().text}>Default Workspace Strategy for New Threads</text>
-                  <text fg={c().accent}>
-                    <strong>{prefs().defaultWorkspaceMode}</strong>
-                  </text>
-                </box>
+                <SettingRow
+                  index={0}
+                  label="Default Workspace Mode for New Threads"
+                  badge="server"
+                  valueText={serverSettings()?.defaultThreadEnvMode ?? prefs().defaultWorkspaceMode}
+                  onActivate={() => toggleWorktreesItem(0)}
+                />
+                <SettingRow
+                  index={1}
+                  label="Start New Worktrees from Origin"
+                  badge="server"
+                  valueText={boolText(serverSettings()?.newWorktreesStartFromOrigin ?? true)}
+                  valueColor={boolColor(serverSettings()?.newWorktreesStartFromOrigin ?? true)}
+                  onActivate={() => toggleWorktreesItem(1)}
+                />
+                <SettingRow
+                  index={2}
+                  label="Git Submodules in Worktrees"
+                  badge="server"
+                  valueText={serverSettings()?.worktreeSubmodules ?? "default"}
+                  onActivate={() => toggleWorktreesItem(2)}
+                />
               </Match>
 
               {/* PROJECTS & SCRIPTS */}
               <Match when={section() === "projects"}>
                 <box flexDirection="row" justifyContent="space-between">
                   <text fg={c().text}>
-                    <strong>{`Projects (${ui.allProjects().length})`}</strong>
+                    <strong>{`Projects & Scripts (${ui.allProjects().length})`}</strong>
                   </text>
-                  <text
-                    fg={c().accent}
-                    onMouseDown={() => ui.appState.setOverlay({ kind: "add-project" })}
-                  >
-                    [+ Add Project]
-                  </text>
-                </box>
-                <For each={ui.allProjects()}>
-                  {({ project }) => (
-                    <box
-                      flexDirection="column"
-                      paddingLeft={1}
-                      paddingRight={1}
-                      backgroundColor={c().surfaceRaised}
-                      border={true}
-                      borderStyle="rounded"
-                      borderColor={c().border}
+                  <box flexDirection="row" gap={2}>
+                    <text fg={c().accent} onMouseDown={() => ui.appState.setOverlay({ kind: "add-project" })}>
+                      [n:+ Project]
+                    </text>
+                    <text
+                      fg={c().accent}
+                      onMouseDown={() => {
+                        setScriptField("name");
+                        setScriptFormOpen(true);
+                      }}
                     >
-                      <text fg={c().text}>
-                        <strong>{project.title}</strong>
-                      </text>
-                      <text fg={c().textMuted}>{project.workspaceRoot}</text>
-                      <Show when={project.scripts.length > 0}>
-                        <text fg={c().accent}>
-                          {`Scripts: ${project.scripts.map((s) => s.name).join(", ")}`}
-                        </text>
-                      </Show>
+                      [s:+ Script]
+                    </text>
+                  </box>
+                </box>
+                <Show when={scriptFormOpen()}>
+                  <box
+                    flexDirection="column"
+                    border={true}
+                    borderStyle="rounded"
+                    borderColor={c().accent}
+                    backgroundColor={c().surfaceOverlay}
+                    padding={1}
+                    gap={1}
+                  >
+                    <text fg={c().accent}>
+                      {`Add Script to ${ui.allProjects()[contentIdx()]?.project.title ?? "selected project"} (Tab field · Enter saves · Esc cancels)`}
+                    </text>
+                    <box flexDirection="row" gap={1}>
+                      <text fg={c().textMuted}>Name:</text>
+                      <input
+                        focused={scriptField() === "name"}
+                        value={scriptName()}
+                        onInput={(v) => setScriptName(v)}
+                        placeholder="dev"
+                        width="100%"
+                        textColor={c().text}
+                        backgroundColor={c().surface}
+                      />
                     </box>
-                  )}
+                    <box flexDirection="row" gap={1}>
+                      <text fg={c().textMuted}>Cmd: </text>
+                      <input
+                        focused={scriptField() === "cmd"}
+                        value={scriptCmd()}
+                        onInput={(v) => setScriptCmd(v)}
+                        placeholder="bun run dev"
+                        width="100%"
+                        textColor={c().text}
+                        backgroundColor={c().surface}
+                      />
+                    </box>
+                  </box>
+                </Show>
+                <For each={ui.allProjects()}>
+                  {(entry, idx) => {
+                    const selected = () => paneFocus() === "content" && contentIdx() === idx();
+                    return (
+                      <box
+                        flexDirection="column"
+                        paddingLeft={1}
+                        paddingRight={1}
+                        backgroundColor={selected() ? c().sidebarRowActive : c().surfaceRaised}
+                        border={true}
+                        borderStyle="rounded"
+                        borderColor={selected() ? c().accent : c().border}
+                        onMouseDown={() => {
+                          setPaneFocus("content");
+                          setContentIdx(idx());
+                        }}
+                      >
+                        <box flexDirection="row" justifyContent="space-between">
+                          <text fg={c().text}>
+                            <strong>
+                              {`${entry.project.pinnedAt ? "★ " : ""}${entry.project.title}`}
+                            </strong>
+                          </text>
+                          <text fg={c().textMuted}>
+                            {`${entry.environmentLabel} · autoPull:${entry.project.autoPull ? "on" : "off"} [p:pin a:pull s:+script]`}
+                          </text>
+                        </box>
+                        <text fg={c().textMuted}>{entry.project.workspaceRoot}</text>
+                        <Show when={entry.project.scripts.length > 0}>
+                          <text fg={c().accent}>
+                            {`Scripts: ${entry.project.scripts.map((s) => `${s.name} (${s.command})`).join(" · ")}`}
+                          </text>
+                        </Show>
+                      </box>
+                    );
+                  }}
                 </For>
               </Match>
 
@@ -628,20 +1343,32 @@ export function SettingsSurface(props: {
                       ui.appState.pushToast("Refreshing providers…", "info");
                     }}
                   >
-                    [r:Refresh]
+                    [r:Refresh All]
                   </text>
                 </box>
                 <For each={ui.activeServerConfig()?.providers ?? []}>
-                  {(p) => (
+                  {(p, idx) => (
                     <box
                       flexDirection="row"
                       justifyContent="space-between"
                       paddingLeft={1}
                       paddingRight={1}
-                      backgroundColor={c().surfaceRaised}
+                      backgroundColor={
+                        paneFocus() === "content" && contentIdx() === idx()
+                          ? c().sidebarRowActive
+                          : c().surfaceRaised
+                      }
                       border={true}
                       borderStyle="rounded"
-                      borderColor={c().border}
+                      borderColor={
+                        paneFocus() === "content" && contentIdx() === idx()
+                          ? c().accent
+                          : c().border
+                      }
+                      onMouseDown={() => {
+                        setPaneFocus("content");
+                        setContentIdx(idx());
+                      }}
                     >
                       <box flexDirection="column">
                         <text fg={c().text}>
@@ -667,34 +1394,106 @@ export function SettingsSurface(props: {
                 </For>
               </Match>
 
-              {/* TOOLS & MCP */}
+              {/* TOOLS & MCP SERVERS */}
               <Match when={section() === "tools"}>
-                <text fg={c().text}>
-                  <strong>Configured MCP Servers</strong>
-                </text>
+                <box flexDirection="row" justifyContent="space-between">
+                  <text fg={c().text}>
+                    <strong>{`MCP Servers (${mcpEntries().length})`}</strong>
+                  </text>
+                  <text
+                    fg={c().accent}
+                    onMouseDown={() => {
+                      setMcpField("name");
+                      setMcpFormOpen(true);
+                    }}
+                  >
+                    [a:+ Add MCP Server]
+                  </text>
+                </box>
+                <SettingRow
+                  index={0}
+                  label="T3 MCP Gateway"
+                  badge="server"
+                  valueText={boolText(serverSettings()?.mcpGatewayEnabled ?? true)}
+                  valueColor={boolColor(serverSettings()?.mcpGatewayEnabled ?? true)}
+                  onActivate={() =>
+                    void patchServerSettings(
+                      { mcpGatewayEnabled: !(serverSettings()?.mcpGatewayEnabled ?? true) },
+                      "Updated MCP Gateway",
+                    )
+                  }
+                />
+                <Show when={mcpFormOpen()}>
+                  <box
+                    flexDirection="column"
+                    border={true}
+                    borderStyle="rounded"
+                    borderColor={c().accent}
+                    backgroundColor={c().surfaceOverlay}
+                    padding={1}
+                    gap={1}
+                  >
+                    <text fg={c().accent}>
+                      Add MCP Server (Tab switches field · Enter saves · Esc cancels)
+                    </text>
+                    <box flexDirection="row" gap={1}>
+                      <text fg={c().textMuted}>Name:   </text>
+                      <input
+                        focused={mcpField() === "name"}
+                        value={mcpName()}
+                        onInput={(v) => setMcpName(v)}
+                        placeholder="my-mcp-server (lowercase letters/digits/-/_)"
+                        width="100%"
+                        textColor={c().text}
+                        backgroundColor={c().surface}
+                      />
+                    </box>
+                    <box flexDirection="row" gap={1}>
+                      <text fg={c().textMuted}>Cmd/URL:</text>
+                      <input
+                        focused={mcpField() === "target"}
+                        value={mcpTarget()}
+                        onInput={(v) => setMcpTarget(v)}
+                        placeholder="npx -y @modelcontextprotocol/server-github OR https://..."
+                        width="100%"
+                        textColor={c().text}
+                        backgroundColor={c().surface}
+                      />
+                    </box>
+                  </box>
+                </Show>
                 <Show
-                  when={Object.keys(ui.activeServerConfig()?.settings.mcpServers ?? {}).length > 0}
-                  fallback={<text fg={c().textMuted}>No MCP servers configured on this T3 server.</text>}
+                  when={mcpEntries().length > 0}
+                  fallback={
+                    <text fg={c().textMuted}>
+                      No custom MCP servers configured. Press `a` to add one.
+                    </text>
+                  }
                 >
-                  <For each={Object.entries(ui.activeServerConfig()?.settings.mcpServers ?? {})}>
-                    {([name, cfg]) => (
-                      <box
-                        flexDirection="row"
-                        justifyContent="space-between"
-                        paddingLeft={1}
-                        paddingRight={1}
-                        backgroundColor={c().surfaceRaised}
-                        border={true}
-                        borderStyle="rounded"
-                        borderColor={c().border}
-                      >
-                        <text fg={c().text}>
-                          <strong>{name}</strong>
-                        </text>
-                        <text fg={cfg.enabled === false ? c().textMuted : ui.theme().semantic.success}>
-                          {`${cfg.transport.type}${cfg.enabled === false ? " (disabled)" : ""}`}
-                        </text>
-                      </box>
+                  <For each={mcpEntries()}>
+                    {([name, cfg], idx) => (
+                      <SettingRow
+                        index={idx() + 1}
+                        label={name}
+                        detail={
+                          cfg.transport.type === "stdio"
+                            ? `${cfg.transport.command} ${cfg.transport.args.join(" ")}`.trim()
+                            : cfg.transport.url
+                        }
+                        badge={cfg.transport.type}
+                        valueText={cfg.enabled ? "[ON] (d:del)" : "[OFF] (d:del)"}
+                        valueColor={boolColor(cfg.enabled)}
+                        onActivate={() =>
+                          void patchServerSettings(
+                            {
+                              mcpServers: {
+                                [name]: { ...cfg, enabled: !cfg.enabled },
+                              } as ServerPatch["mcpServers"],
+                            },
+                            `${cfg.enabled ? "Disabled" : "Enabled"} MCP "${name}"`,
+                          )
+                        }
+                      />
                     )}
                   </For>
                 </Show>
@@ -702,17 +1501,59 @@ export function SettingsSurface(props: {
 
               {/* KEYBINDINGS */}
               <Match when={section() === "keybindings"}>
-                <text fg={c().text}>
-                  <strong>Keybindings Reference</strong>
-                </text>
+                <box flexDirection="row" justifyContent="space-between">
+                  <text fg={c().text}>
+                    <strong>Keybindings</strong> (Enter to rebind · Shift+R reset defaults)
+                  </text>
+                  <text
+                    fg={c().error}
+                    onMouseDown={() => {
+                      ui.appState.setKeybindings(resetUserKeybindingOverrides());
+                      ui.appState.pushToast("Reset keybindings to defaults", "success");
+                    }}
+                  >
+                    [Shift+R:Reset]
+                  </text>
+                </box>
                 <text fg={c().textMuted}>{`Override file: ${getUserKeybindingsPath()}`}</text>
+                <Show when={rebindingCmd()}>
+                  <box
+                    border={true}
+                    borderStyle="rounded"
+                    borderColor={c().accent}
+                    backgroundColor={c().surfaceOverlay}
+                    paddingLeft={1}
+                    paddingRight={1}
+                  >
+                    <text fg={c().accent}>
+                      <strong>{`Recording new chord for ${rebindingCmd()}… Press desired key combo (Esc cancels)`}</strong>
+                    </text>
+                  </box>
+                </Show>
                 <For each={ui.appState.keybindings()}>
-                  {(rule) => (
-                    <box flexDirection="row" justifyContent="space-between" width="100%">
-                      <text fg={c().text}>{rule.description}</text>
-                      <text fg={c().accent}>{`[${rule.key}]`}</text>
-                    </box>
-                  )}
+                  {(rule, idx) => {
+                    const selected = () => paneFocus() === "content" && contentIdx() === idx();
+                    return (
+                      <box
+                        flexDirection="row"
+                        justifyContent="space-between"
+                        width="100%"
+                        paddingLeft={1}
+                        paddingRight={1}
+                        backgroundColor={selected() ? c().sidebarRowActive : undefined}
+                        onMouseDown={() => {
+                          setPaneFocus("content");
+                          setContentIdx(idx());
+                          setRebindingCmd(rule.command);
+                        }}
+                      >
+                        <text fg={selected() ? c().accent : c().text}>
+                          {`${selected() ? "▸ " : "  "}${rule.description}`}
+                        </text>
+                        <text fg={c().accent}>{`[${rule.key}]`}</text>
+                      </box>
+                    );
+                  }}
                 </For>
               </Match>
 
@@ -760,24 +1601,23 @@ export function SettingsSurface(props: {
                   fallback={<text fg={c().textMuted}>Subscribing to server resource telemetry…</text>}
                 >
                   {(tel) => (
-                    <box flexDirection="column" gap={1}>
-                      <box
-                        flexDirection="column"
-                        border={true}
-                        borderStyle="rounded"
-                        borderColor={c().border}
-                        padding={1}
-                      >
-                        <text fg={c().text}>
-                          <strong>All T3 Processes</strong>
-                        </text>
-                        <text fg={c().textMuted}>
-                          {`Processes: ${tel().groups.allT3.processCount} · CPU: ${tel().groups.allT3.currentCpuPercent.toFixed(1)}% · RSS: ${formatBytes(tel().groups.allT3.currentRssBytes)} (peak ${formatBytes(tel().groups.allT3.peakRssBytes)})`}
-                        </text>
-                        <text fg={c().textMuted}>
-                          {`Backend:   ${tel().groups.backend.processCount} proc · CPU: ${tel().groups.backend.currentCpuPercent.toFixed(1)}% · RSS: ${formatBytes(tel().groups.backend.currentRssBytes)}`}
-                        </text>
-                      </box>
+                    <box
+                      flexDirection="column"
+                      border={true}
+                      borderStyle="rounded"
+                      borderColor={c().border}
+                      paddingLeft={1}
+                      paddingRight={1}
+                    >
+                      <text fg={c().text}>
+                        <strong>All T3 Processes</strong>
+                      </text>
+                      <text fg={c().textMuted}>
+                        {`Processes: ${tel().groups.allT3.processCount} · CPU: ${tel().groups.allT3.currentCpuPercent.toFixed(1)}% · RSS: ${formatBytes(tel().groups.allT3.currentRssBytes)} (peak ${formatBytes(tel().groups.allT3.peakRssBytes)})`}
+                      </text>
+                      <text fg={c().textMuted}>
+                        {`Backend:   ${tel().groups.backend.processCount} proc · CPU: ${tel().groups.backend.currentCpuPercent.toFixed(1)}% · RSS: ${formatBytes(tel().groups.backend.currentRssBytes)}`}
+                      </text>
                     </box>
                   )}
                 </Show>
@@ -805,12 +1645,21 @@ export function SettingsSurface(props: {
       </box>
 
       <KeyHintsBar
-        hints={[
-          { key: "j/k", label: "Section" },
-          { key: "/", label: "Filter" },
-          { key: "Alt+Shift+A", label: "Light/Dark" },
-          { key: "Alt+W", label: "Close" },
-        ]}
+        hints={
+          paneFocus() === "nav"
+            ? [
+                { key: "j/k", label: "Section" },
+                { key: "Tab/Enter", label: "Edit Section" },
+                { key: "/", label: "Filter" },
+                { key: "Alt+W", label: "Close" },
+              ]
+            : [
+                { key: "j/k", label: "Option" },
+                { key: "Enter/Space", label: "Toggle / Edit" },
+                { key: "Tab/Esc", label: "Back to Nav" },
+                { key: "Alt+W", label: "Close" },
+              ]
+        }
       />
 
       <Show when={props.standalone}>

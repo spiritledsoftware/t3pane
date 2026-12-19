@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import type { KeyEvent } from "@opentui/core";
-import { getUserKeybindingsPath } from "../runtime/paths.ts";
+import { getUserKeybindingsPath, writeFileAtomicSecure } from "../runtime/paths.ts";
 
 export type TuiCommandId =
   | "commandPalette.toggle"
@@ -131,11 +131,36 @@ export function loadUserKeybindingOverrides(): ReadonlyArray<{ key: string; comm
   }
 }
 
+export function saveUserKeybindingOverride(
+  command: TuiCommandId,
+  newKey: string,
+): ReadonlyArray<KeyBindingRule> {
+  const normalized = newKey.toLowerCase().trim();
+  const existing = loadUserKeybindingOverrides().filter(
+    (ov) => ov.command !== command && ov.key.toLowerCase() !== normalized,
+  );
+  const next = [...existing, { key: normalized, command }];
+  writeFileAtomicSecure(getUserKeybindingsPath(), `${JSON.stringify(next, null, 2)}\n`, 0o600);
+  return buildKeybindingTable();
+}
+
+export function resetUserKeybindingOverrides(): ReadonlyArray<KeyBindingRule> {
+  const filePath = getUserKeybindingsPath();
+  if (fs.existsSync(filePath)) {
+    try {
+      fs.unlinkSync(filePath);
+    } catch {}
+  }
+  return DEFAULT_TUI_KEYBINDINGS;
+}
+
 export function buildKeybindingTable(): ReadonlyArray<KeyBindingRule> {
   const overrides = loadUserKeybindingOverrides();
   if (overrides.length === 0) return DEFAULT_TUI_KEYBINDINGS;
+  const overriddenCommands = new Set(overrides.map((o) => o.command));
   const byKey = new Map<string, KeyBindingRule>();
   for (const rule of DEFAULT_TUI_KEYBINDINGS) {
+    if (overriddenCommands.has(rule.command)) continue;
     byKey.set(rule.key.toLowerCase(), rule);
   }
   for (const ov of overrides) {
