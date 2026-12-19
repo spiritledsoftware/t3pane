@@ -122,20 +122,18 @@ export function PullRequestsSurface(props: {
   createEffect(() => {
     const pr = selectedPr();
     if (isFocused() && pr) {
-      ui.appState.setActiveReferenceHint({
+      ui.appState.setSurfaceReferenceHint("pull-requests", {
         surface: "pull-requests",
         url: pr.url,
         prNumber: pr.number,
         citeText: `PR #${pr.number}: ${pr.title} (${pr.url})`,
       });
-    } else if (ui.appState.activeReferenceHint()?.surface === "pull-requests") {
-      ui.appState.setActiveReferenceHint(null);
+    } else {
+      ui.appState.setSurfaceReferenceHint("pull-requests", null);
     }
   });
   onCleanup(() => {
-    if (ui.appState.activeReferenceHint()?.surface === "pull-requests") {
-      ui.appState.setActiveReferenceHint(null);
-    }
+    ui.appState.setSurfaceReferenceHint("pull-requests", null);
   });
 
   const prDetailRes = useDynamicAtom(

@@ -696,8 +696,9 @@ export function SettingsSurface(props: {
     const cap = captureState();
     if (cap.mode !== "none") {
       key.preventDefault();
+      const noMods = !key.ctrl && !key.option && !key.meta && !key.shift && !key.super;
       if (cap.mode === "leader") {
-        if (key.name === "escape") {
+        if (noMods && key.name === "escape") {
           setCaptureState({ mode: "none" });
           return;
         }
@@ -714,7 +715,7 @@ export function SettingsSurface(props: {
       }
 
       if (cap.mode === "chord") {
-        if (key.name === "escape") {
+        if (noMods && key.name === "escape") {
           setCaptureState({ mode: "none" });
           return;
         }
@@ -729,7 +730,6 @@ export function SettingsSurface(props: {
       }
 
       if (cap.mode === "sequence") {
-        const noMods = !key.ctrl && !key.option && !key.meta && !key.shift && !key.super;
         if (noMods && key.name === "escape") {
           setCaptureState({ mode: "none" });
           return;

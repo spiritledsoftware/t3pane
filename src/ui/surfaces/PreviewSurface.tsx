@@ -75,19 +75,17 @@ export function PreviewSurface(props: { readonly focused?: boolean; readonly sta
     const sess = sessions()[selectedUrlIdx()];
     const info = sess ? navInfo(sess.navStatus) : null;
     if (isFocused() && info?.url) {
-      ui.appState.setActiveReferenceHint({
+      ui.appState.setSurfaceReferenceHint("preview", {
         surface: "preview",
         url: info.url,
         citeText: info.url,
       });
-    } else if (ui.appState.activeReferenceHint()?.surface === "preview") {
-      ui.appState.setActiveReferenceHint(null);
+    } else {
+      ui.appState.setSurfaceReferenceHint("preview", null);
     }
   });
   onCleanup(() => {
-    if (ui.appState.activeReferenceHint()?.surface === "preview") {
-      ui.appState.setActiveReferenceHint(null);
-    }
+    ui.appState.setSurfaceReferenceHint("preview", null);
   });
 
   let lastPreviewCommandSeq = 0;
@@ -96,6 +94,7 @@ export function PreviewSurface(props: { readonly focused?: boolean; readonly sta
     if (!cmd || cmd.seq === lastPreviewCommandSeq) return;
     if (cmd.targetSurfaceId && cmd.targetSurfaceId !== ui.surface.id) return;
     lastPreviewCommandSeq = cmd.seq;
+    ui.appState.consumePreviewCommand(cmd.seq);
     if (cmd.kind === "refresh") {
       setRefreshTick((n) => n + 1);
       ui.appState.pushToast("Refreshed preview sessions", "info");

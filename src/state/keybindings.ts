@@ -190,17 +190,25 @@ export function isModifiedLeaderKey(leaderKey: string): boolean {
 export function formatLeaderDisplay(leaderKey: string): string {
   const canonical = validateLeaderKeyChord(leaderKey) ?? DEFAULT_LEADER_KEY;
   if (canonical === "space") return "SPC";
-  return canonical
-    .split("+")
-    .map((part) => {
-      if (part === "ctrl") return "Ctrl";
-      if (part === "alt") return "Alt";
-      if (part === "super") return "Super";
-      if (part === "shift") return "Shift";
-      if (part === "space") return "Space";
-      return part.length === 1 ? part.toUpperCase() : part[0]!.toUpperCase() + part.slice(1);
-    })
-    .join("+");
+  if (canonical === "+") return "+";
+
+  const formatPart = (part: string): string => {
+    if (part === "ctrl") return "Ctrl";
+    if (part === "alt") return "Alt";
+    if (part === "super") return "Super";
+    if (part === "shift") return "Shift";
+    if (part === "space") return "Space";
+    if (part.length === 0) return "";
+    return part.length === 1 ? part.toUpperCase() : part[0]!.toUpperCase() + part.slice(1);
+  };
+
+  if (canonical.endsWith("++")) {
+    const prefix = canonical.slice(0, -2);
+    const modParts = prefix.split("+").filter(Boolean).map(formatPart);
+    return [...modParts, "+"].join("+");
+  }
+
+  return canonical.split("+").filter(Boolean).map(formatPart).join("+");
 }
 
 export function formatPrefixHeader(
@@ -860,9 +868,13 @@ export function getEffectiveKeybindingRows(
       continue;
     }
 
+    let replacedDefault = false;
     if (rule.origin === "user" && rule.when === undefined) {
       for (const [k, existing] of bySlot) {
         if (existing.canonicalKey === rule.canonicalKey && k !== slotKey) {
+          if (existing.origin === "default" || existing.hasDefaultBinding) {
+            replacedDefault = true;
+          }
           bySlot.delete(k);
         }
       }
@@ -877,7 +889,8 @@ export function getEffectiveKeybindingRows(
       command: rule.command,
       when: rule.when,
       origin: rule.origin === "user" ? "custom" : "default",
-      hasDefaultBinding: rule.origin === "default" || prev?.hasDefaultBinding,
+      hasDefaultBinding:
+        rule.origin === "default" || prev?.hasDefaultBinding || replacedDefault,
     });
   }
 
@@ -887,7 +900,8 @@ export function getEffectiveKeybindingRows(
 /**
  * Context-aware surviving bindings for the Keymap Cheatsheet: evaluates `when` expressions
  * (including `mux.*`, `isMac`, `singlePane`, `leaderReady`, etc.), applies tombstones, and omits
- * longer prefix sequences shadowed by a later exact rule (e.g. binding `"g"` over `"g d"`).
+ * both longer prefix sequences shadowed by a later exact rule (e.g. binding `"g"` over `"g d"`)
+ * and exact rules shadowed by a later longer prefix (e.g. `leaderKey: "ctrl+b"` over `ctrl+b`).
  */
 export function getCheatsheetKeybindingRows(
   compiledRules: ReadonlyArray<CompiledKeybindingRule>,
@@ -904,6 +918,17 @@ export function getCheatsheetKeybindingRows(
         const prefixKey = rule.chordKeys.slice(0, len).join(" ");
         const exact = effective.get(prefixKey);
         if (exact && exact.index > rule.index) {
+          return false;
+        }
+      }
+      // Exclude exact rules beaten by a later longer sequence extending them (e.g. combo leaderKey)
+      for (const other of all) {
+        if (
+          other.command !== null &&
+          other.chordKeys.length > rule.chordKeys.length &&
+          startsWithPrefix(other.chordKeys, rule.chordKeys) &&
+          other.index > rule.index
+        ) {
           return false;
         }
       }

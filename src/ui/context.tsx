@@ -924,11 +924,8 @@ export const T3UiProvider: ParentComponent<{
     return appState.singleMainView();
   };
 
-  const activeFocusedReferenceHint = () => {
-    const hint = appState.activeReferenceHint();
-    if (!hint) return null;
-    return hint.surface === currentFocusedSurfaceKind() ? hint : null;
-  };
+  const activeFocusedReferenceHint = () =>
+    appState.getSurfaceReferenceHint(currentFocusedSurfaceKind());
 
   const stepEffort = (delta: 1 | -1) => {
     const cfg = activeServerConfig();
@@ -1180,13 +1177,19 @@ export const T3UiProvider: ParentComponent<{
         appState.emitTerminalCommand("new");
         return;
       case "terminal.close":
-        appState.emitTerminalCommand("close", { targetSurfaceId: props.surface.id });
+        if (surfaceManager.hasOpenSurfaceKind("terminal")) {
+          appState.emitTerminalCommand("close", { targetSurfaceId: props.surface.id });
+        }
         return;
       case "terminal.previous":
-        appState.emitTerminalCommand("previous", { targetSurfaceId: props.surface.id });
+        if (surfaceManager.hasOpenSurfaceKind("terminal")) {
+          appState.emitTerminalCommand("previous", { targetSurfaceId: props.surface.id });
+        }
         return;
       case "terminal.next":
-        appState.emitTerminalCommand("next", { targetSurfaceId: props.surface.id });
+        if (surfaceManager.hasOpenSurfaceKind("terminal")) {
+          appState.emitTerminalCommand("next", { targetSurfaceId: props.surface.id });
+        }
         return;
       case "threadPanel.toggle":
         await surfaceManager.openSurface("details");
@@ -1235,7 +1238,9 @@ export const T3UiProvider: ParentComponent<{
         await surfaceManager.openSurface("preview");
         return;
       case "preview.refresh":
-        appState.emitPreviewCommand("refresh", props.surface.id);
+        if (surfaceManager.hasOpenSurfaceKind("preview")) {
+          appState.emitPreviewCommand("refresh", props.surface.id);
+        }
         return;
       case "preview.focusUrl":
         await surfaceManager.openSurface("preview", { noToggle: true });
@@ -1256,10 +1261,14 @@ export const T3UiProvider: ParentComponent<{
         }
         return;
       case "modelPicker.previousProvider":
-        appState.emitModelPickerCommand("previousProvider");
+        if (appState.overlay().kind === "model-picker") {
+          appState.emitModelPickerCommand("previousProvider");
+        }
         return;
       case "modelPicker.nextProvider":
-        appState.emitModelPickerCommand("nextProvider");
+        if (appState.overlay().kind === "model-picker") {
+          appState.emitModelPickerCommand("nextProvider");
+        }
         return;
       case "composer.effort":
         await surfaceManager.openOverlay({ kind: "effort-picker" });

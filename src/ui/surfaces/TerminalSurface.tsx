@@ -232,16 +232,26 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
     if (cmd.targetSurfaceId && cmd.targetSurfaceId !== ui.surface.id) return;
     switch (cmd.kind) {
       case "new":
+        ui.appState.consumeTerminalCommand(cmd.seq);
         spawnNewTab(cmd.commandText);
         break;
       case "close":
-        if (isFocused()) closeActiveTab();
+        if (isFocused()) {
+          ui.appState.consumeTerminalCommand(cmd.seq);
+          closeActiveTab();
+        }
         break;
       case "previous":
-        if (isFocused()) cycleTab(-1);
+        if (isFocused()) {
+          ui.appState.consumeTerminalCommand(cmd.seq);
+          cycleTab(-1);
+        }
         break;
       case "next":
-        if (isFocused()) cycleTab(1);
+        if (isFocused()) {
+          ui.appState.consumeTerminalCommand(cmd.seq);
+          cycleTab(1);
+        }
         break;
     }
   });

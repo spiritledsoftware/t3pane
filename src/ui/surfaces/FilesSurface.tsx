@@ -70,19 +70,17 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
   createEffect(() => {
     const rel = activeFilePath();
     if (isFocused() && rel) {
-      ui.appState.setActiveReferenceHint({
+      ui.appState.setSurfaceReferenceHint("files", {
         surface: "files",
         filePath: rel,
         citeText: rel,
       });
-    } else if (ui.appState.activeReferenceHint()?.surface === "files") {
-      ui.appState.setActiveReferenceHint(null);
+    } else {
+      ui.appState.setSurfaceReferenceHint("files", null);
     }
   });
   onCleanup(() => {
-    if (ui.appState.activeReferenceHint()?.surface === "files") {
-      ui.appState.setActiveReferenceHint(null);
-    }
+    ui.appState.setSurfaceReferenceHint("files", null);
   });
 
   const fileContentRes = useDynamicAtom(

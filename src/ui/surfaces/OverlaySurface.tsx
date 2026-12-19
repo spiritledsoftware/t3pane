@@ -9,7 +9,7 @@ import {
 } from "@t3tools/contracts";
 import type { ThemeDefinition } from "@t3tools/shared/themePalettes";
 import { AsyncResult } from "effect/reactivity";
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, untrack } from "solid-js";
 import { getTuiKeybindingsPath } from "../../runtime/paths.ts";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { getCommandMetadata } from "../../state/keybindingCommands.ts";
@@ -1138,11 +1138,12 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
   const showSplitPreview = () => isTelescopeMode() && shouldUseSplitPicker(overlayCols());
 
   // Handle modelPicker.previousProvider / nextProvider / jump.1..9 commands
-  let lastModelPickerSeq = 0;
+  let lastModelPickerSeq = untrack(() => ui.appState.modelPickerCommand()?.seq ?? 0);
   createEffect(() => {
     const cmd = ui.appState.modelPickerCommand();
     if (!cmd || cmd.seq === lastModelPickerSeq || mode().kind !== "model-picker") return;
     lastModelPickerSeq = cmd.seq;
+    ui.appState.consumeModelPickerCommand(cmd.seq);
     if (cmd.kind === "jump" && cmd.index !== undefined) {
       const target = entries()[cmd.index];
       if (target) {

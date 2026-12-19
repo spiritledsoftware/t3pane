@@ -2,7 +2,7 @@ import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, OrchestrationProjectShell, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, untrack } from "solid-js";
 import {
   formatDuration,
   formatRelativeTime,
@@ -42,7 +42,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
   }));
 
   // React to global `gg` scroll-top command (surface-scoped)
-  let lastScrollSeq = 0;
+  let lastScrollSeq = untrack(() => ui.appState.threadCommand()?.seq ?? 0);
   createEffect(() => {
     const cmd = ui.appState.threadCommand();
     if (!cmd || cmd.seq === lastScrollSeq || cmd.kind !== "scrollTop") return;
@@ -50,6 +50,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     if (cmd.targetSurfaceId !== ui.surface.id || !isFocused() || searchFocused() || renamingThreadId() !== null) {
       return;
     }
+    ui.appState.consumeThreadCommand(cmd.seq);
     setCursorIndex(0);
   });
 

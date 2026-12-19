@@ -206,19 +206,17 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
   createEffect(() => {
     const f = activeFile();
     if (isFocused() && f?.path) {
-      ui.appState.setActiveReferenceHint({
+      ui.appState.setSurfaceReferenceHint("diff", {
         surface: "diff",
         filePath: f.path,
         citeText: f.path,
       });
-    } else if (ui.appState.activeReferenceHint()?.surface === "diff") {
-      ui.appState.setActiveReferenceHint(null);
+    } else {
+      ui.appState.setSurfaceReferenceHint("diff", null);
     }
   });
   onCleanup(() => {
-    if (ui.appState.activeReferenceHint()?.surface === "diff") {
-      ui.appState.setActiveReferenceHint(null);
-    }
+    ui.appState.setSurfaceReferenceHint("diff", null);
   });
 
   createEffect(() => {

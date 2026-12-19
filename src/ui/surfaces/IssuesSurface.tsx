@@ -55,19 +55,17 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
   createEffect(() => {
     const iss = selectedIssue();
     if (isFocused() && iss?.url) {
-      ui.appState.setActiveReferenceHint({
+      ui.appState.setSurfaceReferenceHint("issues", {
         surface: "issues",
         url: iss.url,
         citeText: `${iss.key}: ${iss.title} (${iss.url})`,
       });
-    } else if (ui.appState.activeReferenceHint()?.surface === "issues") {
-      ui.appState.setActiveReferenceHint(null);
+    } else {
+      ui.appState.setSurfaceReferenceHint("issues", null);
     }
   });
   onCleanup(() => {
-    if (ui.appState.activeReferenceHint()?.surface === "issues") {
-      ui.appState.setActiveReferenceHint(null);
-    }
+    ui.appState.setSurfaceReferenceHint("issues", null);
   });
 
   const detailRes = useDynamicAtom(

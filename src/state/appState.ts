@@ -361,7 +361,22 @@ export function createAppState() {
   const [selectedIssueId, setSelectedIssueId] = createSignal<string | null>(null);
   const [selectedFilePath, setSelectedFilePath] = createSignal<string | null>(null);
   const [diffScope, setDiffScope] = createSignal<"branch" | "unstaged" | "latest">("branch");
-  const [activeReferenceHint, setActiveReferenceHint] = createSignal<ActiveReferenceHint | null>(null);
+  const [referenceHintsBySurface, setReferenceHintsBySurface] = createSignal<
+    ReadonlyMap<SurfaceKind, ActiveReferenceHint>
+  >(new Map());
+
+  const setSurfaceReferenceHint = (surface: SurfaceKind, hint: ActiveReferenceHint | null) => {
+    setReferenceHintsBySurface((prev) => {
+      const existing = prev.get(surface);
+      if (hint === null && existing === undefined) return prev;
+      const next = new Map(prev);
+      if (hint === null) next.delete(surface);
+      else next.set(surface, hint);
+      return next;
+    });
+  };
+  const getSurfaceReferenceHint = (surface: SurfaceKind): ActiveReferenceHint | null =>
+    referenceHintsBySurface().get(surface) ?? null;
 
   // Overlays & surface-targeted command channels (scoped by targetSurfaceId to prevent cross-renderer bleed)
   const [overlay, setOverlay] = createSignal<OverlayMode>({ kind: "none" });
@@ -392,6 +407,9 @@ export function createAppState() {
   const emitThreadCommand = (targetSurfaceId: string, kind: ThreadCommandKind) => {
     setThreadCommand({ seq: ++commandSeq, targetSurfaceId, kind });
   };
+  const consumeThreadCommand = (seq: number) => {
+    setThreadCommand((cur) => (cur?.seq === seq ? null : cur));
+  };
   const emitTerminalCommand = (
     kind: TerminalCommandKind,
     options?: { readonly targetSurfaceId?: string; readonly commandText?: string },
@@ -403,11 +421,20 @@ export function createAppState() {
       commandText: options?.commandText,
     });
   };
+  const consumeTerminalCommand = (seq: number) => {
+    setTerminalCommand((cur) => (cur?.seq === seq ? null : cur));
+  };
   const emitModelPickerCommand = (kind: ModelPickerCommandKind, index?: number) => {
     setModelPickerCommand({ seq: ++commandSeq, kind, index });
   };
+  const consumeModelPickerCommand = (seq: number) => {
+    setModelPickerCommand((cur) => (cur?.seq === seq ? null : cur));
+  };
   const emitPreviewCommand = (kind: PreviewCommandKind, targetSurfaceId?: string) => {
     setPreviewCommand({ seq: ++commandSeq, targetSurfaceId, kind });
+  };
+  const consumePreviewCommand = (seq: number) => {
+    setPreviewCommand((cur) => (cur?.seq === seq ? null : cur));
   };
 
   const pushHistory = (entry: NavigationEntry) => {
@@ -665,20 +692,24 @@ export function createAppState() {
     setSelectedFilePath,
     diffScope,
     setDiffScope,
-    activeReferenceHint,
-    setActiveReferenceHint,
+    setSurfaceReferenceHint,
+    getSurfaceReferenceHint,
     overlay,
     setOverlay,
     threadMode,
     setThreadMode,
     threadCommand,
     emitThreadCommand,
+    consumeThreadCommand,
     terminalCommand,
     emitTerminalCommand,
+    consumeTerminalCommand,
     modelPickerCommand,
     emitModelPickerCommand,
+    consumeModelPickerCommand,
     previewCommand,
     emitPreviewCommand,
+    consumePreviewCommand,
     toasts,
     pushToast,
   };

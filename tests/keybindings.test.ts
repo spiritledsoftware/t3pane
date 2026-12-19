@@ -45,6 +45,7 @@ import {
   createTuiKeyContext,
   formatKeyEventChord,
   formatLeaderDisplay,
+  formatPrefixHeader,
   getActiveContinuations,
   getCheatsheetKeybindingRows,
   getEffectiveKeybindingRows,
@@ -555,6 +556,56 @@ describe("tui-keybindings.json JSONC persistence, migration, comment preservatio
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+
+    // 6. formatLeaderDisplay / formatPrefixHeader handle '+', 'shift+=', and 'ctrl++' without throwing
+    expect(formatLeaderDisplay("+")).toBe("+");
+    expect(formatLeaderDisplay("shift+=")).toBe("+");
+    expect(formatLeaderDisplay("ctrl++")).toBe("Ctrl+Shift+=");
+    expect(formatPrefixHeader(["+"], "+")).toBe("+ · Leader");
+
+    // 7. getCheatsheetKeybindingRows excludes exact rules shadowed by a later longer prefix (e.g. leaderKey="ctrl+b")
+    const ctrlBLeader = compileKeybindingTable([], "ctrl+b");
+    const ctrlBSheet = getCheatsheetKeybindingRows(ctrlBLeader.rules, ctx({}, "ctrl+b"));
+    expect(ctrlBSheet.some((r) => r.canonicalKey === "ctrl+b")).toBe(false);
+    expect(ctrlBSheet.some((r) => r.canonicalKey === "ctrl+b s" && r.command === "sidebar.toggle")).toBe(true);
+
+    // 8. Unconditional override preserves hasDefaultBinding when replacing a conditional default
+    const uncondOverride = compileKeybindingTable([{ key: "ctrl+k", command: "chat.new" }]);
+    const uncondRow = getEffectiveKeybindingRows(uncondOverride.rules).find(
+      (r) => r.canonicalKey === "ctrl+k",
+    );
+    expect(uncondRow?.command).toBe("chat.new");
+    expect(uncondRow?.hasDefaultBinding).toBe(true);
+
+    // 9. Command channels clear after consume*Command (no replay on surface remount) & reference hints isolate per surface
+    const state = createAppState();
+    state.emitModelPickerCommand("jump", 0);
+    const mpSeq = state.modelPickerCommand()?.seq;
+    expect(mpSeq).toBeDefined();
+    state.consumeModelPickerCommand(mpSeq! + 999);
+    expect(state.modelPickerCommand()?.seq).toBe(mpSeq);
+    state.consumeModelPickerCommand(mpSeq!);
+    expect(state.modelPickerCommand()).toBeNull();
+
+    state.emitTerminalCommand("new", { commandText: "bun run dev\r" });
+    const termSeq = state.terminalCommand()?.seq;
+    expect(termSeq).toBeDefined();
+    state.consumeTerminalCommand(termSeq!);
+    expect(state.terminalCommand()).toBeNull();
+
+    state.emitThreadCommand("main", "editQueuedMessage");
+    const thSeq = state.threadCommand()?.seq;
+    expect(thSeq).toBeDefined();
+    state.consumeThreadCommand(thSeq!);
+    expect(state.threadCommand()).toBeNull();
+
+    state.setSurfaceReferenceHint("diff", { surface: "diff", filePath: "src/a.ts", citeText: "src/a.ts" });
+    state.setSurfaceReferenceHint("files", { surface: "files", filePath: "src/b.ts", citeText: "src/b.ts" });
+    expect(state.getSurfaceReferenceHint("diff")?.filePath).toBe("src/a.ts");
+    expect(state.getSurfaceReferenceHint("files")?.filePath).toBe("src/b.ts");
+    state.setSurfaceReferenceHint("files", null);
+    expect(state.getSurfaceReferenceHint("diff")?.filePath).toBe("src/a.ts");
+    expect(state.getSurfaceReferenceHint("files")).toBeNull();
   });
 });
 

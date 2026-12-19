@@ -17,7 +17,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import { AsyncResult } from "effect/reactivity";
 import path from "node:path";
-import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on, untrack } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import {
   formatDuration,
@@ -408,12 +408,13 @@ export function ThreadSurface(props: {
   }));
 
   // React to global thread/composer commands dispatched via `appState.threadCommand` (surface-scoped)
-  let lastThreadCmdSeq = 0;
+  let lastThreadCmdSeq = untrack(() => ui.appState.threadCommand()?.seq ?? 0);
   createEffect(() => {
     const cmd = ui.appState.threadCommand();
     if (!cmd || cmd.seq === lastThreadCmdSeq) return;
     lastThreadCmdSeq = cmd.seq;
     if (cmd.targetSurfaceId !== ui.surface.id || !isFocused()) return;
+    ui.appState.consumeThreadCommand(cmd.seq);
 
     const blocks = timelineBlocks();
     const total = blocks.length;
