@@ -1,0 +1,464 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-19T20:30:00.000Z",
+  "title": "Design System: t3pane",
+  "extensions": {
+    "colorMeta": {
+      "terminal-accent": {
+        "role": "primary",
+        "displayName": "Terminal Accent",
+        "canonical": "ANSI-16 index 12 (dark) / index 4 (light); truecolor fallback #346bf1",
+        "tonalRamp": [
+          "#0d1a3d",
+          "#132961",
+          "#1a3a8a",
+          "#2450bd",
+          "#346bf1",
+          "#608ef5",
+          "#93b4f9",
+          "#d6e3fd"
+        ]
+      },
+      "terminal-accent-fg": {
+        "role": "on-primary",
+        "displayName": "Terminal Accent Foreground",
+        "canonical": "ANSI-16 index 0 (dark) / index 15 (light); truecolor fallback #ffffff",
+        "tonalRamp": [
+          "#262626",
+          "#454545",
+          "#666666",
+          "#8a8a8a",
+          "#adadad",
+          "#cfcfcf",
+          "#ebebeb",
+          "#ffffff"
+        ]
+      },
+      "terminal-sidebar": {
+        "role": "neutral",
+        "displayName": "Terminal Sidebar",
+        "canonical": "ANSI-16 defaultBackground / transparent; truecolor fallback #000000",
+        "tonalRamp": [
+          "#000000",
+          "#141414",
+          "#292929",
+          "#454545",
+          "#666666",
+          "#8f8f8f",
+          "#bfbfbf",
+          "#ededed"
+        ]
+      },
+      "terminal-bg": {
+        "role": "neutral",
+        "displayName": "Terminal Background",
+        "canonical": "ANSI-16 defaultBackground / transparent; truecolor fallback #0a0a0a",
+        "tonalRamp": [
+          "#0a0a0a",
+          "#1c1c1c",
+          "#333333",
+          "#4f4f4f",
+          "#707070",
+          "#969696",
+          "#c2c2c2",
+          "#f0f0f0"
+        ]
+      },
+      "terminal-surface": {
+        "role": "neutral",
+        "displayName": "Terminal Surface",
+        "canonical": "ANSI-16 index 0 (dark) / index 7 (light); truecolor fallback #111111",
+        "tonalRamp": [
+          "#111111",
+          "#242424",
+          "#3b3b3b",
+          "#575757",
+          "#787878",
+          "#9c9c9c",
+          "#c7c7c7",
+          "#f2f2f2"
+        ]
+      },
+      "terminal-surface-raised": {
+        "role": "neutral",
+        "displayName": "Terminal Surface Raised",
+        "canonical": "ANSI-16 index 0 (dark) / index 7 (light); truecolor fallback #141414",
+        "tonalRamp": [
+          "#141414",
+          "#292929",
+          "#404040",
+          "#5c5c5c",
+          "#7d7d7d",
+          "#a1a1a1",
+          "#cccccc",
+          "#f5f5f5"
+        ]
+      },
+      "terminal-border": {
+        "role": "neutral",
+        "displayName": "Terminal Border",
+        "canonical": "ANSI-16 index 8 (bright black); truecolor fallback #191919",
+        "tonalRamp": [
+          "#191919",
+          "#2e2e2e",
+          "#474747",
+          "#636363",
+          "#828282",
+          "#a6a6a6",
+          "#cfcfcf",
+          "#f5f5f5"
+        ]
+      },
+      "terminal-row-active": {
+        "role": "neutral",
+        "displayName": "Terminal Row Active",
+        "canonical": "ANSI-16 index 0 (dark) / index 7 (light); truecolor fallback #1a1b1b",
+        "tonalRamp": [
+          "#1a1b1b",
+          "#2e3030",
+          "#454747",
+          "#616363",
+          "#808282",
+          "#a3a6a6",
+          "#cbcdcd",
+          "#f2f4f4"
+        ]
+      },
+      "terminal-fg": {
+        "role": "neutral",
+        "displayName": "Terminal Foreground",
+        "canonical": "ANSI-16 defaultForeground; truecolor fallback #f5f5f5",
+        "tonalRamp": [
+          "#242424",
+          "#3d3d3d",
+          "#5c5c5c",
+          "#7d7d7d",
+          "#9e9e9e",
+          "#c2c2c2",
+          "#dedede",
+          "#f5f5f5"
+        ]
+      },
+      "terminal-muted": {
+        "role": "neutral",
+        "displayName": "Terminal Muted",
+        "canonical": "ANSI-16 index 8 (bright black); truecolor fallback #818181",
+        "tonalRamp": [
+          "#212121",
+          "#383838",
+          "#525252",
+          "#6b6b6b",
+          "#818181",
+          "#a3a3a3",
+          "#c9c9c9",
+          "#ededed"
+        ]
+      },
+      "terminal-sidebar-muted": {
+        "role": "neutral",
+        "displayName": "Terminal Sidebar Muted",
+        "canonical": "ANSI-16 index 8 (bright black); truecolor fallback #a3a3a3",
+        "tonalRamp": [
+          "#242424",
+          "#3d3d3d",
+          "#595959",
+          "#757575",
+          "#8f8f8f",
+          "#a3a3a3",
+          "#cccccc",
+          "#f0f0f0"
+        ]
+      },
+      "status-success": {
+        "role": "semantic",
+        "displayName": "Status Success",
+        "canonical": "ANSI-16 index 10 (dark) / index 2 (light); truecolor fallback #4ade80",
+        "tonalRamp": [
+          "#0c2917",
+          "#134525",
+          "#1a6636",
+          "#228f4b",
+          "#31b864",
+          "#4ade80",
+          "#86efac",
+          "#dcfce7"
+        ]
+      },
+      "status-info": {
+        "role": "semantic",
+        "displayName": "Status Info",
+        "canonical": "ANSI-16 index 14 (dark) / index 6 (light); truecolor fallback #60a5fa",
+        "tonalRamp": [
+          "#0f203d",
+          "#183566",
+          "#214d94",
+          "#2d68c4",
+          "#4385eb",
+          "#60a5fa",
+          "#93c5fd",
+          "#dbeafe"
+        ]
+      },
+      "status-warning": {
+        "role": "semantic",
+        "displayName": "Status Warning",
+        "canonical": "ANSI-16 index 11 (dark) / index 3 (light); truecolor fallback #fe9a00",
+        "tonalRamp": [
+          "#331e00",
+          "#573400",
+          "#804d00",
+          "#b06b00",
+          "#de8700",
+          "#fe9a00",
+          "#ffc266",
+          "#ffebd1"
+        ]
+      },
+      "status-error": {
+        "role": "semantic",
+        "displayName": "Status Error",
+        "canonical": "ANSI-16 index 9 (dark) / index 1 (light); truecolor fallback #fb414a",
+        "tonalRamp": [
+          "#380d0f",
+          "#61161a",
+          "#8f2026",
+          "#bd2b33",
+          "#e63942",
+          "#fb414a",
+          "#fc888e",
+          "#fee2e4"
+        ]
+      },
+      "status-indigo": {
+        "role": "semantic",
+        "displayName": "Status Indigo",
+        "canonical": "ANSI-16 index 13 (dark) / index 5 (light); truecolor fallback #818cf8",
+        "tonalRamp": [
+          "#191b42",
+          "#292c6b",
+          "#3b3f96",
+          "#5055c4",
+          "#676de6",
+          "#818cf8",
+          "#b0b7fc",
+          "#e5e8fe"
+        ]
+      },
+      "status-guest": {
+        "role": "semantic",
+        "displayName": "Status Guest",
+        "canonical": "ANSI-16 index 13 (dark) / index 5 (light); truecolor fallback #c084fc",
+        "tonalRamp": [
+          "#29143d",
+          "#432163",
+          "#61308f",
+          "#8243bd",
+          "#a360e3",
+          "#c084fc",
+          "#dab4fe",
+          "#f3e8ff"
+        ]
+      },
+      "diff-add-bg": {
+        "role": "semantic",
+        "displayName": "Diff Addition Background",
+        "canonical": "ANSI-16 raised surface; truecolor fallback #132a1d",
+        "tonalRamp": [
+          "#0c1c13",
+          "#132a1d",
+          "#1c402c",
+          "#27593d",
+          "#347551",
+          "#529971",
+          "#88c4a2",
+          "#d8f0e2"
+        ]
+      },
+      "diff-add-fg": {
+        "role": "semantic",
+        "displayName": "Diff Addition Foreground",
+        "canonical": "ANSI-16 index 10 (dark) / index 2 (light); truecolor fallback #86efac",
+        "tonalRamp": [
+          "#11301c",
+          "#1b4f2e",
+          "#287344",
+          "#389c5d",
+          "#54c77f",
+          "#86efac",
+          "#bbf7d0",
+          "#ecfdf5"
+        ]
+      },
+      "diff-remove-bg": {
+        "role": "semantic",
+        "displayName": "Diff Deletion Background",
+        "canonical": "ANSI-16 raised surface; truecolor fallback #2d1418",
+        "tonalRamp": [
+          "#1f0d10",
+          "#2d1418",
+          "#451f25",
+          "#612c34",
+          "#823c46",
+          "#a85c67",
+          "#d1949d",
+          "#f5dce0"
+        ]
+      },
+      "diff-remove-fg": {
+        "role": "semantic",
+        "displayName": "Diff Deletion Foreground",
+        "canonical": "ANSI-16 index 9 (dark) / index 1 (light); truecolor fallback #fca5a5",
+        "tonalRamp": [
+          "#3b1414",
+          "#5e2020",
+          "#872e2e",
+          "#b34040",
+          "#dc5d5d",
+          "#fca5a5",
+          "#fecaca",
+          "#fef2f2"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "title": {
+        "displayName": "Title",
+        "purpose": "Surface headers, active tabs, Markdown headings (H1/H2), and floating overlay titles on the uniform terminal monospace grid."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Mode pills (INSERT / NORMAL / APPROVE), which-key leader keys, and compact section indicators."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Streaming Markdown prose, sidebar rows, composer text, and muted secondary metadata."
+      },
+      "code": {
+        "displayName": "Code",
+        "purpose": "Tree-sitter highlighted code blocks, inline code spans, unified/split diffs, and server-backed PTY cells."
+      }
+    },
+    "shadows": [],
+    "motion": [
+      {
+        "name": "spinner-braille",
+        "value": "90ms step-end (10 Braille frames: ⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏)",
+        "purpose": "Running status indicator in statusline, sidebar rows, and tool calls; active only while running (0 CPU when idle)."
+      },
+      {
+        "name": "elapsed-tick",
+        "value": "1000ms step-end",
+        "purpose": "Live turn duration timer in statusline and Working shelf; active only while a run is in progress."
+      }
+    ],
+    "breakpoints": [
+      { "name": "branch-badge", "value": "58ch" },
+      { "name": "narrow-pane", "value": "60ch" },
+      { "name": "effort-badge", "value": "66ch" },
+      { "name": "compact-hints", "value": "70ch" },
+      { "name": "telescope-split", "value": "90ch" },
+      { "name": "multi-env-badge", "value": "96ch" },
+      { "name": "auto-details-rail", "value": "132ch" }
+    ]
+  },
+  "components": [
+    {
+      "name": "QuietAction",
+      "kind": "button",
+      "refersTo": "quiet-action",
+      "description": "Borderless inline clickable text action pairing an accented key hint with a muted label.",
+      "html": "<button type=\"button\" class=\"ds-quiet-action\"><span class=\"ds-quiet-key\">g d</span><span class=\"ds-quiet-label\">Diffs</span></button>",
+      "css": ".ds-quiet-action { display: inline-flex; align-items: center; gap: 0.5ch; background: transparent; border: none; padding: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 14px; line-height: 1.2; cursor: pointer; } .ds-quiet-key { color: #346bf1; font-weight: 600; } .ds-quiet-label { color: #818181; } .ds-quiet-action:hover .ds-quiet-label { color: #f5f5f5; } .ds-quiet-action:focus-visible { outline: 1px solid #346bf1; outline-offset: 2px; } .ds-quiet-action:active .ds-quiet-key { color: #60a5fa; }"
+    },
+    {
+      "name": "TabStrip",
+      "kind": "nav",
+      "refersTo": "tab-strip",
+      "description": "Quiet typographic tab bar with bold accented active tab and subtle key hints.",
+      "html": "<nav class=\"ds-tab-strip\" aria-label=\"Views\"><button type=\"button\" class=\"ds-tab ds-tab-active\"><span class=\"ds-tab-key\">1:</span>Summary</button><button type=\"button\" class=\"ds-tab\"><span class=\"ds-tab-key\">2:</span>Timeline 4</button><button type=\"button\" class=\"ds-tab\"><span class=\"ds-tab-key\">3:</span>Code</button></nav>",
+      "css": ".ds-tab-strip { display: flex; gap: 2ch; background: #0a0a0a; padding: 4px 1ch; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 14px; line-height: 1.2; } .ds-tab { background: transparent; border: none; padding: 0; color: #818181; cursor: pointer; font: inherit; } .ds-tab-key { color: #191919; } .ds-tab:hover { color: #f5f5f5; } .ds-tab-active { color: #346bf1; font-weight: 700; } .ds-tab-active .ds-tab-key { color: #346bf1; } .ds-tab:focus-visible { outline: 1px solid #346bf1; outline-offset: 2px; } .ds-tab:active { opacity: 0.8; }"
+    },
+    {
+      "name": "RailBlock",
+      "kind": "card",
+      "refersTo": "rail-block",
+      "description": "Borderless content container framed solely by a 1-cell left accent rail.",
+      "html": "<div class=\"ds-rail-block\" tabindex=\"0\"><div class=\"ds-rail-title\">Worked for 12s · 3 tool calls</div><div class=\"ds-rail-body\">Read src/ui/theme/palette.ts · Verified ANSI-16 mapping</div></div>",
+      "css": ".ds-rail-block { background: #111111; border-left: 2px solid #191919; padding: 6px 1ch; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 14px; line-height: 1.3; color: #f5f5f5; } .ds-rail-title { color: #818181; font-weight: 600; } .ds-rail-body { color: #f5f5f5; margin-top: 2px; } .ds-rail-block:hover { border-left-color: #346bf1; background: #141414; } .ds-rail-block:focus-visible { border-left-color: #346bf1; outline: none; } .ds-rail-block:active { background: #1a1b1b; }"
+    },
+    {
+      "name": "PowerlineStatusline",
+      "kind": "custom",
+      "refersTo": "mode-badge-insert",
+      "description": "Unified 1-row Neovim-style statusline pairing solid modal badges with progressive session metadata.",
+      "html": "<div class=\"ds-statusline\"><div class=\"ds-status-left\"><span class=\"ds-mode ds-mode-insert\"> INSERT </span><span class=\"ds-meta\">⎇ main</span><span class=\"ds-model\">◈ gemini-4-neon</span><span class=\"ds-meta\">⚡ high</span></div><div class=\"ds-status-right\"><span class=\"ds-meta\">Space leader · ? help</span></div></div>",
+      "css": ".ds-statusline { display: flex; justify-content: space-between; align-items: center; background: #0a0a0a; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 13px; line-height: 1.4; padding-right: 1ch; } .ds-status-left, .ds-status-right { display: flex; align-items: center; gap: 1ch; } .ds-mode { font-weight: 700; padding: 0 0.5ch; } .ds-mode-insert { background: #4ade80; color: #0a0a0a; } .ds-model { color: #346bf1; } .ds-meta { color: #818181; }"
+    },
+    {
+      "name": "ComposerDock",
+      "kind": "input",
+      "refersTo": "composer-dock",
+      "description": "Auto-growing 1-8 line prompt editor framed by a top hairline and focused left accent rail.",
+      "html": "<div class=\"ds-composer\"><div class=\"ds-composer-rail\"><textarea class=\"ds-composer-input\" rows=\"2\" placeholder=\"Ask anything… (@ files, / cmds, Ctrl+G $EDITOR, Esc normal)\"></textarea></div></div>",
+      "css": ".ds-composer { background: #111111; border-top: 1px solid #191919; padding: 4px 1ch; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; } .ds-composer:focus-within { border-top-color: #346bf1; } .ds-composer-rail { border-left: 2px solid #191919; padding-left: 1ch; } .ds-composer:focus-within .ds-composer-rail { border-left-color: #346bf1; } .ds-composer-input { width: 100%; background: #111111; color: #f5f5f5; border: none; resize: none; font: inherit; font-size: 14px; line-height: 1.3; } .ds-composer-input::placeholder { color: #818181; } .ds-composer-input:focus-visible { outline: none; }"
+    },
+    {
+      "name": "WhichKeyBar",
+      "kind": "custom",
+      "refersTo": "which-key-bar",
+      "description": "Non-blocking floating bottom leader cheat-sheet framed in a rounded accent border.",
+      "html": "<div class=\"ds-which-key\"><div class=\"ds-wk-head\"><strong class=\"ds-wk-title\">SPC · Leader</strong><span class=\"ds-wk-esc\">Esc cancel · ? keymap</span></div><div class=\"ds-wk-grid\"><span><strong class=\"ds-wk-k\">t</strong> <span class=\"ds-wk-l\">Threads</span></span><span><strong class=\"ds-wk-k\">f</strong> <span class=\"ds-wk-l\">Files</span></span><span><strong class=\"ds-wk-k\">m</strong> <span class=\"ds-wk-l\">Model</span></span><span><strong class=\"ds-wk-k\">r</strong> <span class=\"ds-wk-l\">PRs</span></span></div></div>",
+      "css": ".ds-which-key { background: #111111; border: 1px solid #346bf1; border-radius: 6px; padding: 6px 1ch; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 13px; line-height: 1.35; color: #f5f5f5; } .ds-wk-head { display: flex; justify-content: space-between; margin-bottom: 4px; } .ds-wk-title, .ds-wk-k { color: #346bf1; } .ds-wk-esc, .ds-wk-l { color: #818181; } .ds-wk-grid { display: flex; flex-wrap: wrap; gap: 0 2ch; }"
+    },
+    {
+      "name": "ToastStack",
+      "kind": "chip",
+      "refersTo": "toast-card",
+      "description": "Floating bottom-right notification with rounded semantic border.",
+      "html": "<div class=\"ds-toast\" role=\"status\">✓ Session detached — daemon kept warm</div>",
+      "css": ".ds-toast { display: inline-block; background: #111111; border: 1px solid #4ade80; border-radius: 6px; padding: 4px 1ch; color: #4ade80; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 13px; line-height: 1.3; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Quiet Cockpit",
+    "overview": "`t3pane` is built around disciplined, borderless terminal precision where typography, 1-cell left accent rails, and a unified 1-line modal statusline carry the entire spatial and operational hierarchy. Every pixel—here, every character cell—earns its keep: chrome recedes in native multiplexer splits and short panes so streaming agent transcripts, diffs, PRs, and files stay front and center.\n\nRather than imposing a fixed visual skin or mimicking a web app inside a terminal, `t3pane` respects the user's own terminal environment—inheriting the terminal's ANSI-16 color scheme and font natively, with optional upstream T3 Code theme palettes available as a truecolor fallback. We explicitly reject noisy `[Button]` pill chrome, nested ASCII box-drawing cages around ordinary content, decorative ASCII art, and Electron-in-a-terminal imitation.",
+    "keyCharacteristics": [
+      "Terminal-inherited ANSI-16 color semantics first, avoiding imposed hardcoded palettes while maintaining full upstream T3 Code theme sync when truecolor themes are chosen.",
+      "Borderless typographic interior using 1-cell left accent rails (`┃`) and single-edge hairlines; full rounded borders (`╭╮╰╯`) appear strictly on floating overlays and interrupts.",
+      "Surgical, keystroke-first interaction cues (`INSERT` / `NORMAL` / `APPROVE` mode badges, non-blocking `which-key` leader popups, inline `key label` hints) with zero `[Bracket]` buttons.",
+      "Mux-aware progressive chrome that automatically hides headers, footers, and secondary badges in compact or narrow panes so content never gets crushed."
+    ],
+    "rules": [
+      {
+        "name": "The Terminal Palette First Rule",
+        "body": "Always route every foreground, background, and syntax color through `ResolvedTuiTheme` roles so ANSI-16 mode (`RGBA.fromIndex(0..15)` + default fg/bg) and `transparentBackground: true` honor the user's terminal scheme cleanly without hardcoded RGB literals leaking into surfaces.",
+        "section": "colors"
+      },
+      {
+        "name": "The Symbol-Plus-Color Rule",
+        "body": "Pair every semantic status color with a distinct Unicode (or optional Nerd Font) glyph (`●`, `✓`, `○`, `✕`, `!`, `?`, `◷`) so states remain unmistakable across ANSI-16 themes and low-contrast palettes.",
+        "section": "colors"
+      },
+      {
+        "name": "The Borderless Interior Rule",
+        "body": "Never wrap in-pane messages, sidebar rows, tabs, or inline actions in 4-sided boxes; use tonal stepping, whitespace, 1-cell left accent rails (`┃`), or single-edge hairlines inside panes, reserving 4-sided rounded borders (`borderStyle=\"rounded\"`) exclusively for floating overlays and transient notifications.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do resolve all colors through `ResolvedTuiTheme` semantic and theme roles so ANSI-16 terminal palette inheritance (`ansiColors: true`) and transparent backgrounds (`transparentBackground: true`) work seamlessly across every surface.",
+      "Do use `RailBlock` (`border={[\"left\"]}` / `┃`) and single-edge hairlines (`border={[\"top\"|\"bottom\"|\"right\"]}`) for in-pane grouping and focus signaling.",
+      "Do reserve full 4-sided rounded borders (`border={true} borderStyle=\"rounded\"`) strictly for floating overlays (`zIndex: 80`), `WhichKeyBar` (`zIndex: 85`), `ToastStack` (`zIndex: 90`), and inline trigger popovers.",
+      "Do pair every status color with an explicit icon from `src/ui/theme/icons.ts` (defaulting to plain Unicode with optional BMP-only Nerd Font v3 glyphs).",
+      "Do honor the responsive breakpoints (`58`, `60`, `66`, `70`, `90`, `96`, `132` cols; `12`, `14`, `18`, `20` rows) so narrow and compact mux panes collapse chrome gracefully.",
+      "Do keep animations zero-cost when idle (`useSpinnerFrame` 90ms and `useElapsedClock` 1000ms timers run only while `active()` is true)."
+    ],
+    "donts": [
+      "Don't hardcode raw hex color literals inside surface components where a `ResolvedTuiTheme` role exists, or impose a fixed color scheme that breaks ANSI-16 terminal inheritance.",
+      "Don't render `[Button]` bracket pills or nested rectangular ASCII boxes around messages, sidebar rows, tabs, or inline actions.",
+      "Don't add drop shadows, decorative ASCII banners, or mouse-only interactions without a keyboard shortcut or leader chord.",
+      "Don't place non-BMP emoji or wide Nerd Font codepoints (`> U+FFFF`) in 1-cell icon slots where terminal width drift breaks column alignment.",
+      "Don't rely on color alone to convey thread status, mode, or diff additions/deletions."
+    ]
+  }
+}

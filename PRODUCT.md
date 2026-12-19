@@ -21,7 +21,7 @@ Unlike lightweight wrappers or partial CLI clients that reimplement wire protoco
 ## Operating Context
 
 - **Runtime environment:** macOS and Linux terminals (local and remote SSH), running on Bun (`>= 1.5`) with Effect-TS and OpenTUI (`@opentui/core`, `@opentui/solid`). Recorded under `web` for Impeccable's non-mobile schema; actual delivery surface is a terminal UI (TUI), not a browser or mobile app.
-- **Multiplexer integration:** Auto-detects `rex`, `tmux`, `zellij`, `herdr`, and `herdr-app` to materialize real native split panes and floating layers, falling back gracefully to `--single` mode when run in a plain terminal or without native float support.
+- **Multiplexer integration:** Auto-detects `rex`, `tmux`, `zellij`, `herdr`, and `herdr-app` to materialize real native split panes (with native floating layers on `rex`, `zellij`, and `tmux >= 3.7`, and in-pane modal overlays on `herdr`, `herdr-app`, and `tmux < 3.7`), falling back gracefully to `--single` mode in plain terminals or when explicitly requested.
 - **External tools & server topology:** Connects to an existing T3 Code server (local auto-discovery via `~/.t3/userdata/server-runtime.json` and `t3 auth session issue`, or paired remote/linked peer servers), opens drafts and `file:line` targets in `$VISUAL`/`$EDITOR`, and spawns local worktree shells or server-backed PTYs.
 - **Configuration paths:** `~/.t3/userdata/tui-settings.json` (TUI settings), `~/.config/t3pane/preferences.json` (UI preferences), `~/.config/t3pane/keybindings.json` (custom keybindings), and `~/.local/state/t3pane/` (runtime cache & DPoP key).
 
@@ -38,7 +38,7 @@ Unlike lightweight wrappers or partial CLI clients that reimplement wire protoco
 
 - **Name:** `t3pane` (lowercase in product, CLI, and package references; repository `spiritledsoftware/t3pane`).
 - **Independence notice:** `t3pane` is an independent, MIT-licensed community client for T3 Code and must never claim or imply official affiliation with T3 Tools Inc.
-- **Theme sync:** Consumes stock T3 Code themes (`@t3tools/shared/themePalettes`) and custom server themes synced from `ServerConfig.environmentThemes`.
+- **Terminal-first palette:** Prefers inheriting the user's terminal ANSI-16 color scheme (`ansiColors`) rather than imposing a hardcoded palette, while also supporting stock T3 Code themes (`@t3tools/shared/themePalettes`) and custom server themes synced from `ServerConfig.environmentThemes`.
 
 ## Evidence on Hand
 
