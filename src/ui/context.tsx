@@ -1,4 +1,4 @@
-import { useKeyboard, useRenderer } from "@opentui/solid";
+import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   CommandId,
@@ -25,15 +25,22 @@ import {
   type ParentComponent,
 } from "solid-js";
 import type { SurfaceManagerContext, SurfaceRecord } from "../daemon/surfaceManager.ts";
+import {
+  buildOsc52Clipboard,
+  buildOscNotification,
+  buildOscTitle,
+  formatSurfacePaneTitle,
+} from "../runtime/osc.ts";
 import { useAtom, useDynamicAtom } from "../runtime/solidBridge.ts";
 import { matchKeybinding, type TuiCommandId } from "../state/keybindings.ts";
+import { resolveLeaderChord } from "../state/leader.ts";
 import {
   buildSyntaxStyleForRenderer,
   resolveTuiTheme,
   type ResolvedTuiTheme,
 } from "./theme/palette.ts";
 import { getFileIcon, getIcons, UNICODE_ICONS, type TuiIcons } from "./theme/icons.ts";
-import type { SyntaxStyle } from "@opentui/core";
+import type { ColorInput, SyntaxStyle } from "@opentui/core";
 
 export interface ScopedProject {
   readonly environmentId: EnvironmentId;
@@ -147,7 +154,7 @@ export function truncateText(text: string, max: number): string {
   return `${text.slice(0, max - 1)}…`;
 }
 
-export function toneColor(theme: ResolvedTuiTheme, tone: ThreadStatusBadge["tone"]): string {
+export function toneColor(theme: ResolvedTuiTheme, tone: ThreadStatusBadge["tone"]): ColorInput {
   switch (tone) {
     case "info":
       return theme.semantic.info;
@@ -169,6 +176,7 @@ export function toneColor(theme: ResolvedTuiTheme, tone: ThreadStatusBadge["tone
 export interface T3UiContextValue extends SurfaceManagerContext {
   readonly surface: SurfaceRecord;
   readonly theme: Accessor<ResolvedTuiTheme>;
+  readonly compactChrome: Accessor<boolean>;
   readonly icons: Accessor<TuiIcons>;
   readonly fileIcon: (filePath: string, isDirectory?: boolean) => string;
   readonly syntaxStyle: Accessor<SyntaxStyle>;
@@ -186,6 +194,11 @@ export interface T3UiContextValue extends SurfaceManagerContext {
   readonly dispatchCommand: (command: TuiCommandId) => Promise<void>;
   readonly copyToClipboard: (text: string, label?: string) => void;
   readonly openExternalUrl: (url: string) => void;
+  readonly openFileInEditor: (filePath: string, line?: number) => Promise<void>;
+  readonly editDraftInExternalEditor: (
+    initialText: string,
+    onSync: (nextText: string) => void,
+  ) => Promise<void>;
   readonly sendPrompt: (options: {
     readonly text: string;
     readonly steer?: boolean;
@@ -206,6 +219,7 @@ export const T3UiProvider: ParentComponent<{
   readonly surface: SurfaceRecord;
 }> = (props) => {
   const renderer = useRenderer();
+  const dims = useTerminalDimensions();
   const { runtime, appState, surfaceManager } = props.managerContext;
 
   const catalog = useAtom(runtime.registry, runtime.atoms.catalog.catalogValueAtom);
@@ -347,6 +361,7 @@ export const T3UiProvider: ParentComponent<{
 
   const theme = createMemo<ResolvedTuiTheme>(() => {
     const prefs = appState.preferences();
+    const tui = appState.tuiSettings();
     const custom: ThemeDefinition[] = (activeServerConfig()?.environmentThemes ?? [])
       .filter((et) => et.colors !== undefined)
       .map((et) => ({
@@ -356,7 +371,17 @@ export const T3UiProvider: ParentComponent<{
         colors: et.colors as ThemeDefinition["colors"],
         variants: et.variants as ThemeDefinition["variants"],
       }));
-    return resolveTuiTheme(prefs.themeId, prefs.appearance, custom);
+    return resolveTuiTheme(prefs.themeId, prefs.appearance, custom, {
+      transparentBackground: tui.transparentBackground,
+      ansiColors: tui.ansiColors,
+    });
+  });
+
+  const compactChrome = createMemo<boolean>(() => {
+    const mode = appState.tuiSettings().compactChrome;
+    if (mode === "always") return true;
+    if (mode === "never") return false;
+    return surfaceManager.isNativeSplitMode || dims().width < 92 || dims().height < 22;
   });
 
   const icons = createMemo<TuiIcons>(() => getIcons(appState.tuiSettings().nerdFontIcons));
@@ -384,22 +409,128 @@ export const T3UiProvider: ParentComponent<{
   });
 
   const copyToClipboard = (text: string, label = "Copied to clipboard") => {
-    try {
-      const cmd = process.platform === "darwin" ? ["pbcopy"] : ["xclip", "-selection", "clipboard"];
-      const proc = Bun.spawnSync(cmd, { stdin: new Response(text) });
-      if (proc.exitCode === 0) {
-        appState.pushToast(label, "success");
-        return;
-      }
-    } catch {}
-    // Fallback to OpenTUI OSC 52 clipboard
-    try {
-      renderer.copyToClipboardOSC52(text);
-      appState.pushToast(label, "success");
-    } catch {
-      appState.pushToast("Could not copy to clipboard", "warning");
+    let copied = false;
+    // Always emit OSC 52 over the active attach TTY stream so SSH & remote multiplexers copy cleanly
+    if (props.surface.tty) {
+      try {
+        props.surface.tty.writeRaw(buildOsc52Clipboard(text));
+        copied = true;
+      } catch {}
     }
+    try {
+      const cmd =
+        process.platform === "darwin"
+          ? ["pbcopy"]
+          : process.env.WAYLAND_DISPLAY
+            ? ["wl-copy"]
+            : ["xclip", "-selection", "clipboard"];
+      const proc = Bun.spawnSync(cmd, { stdin: new Response(text) });
+      if (proc.exitCode === 0) copied = true;
+    } catch {}
+    if (!copied) {
+      try {
+        renderer.copyToClipboardOSC52(text);
+        copied = true;
+      } catch {}
+    }
+    appState.pushToast(copied ? label : "Could not copy to clipboard", copied ? "success" : "warning");
   };
+
+  const openFileInEditor = async (filePath: string, line?: number) => {
+    const cwd =
+      activeThreadShell()?.thread.worktreePath ??
+      activeProject()?.project.workspaceRoot ??
+      process.cwd();
+    const resolvedPath = filePath.startsWith("/") ? filePath : `${cwd}/${filePath}`;
+    await surfaceManager.openInTerminalEditor({
+      surfaceId: props.surface.id,
+      filePath: resolvedPath,
+      line,
+      cwd,
+    });
+  };
+
+  const editDraftInExternalEditor = async (
+    initialText: string,
+    onSync: (nextText: string) => void,
+  ) => {
+    const cwd =
+      activeThreadShell()?.thread.worktreePath ??
+      activeProject()?.project.workspaceRoot ??
+      process.cwd();
+    await surfaceManager.editDraftInEditor({
+      surfaceId: props.surface.id,
+      initialText,
+      cwd,
+      onSync,
+    });
+  };
+
+  // Dynamic OSC 2 pane titles + OSC 9/777 approval & completion notifications
+  let lastNotifiedRunning = false;
+  let lastNotifiedApproval = false;
+  let lastEmittedTitle = "";
+  createEffect(() => {
+    const tty = props.surface.tty;
+    if (!tty) return;
+    if (props.surface.kind !== "single-shell" && props.surface.kind !== "thread") {
+      const staticTitle = `${props.surface.title} — t3tui`;
+      if (staticTitle !== lastEmittedTitle) {
+        lastEmittedTitle = staticTitle;
+        tty.writeRaw(buildOscTitle(staticTitle));
+      }
+      return;
+    }
+
+    const active = activeThreadShell();
+    const t = active?.thread;
+    const running = Boolean(
+      t &&
+        (t.activeRunId ||
+          t.status === "running" ||
+          t.status === "starting" ||
+          t.status === "preparing"),
+    );
+    const approvalNeeded = Boolean(
+      t?.pendingRuntimeRequest && t.pendingRuntimeRequest.kind !== "user_input",
+    );
+    const userInputNeeded = Boolean(t?.pendingRuntimeRequest?.kind === "user_input");
+    const lastVisitMs = t?.lastVisitedAt ? DateTime.toEpochMillis(t.lastVisitedAt) : 0;
+    const completedMs = t?.latestRunCompletedAt ? DateTime.toEpochMillis(t.latestRunCompletedAt) : 0;
+    const doneUnread = completedMs > lastVisitMs && completedMs > 0;
+
+    const nextTitle = formatSurfacePaneTitle({
+      running,
+      approvalNeeded,
+      userInputNeeded,
+      doneUnread,
+      threadTitle: t?.title ?? null,
+      fallbackTitle: props.surface.title,
+    });
+    if (nextTitle !== lastEmittedTitle) {
+      lastEmittedTitle = nextTitle;
+      tty.writeRaw(buildOscTitle(nextTitle));
+    }
+
+    const useOsc777 = Boolean(tty.env.GHOSTTY_RESOURCES_DIR || tty.env.VTE_VERSION);
+    if ((approvalNeeded || userInputNeeded) && !lastNotifiedApproval) {
+      tty.writeRaw(
+        buildOscNotification(
+          `${approvalNeeded ? "Approval" : "Input"} needed: ${t?.title ?? "thread"}`,
+          { title: "t3tui", useOsc777 },
+        ),
+      );
+    } else if (lastNotifiedRunning && !running && t) {
+      tty.writeRaw(
+        buildOscNotification(`Turn completed: ${t.title}`, {
+          title: "t3tui",
+          useOsc777,
+        }),
+      );
+    }
+    lastNotifiedRunning = running;
+    lastNotifiedApproval = approvalNeeded || userInputNeeded;
+  });
 
   const openExternalUrl = (url: string) => {
     try {
@@ -881,6 +1012,39 @@ export const T3UiProvider: ParentComponent<{
         appState.pushToast(`Nerd Font icons: ${next ? "ON" : "OFF"}`, "success");
         return;
       }
+      case "transparentBg.toggle": {
+        const next = !appState.tuiSettings().transparentBackground;
+        appState.updateTuiSettings({ transparentBackground: next });
+        appState.pushToast(`Transparent background: ${next ? "ON" : "OFF"}`, "success");
+        return;
+      }
+      case "compactChrome.cycle": {
+        const cur = appState.tuiSettings().compactChrome;
+        const order = ["auto", "always", "never"] as const;
+        const next = order[(order.indexOf(cur) + 1) % order.length]!;
+        appState.updateTuiSettings({ compactChrome: next });
+        appState.pushToast(`Compact chrome: ${next}`, "info");
+        return;
+      }
+      case "ansiColors.toggle": {
+        const next = !appState.tuiSettings().ansiColors;
+        appState.updateTuiSettings({ ansiColors: next });
+        appState.pushToast(`ANSI-16 terminal palette: ${next ? "ON" : "OFF"}`, "success");
+        return;
+      }
+      case "zenMode.toggle": {
+        const cur = appState.tuiSettings().compactChrome;
+        const next = cur === "always" ? "auto" : "always";
+        appState.updateTuiSettings({ compactChrome: next });
+        if (!surfaceManager.isNativeSplitMode) {
+          appState.setSidebarVisible(next !== "always");
+        }
+        appState.pushToast(next === "always" ? "Zen / Compact chrome ON" : "Zen mode OFF (auto)", "info");
+        return;
+      }
+      case "keymap.open":
+        await surfaceManager.openOverlay({ kind: "keymap-cheatsheet" });
+        return;
       case "session.detach":
         await surfaceManager.detachAll();
         return;
@@ -894,6 +1058,7 @@ export const T3UiProvider: ParentComponent<{
     ...props.managerContext,
     surface: props.surface,
     theme,
+    compactChrome,
     icons,
     fileIcon,
     syntaxStyle,
@@ -911,6 +1076,8 @@ export const T3UiProvider: ParentComponent<{
     dispatchCommand,
     copyToClipboard,
     openExternalUrl,
+    openFileInEditor,
+    editDraftInExternalEditor,
     sendPrompt,
   };
 
@@ -918,12 +1085,86 @@ export const T3UiProvider: ParentComponent<{
 };
 
 /**
- * Global keyboard shortcut binder for any surface.
+ * Global keyboard shortcut & leader-key (`Space` / `g` / `?`) binder for any surface.
  */
-export function useGlobalShortcuts(options: { readonly inEditor: Accessor<boolean> }) {
+export function useGlobalShortcuts(options: {
+  readonly inEditor: Accessor<boolean>;
+  readonly onGoFile?: () => boolean;
+  readonly allowHalfPageScroll?: Accessor<boolean>;
+}) {
   const ui = useT3Ui();
 
   useKeyboard((key) => {
+    // Let Thread NORMAL mode handle Vim Ctrl+d / Ctrl+u half-page scroll before global shortcuts
+    if (
+      options.allowHalfPageScroll?.() &&
+      key.ctrl &&
+      !key.option &&
+      !key.meta &&
+      !key.shift &&
+      (key.name === "d" || key.name === "u")
+    ) {
+      return;
+    }
+
+    const activeLeader = ui.appState.leaderPrefix();
+    if (activeLeader !== null) {
+      key.preventDefault();
+      if (key.name === "escape") {
+        ui.appState.setLeaderPrefix(null);
+        return;
+      }
+      const keyChar = key.sequence === "?" || (key.name === "/" && key.shift) ? "?" : key.name;
+      const binding = resolveLeaderChord(activeLeader, keyChar);
+      ui.appState.setLeaderPrefix(null);
+      if (!binding) return;
+
+      if (binding.special === "scroll-top") {
+        ui.appState.setScrollTopTick((n) => n + 1);
+        return;
+      }
+      // `gf` in Thread NORMAL mode: jump to referenced file if focused block has one, else open Files pane
+      if (activeLeader === "g" && binding.key === "f") {
+        if (options.onGoFile?.()) return;
+        const inSingleThreadNormal =
+          ui.surface.kind === "single-shell" &&
+          ui.appState.focusedRegion() === "main" &&
+          ui.appState.singleMainView() === "thread" &&
+          ui.appState.threadMode() === "normal";
+        if (inSingleThreadNormal) {
+          ui.appState.setGoFileTick((n) => n + 1);
+          return;
+        }
+      }
+      if (binding.overlay) {
+        void ui.surfaceManager.openOverlay({ kind: binding.overlay });
+        return;
+      }
+      if (binding.command) {
+        void ui.dispatchCommand(binding.command);
+      }
+      return;
+    }
+
+    // Trigger `Space` or `g` leader bar or `?` keymap overlay when not typing in an editor/input
+    if (!options.inEditor() && ui.appState.overlay().kind === "none" && !key.ctrl && !key.option && !key.meta && !key.super) {
+      if (key.name === "space") {
+        key.preventDefault();
+        ui.appState.setLeaderPrefix("space");
+        return;
+      }
+      if (key.name === "g" && !key.shift) {
+        key.preventDefault();
+        ui.appState.setLeaderPrefix("g");
+        return;
+      }
+      if (key.sequence === "?" || key.name === "?" || (key.name === "/" && key.shift)) {
+        key.preventDefault();
+        void ui.surfaceManager.openOverlay({ kind: "keymap-cheatsheet" });
+        return;
+      }
+    }
+
     // Allow Alt+1..9 quick jump to visible threads when no overlay is open
     if (
       (key.option || key.meta) &&

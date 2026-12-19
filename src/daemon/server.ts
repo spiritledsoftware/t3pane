@@ -8,6 +8,7 @@ import {
   encodeJsonFrame,
   type ControlReply,
   type ControlRequest,
+  type ExecResultPayload,
   type HelloPayload,
 } from "../attach/protocol.ts";
 import type { MuxProvider } from "../mux/types.ts";
@@ -159,6 +160,14 @@ export async function startDaemonServer(options: {
                 const { cols, rows } = decodeResizePayload(frame.payload);
                 const surface = surfaceManager.getSurface(attachedSurfaceId);
                 surface?.tty?.resize(cols, rows);
+              }
+              break;
+            }
+            case FrameType.EXEC_RESULT: {
+              if (attachedSurfaceId) {
+                const result = decodeJsonPayload<ExecResultPayload>(frame.payload);
+                const surface = surfaceManager.getSurface(attachedSurfaceId);
+                surface?.tty?.handleExecResult(result);
               }
               break;
             }

@@ -1,8 +1,12 @@
 import type { CliRenderer } from "@opentui/core";
+import fs from "node:fs";
 import type net from "node:net";
+import os from "node:os";
+import path from "node:path";
 import { FrameType, encodeJsonFrame, type HelloPayload } from "../attach/protocol.ts";
 import { MuxUnsupportedError, type MuxProvider, type SplitDirection } from "../mux/types.ts";
 import type { T3ClientRuntime } from "../runtime/clientRuntime.ts";
+import { buildEditorArgv, resolveEditorCommand } from "../runtime/editor.ts";
 import type { AppState, OverlayMode, SurfaceKind } from "../state/appState.ts";
 import { createSocketRenderer, type VirtualTtyConnection } from "./virtualTty.ts";
 
@@ -275,8 +279,8 @@ export class SurfaceManager {
       try {
         record.paneId = await this.mux.openFloat(argv, {
           originPaneId: anchor,
-          widthCols: 88,
-          heightRows: 28,
+          widthCols: 108,
+          heightRows: 30,
           title: record.title,
           focus: options?.focus ?? true,
         });
@@ -324,13 +328,16 @@ export class SurfaceManager {
       const titleMap: Record<OverlayMode["kind"], string> = {
         none: "T3",
         "command-palette": "Command Palette",
+        "thread-switcher": "Switch Thread",
         "file-picker": "Go to File",
         "content-search": "Search Project Contents",
+        "pr-picker": "Pull Requests",
         "model-picker": "Select Model",
         "effort-picker": "Reasoning Effort",
         "branch-picker": "Select Branch",
         "stash-picker": "Prompt Stash",
         "theme-picker": "Select Theme",
+        "keymap-cheatsheet": "Keybindings & Leader Chords",
         "add-project": "Add Project",
         handoff: "Hand Off Thread",
         "thread-context-menu": "Thread Actions",
@@ -387,6 +394,153 @@ export class SurfaceManager {
       ratio: 0.35,
       title: options.title ?? "T3 Terminal",
     });
+  }
+
+  /**
+   * Open `filePath` (at optional 1-based `line`) in `$VISUAL`/`$EDITOR`:
+   * - In native multiplexer split mode: spawns `$EDITOR` in a sibling pane alongside T3.
+   * - In `--single` mode: cleanly suspends the TUI TTY, runs `$EDITOR`, and resumes on exit.
+   */
+  async openInTerminalEditor(options: {
+    readonly surfaceId: string;
+    readonly filePath: string;
+    readonly line?: number;
+    readonly cwd?: string;
+  }): Promise<boolean> {
+    const editor = resolveEditorCommand(process.env);
+    const argv = buildEditorArgv(editor, options.filePath, options.line);
+    const title = path.basename(options.filePath);
+
+    if (this.isNativeSplitMode) {
+      try {
+        const anchor = this.surfaces.get("main-thread")?.paneId ?? this.originPaneId ?? undefined;
+        const paneId = await this.mux.openSplit(argv, {
+          direction: "right",
+          originPaneId: anchor,
+          ratio: 0.48,
+          title,
+          cwd: options.cwd ?? path.dirname(options.filePath),
+          focus: true,
+        });
+        this.shellPaneIds.add(paneId);
+        return true;
+      } catch (err) {
+        this.appState.pushToast(`Split editor failed: ${String(err)}`, "warning");
+      }
+    }
+
+    const surface = this.surfaces.get(options.surfaceId);
+    if (!surface?.tty) return false;
+    const res = await surface.tty.runExternalCommand(
+      argv,
+      options.cwd ?? path.dirname(options.filePath),
+    );
+    if (res.error) {
+      this.appState.pushToast(`$EDITOR failed: ${res.error}`, "error");
+      return false;
+    }
+    return res.exitCode === 0;
+  }
+
+  /**
+   * Open the current composer draft in `$VISUAL`/`$EDITOR` on a temporary `.md` file
+   * and sync saved changes back into the composer.
+   */
+  async editDraftInEditor(options: {
+    readonly surfaceId: string;
+    readonly initialText: string;
+    readonly cwd?: string;
+    readonly onSync: (nextText: string) => void;
+  }): Promise<void> {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3tui-draft-"));
+    const draftFile = path.join(tmpDir, "prompt.md");
+    fs.writeFileSync(draftFile, options.initialText, "utf8");
+
+    const editor = resolveEditorCommand(process.env);
+    const argv = buildEditorArgv(editor, draftFile);
+
+    if (this.isNativeSplitMode) {
+      const doneMarker = path.join(tmpDir, ".done");
+      const escapedCmd = argv.map((a) => `'${a.replace(/'/g, "'\\''")}'`).join(" ");
+      const shellWrap = [
+        "/bin/sh",
+        "-c",
+        `${escapedCmd}; touch '${doneMarker.replace(/'/g, "'\\''")}'`,
+      ];
+
+      let lastContent = options.initialText;
+      const readAndSync = () => {
+        try {
+          if (!fs.existsSync(draftFile)) return;
+          const next = fs.readFileSync(draftFile, "utf8").replace(/\n$/, "");
+          if (next !== lastContent) {
+            lastContent = next;
+            options.onSync(next);
+          }
+        } catch {}
+      };
+
+      const watcher = fs.watch(tmpDir, () => {
+        readAndSync();
+        if (fs.existsSync(doneMarker)) {
+          try {
+            watcher.close();
+          } catch {}
+          setTimeout(() => {
+            readAndSync();
+            try {
+              fs.rmSync(tmpDir, { recursive: true, force: true });
+            } catch {}
+          }, 100);
+        }
+      });
+      watcher.unref?.();
+
+      try {
+        const anchor = this.surfaces.get("main-thread")?.paneId ?? this.originPaneId ?? undefined;
+        const paneId = await this.mux.openSplit(shellWrap, {
+          direction: "down",
+          originPaneId: anchor,
+          ratio: 0.45,
+          title: "Compose ($EDITOR)",
+          cwd: options.cwd ?? process.cwd(),
+          focus: true,
+        });
+        this.shellPaneIds.add(paneId);
+        this.appState.pushToast(`Editing draft in ${path.basename(editor.cmd)} (live sync on save)`, "info");
+        return;
+      } catch {
+        try {
+          watcher.close();
+        } catch {}
+      }
+    }
+
+    // Single-pane (or split fallback): cleanly suspend TTY, run $EDITOR, sync on exit
+    const surface = this.surfaces.get(options.surfaceId);
+    if (!surface?.tty) {
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      } catch {}
+      return;
+    }
+
+    try {
+      const res = await surface.tty.runExternalCommand(argv, options.cwd ?? process.cwd());
+      if (res.error) {
+        this.appState.pushToast(`$EDITOR failed: ${res.error}`, "error");
+        return;
+      }
+      if (fs.existsSync(draftFile)) {
+        const edited = fs.readFileSync(draftFile, "utf8").replace(/\n$/, "");
+        options.onSync(edited);
+        this.appState.pushToast("Synced draft from $EDITOR", "success");
+      }
+    } finally {
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      } catch {}
+    }
   }
 
   async focusSurface(surfaceId: string): Promise<boolean> {

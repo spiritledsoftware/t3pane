@@ -6,6 +6,7 @@
  */
 
 import net from "node:net";
+import { spawnSync } from "node:child_process";
 import {
   FrameDecoder,
   FrameType,
@@ -16,6 +17,7 @@ import {
   type ClosePayload,
   type ControlReply,
   type ControlRequest,
+  type ExecExternalPayload,
   type HelloPayload,
 } from "./protocol.ts";
 
@@ -172,6 +174,68 @@ export async function runAttach(options: AttachOptions): Promise<number> {
               process.stdout.write(frame.payload);
             }
             break;
+          case FrameType.EXEC_EXTERNAL: {
+            let req: ExecExternalPayload;
+            try {
+              req = decodeJsonPayload<ExecExternalPayload>(frame.payload);
+            } catch {
+              break;
+            }
+            // Temporarily hand the real TTY cleanly to `$EDITOR` (no raw mode, normal screen)
+            process.stdin.off("data", onStdinData);
+            if (rawModeEnabled && process.stdin.isTTY) {
+              try {
+                process.stdin.setRawMode(false);
+              } catch {}
+              rawModeEnabled = false;
+            }
+            try {
+              process.stdin.pause();
+            } catch {}
+            if (process.stdout.isTTY) {
+              try {
+                process.stdout.write(TERMINAL_EMERGENCY_RESET);
+              } catch {}
+            }
+
+            let exitCode = 1;
+            let errMsg: string | undefined;
+            try {
+              const [cmd, ...args] = req.argv;
+              if (cmd) {
+                const res = spawnSync(cmd, args, {
+                  cwd: req.cwd,
+                  stdio: "inherit",
+                  env: process.env,
+                });
+                exitCode = res.status ?? 1;
+                if (res.error) errMsg = res.error.message;
+              }
+            } catch (err) {
+              errMsg = err instanceof Error ? err.message : String(err);
+            }
+
+            // Re-enter raw mode & notify daemon to resume OpenTUI
+            if (process.stdin.isTTY) {
+              try {
+                process.stdin.setRawMode(true);
+                rawModeEnabled = true;
+              } catch {}
+            }
+            process.stdin.resume();
+            process.stdin.on("data", onStdinData);
+            if (!socket.destroyed && socket.writable) {
+              socket.write(
+                encodeJsonFrame(FrameType.EXEC_RESULT, {
+                  id: req.id,
+                  exitCode,
+                  ...(errMsg ? { error: errMsg } : {}),
+                }),
+              );
+              onResize();
+            }
+            break;
+          }
           case FrameType.DETACH:
             receivedGracefulEnd = true;
             cleanup(0);

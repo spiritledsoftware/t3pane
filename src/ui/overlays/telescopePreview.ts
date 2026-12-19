@@ -1,0 +1,128 @@
+import type { ServerProvider } from "@t3tools/contracts";
+
+export const TELESCOPE_SPLIT_MIN_COLS = 90;
+
+export function shouldUseSplitPicker(cols: number): boolean {
+  return cols >= TELESCOPE_SPLIT_MIN_COLS;
+}
+
+export interface FilePreviewSlice {
+  readonly startLine: number;
+  readonly endLine: number;
+  readonly totalLines: number;
+  readonly code: string;
+  readonly focusLine?: number;
+}
+
+/**
+ * Extract a window of lines from `contents` centered around `focusLine` (1-based)
+ * for Telescope-style live syntax-highlighted file previews.
+ */
+export function sliceFilePreview(
+  contents: string,
+  focusLine?: number,
+  windowLines = 34,
+): FilePreviewSlice {
+  const allLines = contents.split("\n");
+  const totalLines = allLines.length;
+  const maxLines = Math.max(6, windowLines);
+
+  let startIdx = 0;
+  if (focusLine !== undefined && focusLine >= 1 && totalLines > maxLines) {
+    const center = Math.min(totalLines - 1, Math.max(0, focusLine - 1));
+    startIdx = Math.max(0, Math.min(totalLines - maxLines, center - Math.floor(maxLines / 2)));
+  }
+  const endIdx = Math.min(totalLines, startIdx + maxLines);
+  const sliced = allLines.slice(startIdx, endIdx);
+
+  return {
+    startLine: startIdx + 1,
+    endLine: endIdx,
+    totalLines,
+    code: sliced.join("\n"),
+    focusLine: focusLine !== undefined && focusLine >= 1 ? focusLine : undefined,
+  };
+}
+
+export interface ModelPreviewInfo {
+  readonly title: string;
+  readonly slug: string;
+  readonly providerLabel: string;
+  readonly driver: string;
+  readonly status: string;
+  readonly enabled: boolean;
+  readonly contextWindow?: string;
+  readonly capabilities: ReadonlyArray<string>;
+  readonly effortLevels: ReadonlyArray<string>;
+}
+
+/**
+ * Extract structured provider/model metadata for the Telescope Model Picker preview pane.
+ */
+export function buildModelPreviewInfo(
+  provider: ServerProvider,
+  model: ServerProvider["models"][number],
+): ModelPreviewInfo {
+  const caps: string[] = [];
+  const effortLevels: string[] = [];
+  const raw = model as unknown as Record<string, unknown>;
+
+  if (typeof raw.contextWindow === "number" && raw.contextWindow > 0) {
+    // Handled below
+  }
+  const capabilitiesObj = raw.capabilities as Record<string, unknown> | undefined;
+  if (capabilitiesObj && typeof capabilitiesObj === "object") {
+    for (const [k, v] of Object.entries(capabilitiesObj)) {
+      if (v === true) caps.push(k);
+    }
+    if (Array.isArray(capabilitiesObj.reasoningEffortLevels)) {
+      for (const lvl of capabilitiesObj.reasoningEffortLevels) {
+        if (typeof lvl === "string") effortLevels.push(lvl);
+        else if (lvl && typeof lvl === "object" && typeof (lvl as { value?: unknown }).value === "string") {
+          effortLevels.push((lvl as { value: string }).value);
+        }
+      }
+    }
+  }
+  if (Array.isArray(raw.options)) {
+    for (const opt of raw.options as Array<Record<string, unknown>>) {
+      if (opt && opt.id === "effort" && Array.isArray(opt.values)) {
+        for (const val of opt.values) {
+          if (typeof val === "string") effortLevels.push(val);
+          else if (val && typeof val === "object" && typeof (val as { value?: unknown }).value === "string") {
+            effortLevels.push((val as { value: string }).value);
+          }
+        }
+      }
+    }
+  }
+  if (effortLevels.length === 0) {
+    effortLevels.push("low", "medium", "high", "xhigh");
+  }
+
+  let contextWindow: string | undefined;
+  const ctxVal =
+    typeof raw.contextWindow === "number"
+      ? raw.contextWindow
+      : typeof raw.maxContextTokens === "number"
+        ? raw.maxContextTokens
+        : undefined;
+  if (ctxVal && ctxVal > 0) {
+    contextWindow =
+      ctxVal >= 1_000_000
+        ? `${(ctxVal / 1_000_000).toFixed(1)}M tokens`
+        : `${Math.round(ctxVal / 1_000)}K tokens`;
+  }
+
+  return {
+    title: model.name || model.slug,
+    slug: model.slug,
+    providerLabel: provider.displayName ?? provider.driver,
+    driver: provider.driver,
+    status: provider.status,
+    enabled: provider.enabled,
+    contextWindow,
+    capabilities: caps,
+    effortLevels: [...new Set(effortLevels)],
+  };
+}

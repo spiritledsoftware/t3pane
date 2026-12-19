@@ -1,12 +1,26 @@
 import { createCliRenderer, type CliRenderer } from "@opentui/core";
 import type net from "node:net";
 import { PassThrough } from "node:stream";
-import { FrameType, encodeFrame, type HelloPayload } from "../attach/protocol.ts";
+import {
+  FrameType,
+  encodeFrame,
+  encodeJsonFrame,
+  type ExecExternalPayload,
+  type ExecResultPayload,
+  type HelloPayload,
+} from "../attach/protocol.ts";
 
 export interface VirtualTtyConnection {
   readonly renderer: CliRenderer;
+  readonly env: Readonly<Record<string, string>>;
   readonly feedInput: (data: Buffer) => void;
   readonly resize: (cols: number, rows: number) => void;
+  readonly writeRaw: (data: string | Buffer) => void;
+  readonly runExternalCommand: (
+    argv: ReadonlyArray<string>,
+    cwd?: string,
+  ) => Promise<ExecResultPayload>;
+  readonly handleExecResult: (result: ExecResultPayload) => void;
   readonly destroy: () => Promise<void>;
 }
 
@@ -82,9 +96,11 @@ export async function createSocketRenderer(
   });
 
   let destroyed = false;
+  const pendingExecs = new Map<string, (res: ExecResultPayload) => void>();
 
   return {
     renderer,
+    env: hello.env ?? {},
     feedInput(data: Buffer) {
       if (!destroyed && data.length > 0) {
         input.write(data);
@@ -98,9 +114,44 @@ export async function createSocketRenderer(
       output.rows = h;
       renderer.requestResize(w, h);
     },
+    writeRaw(data: string | Buffer) {
+      if (destroyed || socket.destroyed || !socket.writable) return;
+      socket.write(encodeFrame(FrameType.OUTPUT, data));
+    },
+    async runExternalCommand(
+      argv: ReadonlyArray<string>,
+      cwd?: string,
+    ): Promise<ExecResultPayload> {
+      if (destroyed || socket.destroyed || !socket.writable) {
+        return { id: "", exitCode: 1, error: "Surface socket not connected" };
+      }
+      const id = `exec-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      await renderer.suspend();
+      const resultPromise = new Promise<ExecResultPayload>((resolve) => {
+        pendingExecs.set(id, resolve);
+      });
+      const payload: ExecExternalPayload = { id, argv, ...(cwd ? { cwd } : {}) };
+      socket.write(encodeJsonFrame(FrameType.EXEC_EXTERNAL, payload));
+      const result = await resultPromise;
+      if (!destroyed) {
+        await renderer.resume();
+      }
+      return result;
+    },
+    handleExecResult(result: ExecResultPayload) {
+      const resolver = pendingExecs.get(result.id);
+      if (resolver) {
+        pendingExecs.delete(result.id);
+        resolver(result);
+      }
+    },
     async destroy() {
       if (destroyed) return;
       destroyed = true;
+      for (const [id, resolver] of pendingExecs) {
+        pendingExecs.delete(id);
+        resolver({ id, exitCode: 1, error: "Surface destroyed" });
+      }
       try {
         renderer.destroy();
         await renderer.closed;

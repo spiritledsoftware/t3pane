@@ -16,6 +16,8 @@ export const FrameType = {
   CLOSE: 0x06,
   CONTROL: 0x07,
   CONTROL_REPLY: 0x08,
+  EXEC_EXTERNAL: 0x09,
+  EXEC_RESULT: 0x0a,
 } as const;
 
 export type FrameTypeCode = (typeof FrameType)[keyof typeof FrameType];
@@ -36,6 +38,18 @@ export interface ClosePayload {
 
 export interface DetachPayload {
   readonly reason?: string;
+}
+
+export interface ExecExternalPayload {
+  readonly id: string;
+  readonly argv: ReadonlyArray<string>;
+  readonly cwd?: string;
+}
+
+export interface ExecResultPayload {
+  readonly id: string;
+  readonly exitCode: number;
+  readonly error?: string;
 }
 
 export type ControlRequest =

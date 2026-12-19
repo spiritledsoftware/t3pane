@@ -1,16 +1,42 @@
-import { useKeyboard } from "@opentui/solid";
+import { pathToFiletype } from "@opentui/core";
+import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import { ProjectId } from "@t3tools/contracts";
+import {
+  ProjectId,
+  type EnvironmentId,
+  type PullRequestSummary,
+  type ServerProvider,
+} from "@t3tools/contracts";
 import type { ThemeDefinition } from "@t3tools/shared/themePalettes";
 import { AsyncResult } from "effect/reactivity";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
+import { getLeaderBindings } from "../../state/leader.ts";
 import {
   formatRelativeTime,
+  resolveThreadStatusBadge,
+  toneColor,
   truncateText,
   useT3Ui,
+  type ScopedThread,
 } from "../context.tsx";
+import { QuietAction, RailBlock } from "../components/Primitives.tsx";
+import {
+  buildModelPreviewInfo,
+  shouldUseSplitPicker,
+  sliceFilePreview,
+} from "../overlays/telescopePreview.ts";
 import { listAvailableThemes } from "../theme/palette.ts";
+
+type PickerPreview =
+  | { readonly kind: "thread"; readonly scoped: ScopedThread }
+  | { readonly kind: "file"; readonly path: string; readonly line?: number; readonly matchText?: string }
+  | { readonly kind: "pr"; readonly pr: PullRequestSummary }
+  | {
+      readonly kind: "model";
+      readonly provider: ServerProvider;
+      readonly model: ServerProvider["models"][number];
+    };
 
 interface PickerEntry {
   readonly id: string;
@@ -18,6 +44,7 @@ interface PickerEntry {
   readonly label: string;
   readonly detail?: string;
   readonly shortcut?: string;
+  readonly preview?: PickerPreview;
   readonly onSelect: () => void | Promise<void>;
 }
 
@@ -28,8 +55,257 @@ const EFFORT_LEVELS = [
   { id: "xhigh", label: "Extra High (xhigh)", detail: "Maximum reasoning depth for hard problems" },
 ] as const;
 
+function ThreadLivePreview(props: { readonly scoped: ScopedThread }) {
+  const ui = useT3Ui();
+  const c = () => ui.theme().colors;
+  const badge = () => resolveThreadStatusBadge(props.scoped.thread, ui.icons());
+
+  const items = useDynamicAtom(
+    ui.runtime.registry,
+    () =>
+      ui.runtime.atoms.threadDetails.isolatedTimelineVisibleTurnItemsAtom({
+        environmentId: props.scoped.environmentId,
+        threadId: props.scoped.thread.id,
+      }),
+    [],
+  );
+
+  const recentTurns = createMemo(() =>
+    items()
+      .filter(
+        ({ item }) =>
+          item.type === "user_message" ||
+          item.type === "assistant_message" ||
+          item.type === "proposed_plan",
+      )
+      .slice(-6),
+  );
+
+  return (
+    <box flexDirection="column" gap={1} width="100%">
+      <text fg={c().text}>
+        <strong>{props.scoped.thread.title}</strong>
+      </text>
+      <box flexDirection="row" gap={2} flexWrap="wrap">
+        <text fg={toneColor(ui.theme(), badge().tone)}>
+          {`${badge().icon} ${badge().label}`}
+        </text>
+        <Show when={props.scoped.project}>
+          <text fg={c().textMuted}>{props.scoped.project!.title}</text>
+        </Show>
+        <Show when={props.scoped.thread.branch}>
+          <text fg={c().accent}>{`${ui.icons().branch} ${props.scoped.thread.branch}`}</text>
+        </Show>
+        <text fg={c().textMuted}>{formatRelativeTime(props.scoped.thread.updatedAt)}</text>
+      </box>
+      <Show when={props.scoped.thread.modelSelection}>
+        {(ms) => (
+          <text fg={c().textMuted}>
+            {`${ui.icons().model} ${ms().instanceId}/${ms().model} · ${props.scoped.thread.runtimeMode}`}
+          </text>
+        )}
+      </Show>
+
+      <Show
+        when={recentTurns().length > 0}
+        fallback={
+          <Show
+            when={props.scoped.thread.latestVisibleMessage?.text}
+            fallback={<text fg={c().textMuted}>No turns yet.</text>}
+          >
+            {(snippet) => (
+              <RailBlock railColor={c().border}>
+                <text fg={c().text}>{truncateText(snippet(), 420)}</text>
+              </RailBlock>
+            )}
+          </Show>
+        }
+      >
+        <For each={recentTurns()}>
+          {({ item }) => {
+            const isUser = item.type === "user_message";
+            const raw =
+              item.type === "proposed_plan"
+                ? (item.markdown ?? "")
+                : item.type === "user_message" || item.type === "assistant_message"
+                  ? item.text
+                  : "";
+            return (
+              <RailBlock railColor={isUser ? c().accent : c().border}>
+                <text fg={isUser ? c().accent : c().textMuted}>
+                  <strong>{isUser ? "You" : item.type === "proposed_plan" ? "Plan" : "T3"}</strong>
+                </text>
+                <text fg={c().text}>{truncateText(raw.replace(/\s+/g, " ").trim(), 220)}</text>
+              </RailBlock>
+            );
+          }}
+        </For>
+      </Show>
+    </box>
+  );
+}
+
+function FileLivePreview(props: {
+  readonly envId: EnvironmentId | null;
+  readonly cwd: string | null;
+  readonly filePath: string;
+  readonly focusLine?: number;
+  readonly matchText?: string;
+}) {
+  const ui = useT3Ui();
+  const c = () => ui.theme().colors;
+
+  const contentRes = useDynamicAtom(
+    ui.runtime.registry,
+    () => {
+      if (!props.envId || !props.cwd || !props.filePath) return null;
+      return ui.runtime.atoms.projects.readFile({
+        environmentId: props.envId,
+        input: { cwd: props.cwd, relativePath: props.filePath },
+      });
+    },
+    AsyncResult.initial(),
+  );
+
+  const slice = createMemo(() => {
+    const res = contentRes();
+    if (res._tag !== "Success" || typeof res.value.contents !== "string") return null;
+    return sliceFilePreview(res.value.contents, props.focusLine, 26);
+  });
+
+  const filetype = createMemo(() => pathToFiletype(props.filePath) ?? undefined);
+
+  return (
+    <box flexDirection="column" gap={1} width="100%">
+      <box flexDirection="row" justifyContent="space-between" width="100%">
+        <text fg={c().accent} wrapMode="none">
+          <strong>
+            {`${ui.fileIcon(props.filePath)} ${truncateText(props.filePath, 44)}`}
+          </strong>
+        </text>
+        <Show when={slice()}>
+          {(s) => (
+            <text fg={c().textMuted} flexShrink={0}>
+              {`L${s().startLine}–${s().endLine}/${s().totalLines}`}
+            </text>
+          )}
+        </Show>
+      </box>
+      <Show when={props.focusLine !== undefined && props.matchText}>
+        <RailBlock railColor={c().accent} bg={c().surfaceRaised}>
+          <text fg={c().accent}>{`Match L${props.focusLine}`}</text>
+          <text fg={c().text}>{truncateText(props.matchText!, 76)}</text>
+        </RailBlock>
+      </Show>
+      <Show
+        when={slice()}
+        fallback={
+          <text fg={c().textMuted}>
+            {contentRes()._tag === "Failure" ? "Binary or unreadable file." : "Loading preview…"}
+          </text>
+        }
+      >
+        {(s) => (
+          <code content={s().code} filetype={filetype()} syntaxStyle={ui.syntaxStyle()} />
+        )}
+      </Show>
+    </box>
+  );
+}
+
+function PrLivePreview(props: { readonly pr: PullRequestSummary }) {
+  const ui = useT3Ui();
+  const c = () => ui.theme().colors;
+  const pr = () => props.pr;
+  const stateColor = () =>
+    pr().state === "open"
+      ? ui.theme().semantic.success
+      : pr().state === "merged"
+        ? ui.theme().semantic.guest
+        : c().error;
+
+  return (
+    <box flexDirection="column" gap={1} width="100%">
+      <text fg={c().text}>
+        <a href={pr().url}>
+          <strong>{`#${pr().number} ${pr().title}`}</strong>
+        </a>
+      </text>
+      <box flexDirection="row" gap={2} flexWrap="wrap">
+        <text fg={stateColor()}>
+          <strong>{pr().state.toUpperCase()}</strong>
+        </text>
+        <Show when={pr().isDraft}>
+          <text fg={c().textMuted}>draft</text>
+        </Show>
+        <text fg={c().textMuted}>{pr().repository}</text>
+        <text fg={c().textMuted}>{`@${pr().author?.login ?? "unknown"}`}</text>
+        <text fg={c().textMuted}>{formatRelativeTime(pr().updatedAt)}</text>
+      </box>
+      <Show when={pr().headBranch || pr().baseBranch}>
+        <text fg={c().accent}>
+          {`${ui.icons().branch} ${pr().headBranch ?? "?"} → ${pr().baseBranch ?? "?"}`}
+        </text>
+      </Show>
+      <Show when={pr().stack}>
+        {(st) => (
+          <text fg={ui.theme().semantic.indigo}>
+            {`Stack ${st().position}/${st().size}`}
+          </text>
+        )}
+      </Show>
+      <text fg={ui.theme().semantic.info}>
+        <a href={pr().url}>{pr().url}</a>
+      </text>
+      <text fg={c().textMuted}>Enter opens PR in Pull Requests view.</text>
+    </box>
+  );
+}
+
+function ModelLivePreview(props: {
+  readonly provider: ServerProvider;
+  readonly model: ServerProvider["models"][number];
+}) {
+  const ui = useT3Ui();
+  const c = () => ui.theme().colors;
+  const info = createMemo(() => buildModelPreviewInfo(props.provider, props.model));
+
+  return (
+    <box flexDirection="column" gap={1} width="100%">
+      <text fg={c().text}>
+        <strong>{info().title}</strong>
+      </text>
+      <text fg={c().accent}>{info().slug}</text>
+      <RailBlock railColor={info().enabled ? ui.theme().semantic.success : c().warning}>
+        <text fg={c().text}>{`Provider: ${info().providerLabel} (${info().driver})`}</text>
+        <text fg={info().enabled ? ui.theme().semantic.success : c().warning}>
+          {`Status: ${info().status}${info().enabled ? " · enabled" : " · disabled"}`}
+        </text>
+        <Show when={info().contextWindow}>
+          <text fg={c().textMuted}>{`Context window: ${info().contextWindow}`}</text>
+        </Show>
+      </RailBlock>
+      <box flexDirection="column" gap={0}>
+        <text fg={c().textMuted}>
+          <strong>Effort levels</strong>
+        </text>
+        <text fg={c().text}>{info().effortLevels.join(" · ")}</text>
+      </box>
+      <Show when={info().capabilities.length > 0}>
+        <box flexDirection="column" gap={0}>
+          <text fg={c().textMuted}>
+            <strong>Capabilities</strong>
+          </text>
+          <text fg={c().text}>{info().capabilities.join(" · ")}</text>
+        </box>
+      </Show>
+    </box>
+  );
+}
+
 export function OverlaySurface(props: { readonly standalone?: boolean }) {
   const ui = useT3Ui();
+  const dims = useTerminalDimensions();
   const c = () => ui.theme().colors;
   const mode = () => ui.appState.overlay();
 
@@ -99,7 +375,27 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
       if (!envId || !cwd) return null;
       return ui.runtime.atoms.projects.searchEntries({
         environmentId: envId,
-        input: { cwd, query: query().trim(), limit: 50 },
+        input: { cwd, query: query().trim(), limit: 60 },
+      });
+    },
+    AsyncResult.initial(),
+  );
+
+  // Live Pull Requests list when PR Picker is open
+  const prPickerResult = useDynamicAtom(
+    ui.runtime.registry,
+    () => {
+      if (mode().kind !== "pr-picker") return null;
+      const envId = ui.primaryEnvId();
+      if (!envId) return null;
+      return ui.runtime.atoms.pullRequests.list({
+        environmentId: envId,
+        input: {
+          state: "open",
+          involvement: "all",
+          limit: 50,
+          ...(query().trim() ? { query: query().trim() } : {}),
+        },
       });
     },
     AsyncResult.initial(),
@@ -127,35 +423,92 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
     const m = mode();
     const q = query().trim().toLowerCase();
 
+    if (m.kind === "thread-switcher") {
+      return ui
+        .allThreads()
+        .filter((t) => {
+          if (!q) return true;
+          return (
+            t.thread.title.toLowerCase().includes(q) ||
+            (t.project?.title.toLowerCase().includes(q) ?? false) ||
+            (t.thread.branch?.toLowerCase().includes(q) ?? false)
+          );
+        })
+        .slice(0, 60)
+        .map((t) => ({
+          id: `th:${t.environmentId}:${t.thread.id}`,
+          group: t.project?.title ?? "thread",
+          label: t.thread.title,
+          detail: formatRelativeTime(t.thread.updatedAt),
+          preview: { kind: "thread", scoped: t },
+          onSelect: () => {
+            ui.appState.selectThread(t.environmentId, t.thread.id);
+          },
+        }));
+    }
+
+    if (m.kind === "pr-picker") {
+      const res = prPickerResult();
+      const list = res._tag === "Success" ? res.value.entries : [];
+      return list
+        .filter(
+          (pr) =>
+            !q ||
+            pr.title.toLowerCase().includes(q) ||
+            pr.repository.toLowerCase().includes(q) ||
+            String(pr.number).includes(q),
+        )
+        .slice(0, 50)
+        .map((pr) => ({
+          id: pr.url,
+          group: pr.repository,
+          label: `#${pr.number} ${pr.title}`,
+          detail: `@${pr.author?.login ?? "?"}`,
+          preview: { kind: "pr", pr },
+          onSelect: async () => {
+            ui.appState.setSelectedPrUrl(pr.url);
+            await ui.surfaceManager.openSurface("pull-requests");
+          },
+        }));
+    }
+
     if (m.kind === "command-palette") {
       const actionsOnly = q.startsWith(">");
       const term = actionsOnly ? q.slice(1).trim() : q;
+      const tui = ui.appState.tuiSettings();
 
       const actions: PickerEntry[] = [
-        { id: "act:new", group: "Actions", label: "New thread", shortcut: "Ctrl+N", onSelect: () => ui.dispatchCommand("chat.new") },
-        { id: "act:diff", group: "Actions", label: "Toggle Diffs pane", shortcut: "Alt+D", onSelect: () => ui.dispatchCommand("diff.toggle") },
-        { id: "act:files", group: "Actions", label: "Toggle Files explorer", shortcut: "Alt+F", onSelect: () => ui.dispatchCommand("files.toggle") },
-        { id: "act:file-picker", group: "Actions", label: "Go to file…", shortcut: "Ctrl+P", onSelect: () => ui.surfaceManager.openOverlay({ kind: "file-picker" }) },
-        { id: "act:content-search", group: "Actions", label: "Search project contents…", shortcut: "Alt+Shift+F", onSelect: () => ui.surfaceManager.openOverlay({ kind: "content-search" }) },
-        { id: "act:term", group: "Actions", label: "Open Terminal", shortcut: "Ctrl+J", onSelect: () => ui.dispatchCommand("terminal.toggle") },
+        { id: "act:threads", group: "Pickers", label: "Switch Thread (Telescope)…", shortcut: "SPC t", onSelect: () => ui.surfaceManager.openOverlay({ kind: "thread-switcher" }) },
+        { id: "act:file-picker", group: "Pickers", label: "Go to File (Telescope)…", shortcut: "Ctrl+P", onSelect: () => ui.surfaceManager.openOverlay({ kind: "file-picker" }) },
+        { id: "act:content-search", group: "Pickers", label: "Search Project Contents (Telescope)…", shortcut: "SPC /", onSelect: () => ui.surfaceManager.openOverlay({ kind: "content-search" }) },
+        { id: "act:pr-picker", group: "Pickers", label: "Pick Pull Request (Telescope)…", shortcut: "SPC r", onSelect: () => ui.surfaceManager.openOverlay({ kind: "pr-picker" }) },
+        { id: "act:new", group: "Actions", label: "New thread", shortcut: "SPC n", onSelect: () => ui.dispatchCommand("chat.new") },
+        { id: "act:diff", group: "Actions", label: "Toggle Diffs pane", shortcut: "g d", onSelect: () => ui.dispatchCommand("diff.toggle") },
+        { id: "act:files", group: "Actions", label: "Toggle Files explorer", shortcut: "g f", onSelect: () => ui.dispatchCommand("files.toggle") },
+        { id: "act:term", group: "Actions", label: "Open Terminal", shortcut: "g t", onSelect: () => ui.dispatchCommand("terminal.toggle") },
         { id: "act:details", group: "Actions", label: "Toggle Thread Details rail", shortcut: "Alt+I", onSelect: () => ui.dispatchCommand("threadPanel.toggle") },
-        { id: "act:prs", group: "Views", label: "Pull Requests", shortcut: "Alt+Shift+P", onSelect: () => ui.dispatchCommand("pullRequests.open") },
-        { id: "act:issues", group: "Views", label: "Issues (Linear / Jira / GitHub)", shortcut: "Alt+Shift+I", onSelect: () => ui.dispatchCommand("issues.open") },
-        { id: "act:workflows", group: "Views", label: "Workflows", shortcut: "Alt+Shift+W", onSelect: () => ui.dispatchCommand("workflows.open") },
-        { id: "act:usage", group: "Views", label: "Usage & Quotas", shortcut: "Ctrl+U", onSelect: () => ui.dispatchCommand("usage.open") },
-        { id: "act:preview", group: "Views", label: "Preview & Media", shortcut: "Alt+V", onSelect: () => ui.dispatchCommand("preview.toggle") },
-        { id: "act:connections", group: "Views", label: "Connections & Peer Links", shortcut: "Alt+Shift+C", onSelect: () => ui.dispatchCommand("connections.open") },
+        { id: "act:prs", group: "Views", label: "Pull Requests", shortcut: "g p", onSelect: () => ui.dispatchCommand("pullRequests.open") },
+        { id: "act:issues", group: "Views", label: "Issues (Linear / Jira / GitHub)", shortcut: "g i", onSelect: () => ui.dispatchCommand("issues.open") },
+        { id: "act:workflows", group: "Views", label: "Workflows", shortcut: "g w", onSelect: () => ui.dispatchCommand("workflows.open") },
+        { id: "act:usage", group: "Views", label: "Usage & Quotas", shortcut: "g u", onSelect: () => ui.dispatchCommand("usage.open") },
+        { id: "act:preview", group: "Views", label: "Preview & Media", shortcut: "g m", onSelect: () => ui.dispatchCommand("preview.toggle") },
+        { id: "act:connections", group: "Views", label: "Connections & Peer Links", shortcut: "g c", onSelect: () => ui.dispatchCommand("connections.open") },
         { id: "act:scheduled", group: "Views", label: "Scheduled Tasks", onSelect: () => ui.dispatchCommand("scheduledTasks.open") },
-        { id: "act:settings", group: "Views", label: "Open Settings", shortcut: "Alt+,", onSelect: () => ui.dispatchCommand("settings.open") },
-        { id: "act:model", group: "Composer", label: "Switch Model / Provider…", shortcut: "Alt+M", onSelect: () => ui.surfaceManager.openOverlay({ kind: "model-picker" }) },
-        { id: "act:effort", group: "Composer", label: "Change Effort / Thinking…", shortcut: "Alt+E", onSelect: () => ui.surfaceManager.openOverlay({ kind: "effort-picker" }) },
+        { id: "act:settings", group: "Views", label: "Open Settings", shortcut: "g s", onSelect: () => ui.dispatchCommand("settings.open") },
+        { id: "act:keymap", group: "Help", label: "Keymap & Leader Chords Cheat-Sheet", shortcut: "?", onSelect: () => ui.surfaceManager.openOverlay({ kind: "keymap-cheatsheet" }) },
+        { id: "act:model", group: "Composer", label: "Switch Model / Provider…", shortcut: "SPC m", onSelect: () => ui.surfaceManager.openOverlay({ kind: "model-picker" }) },
+        { id: "act:effort", group: "Composer", label: "Change Effort / Thinking…", shortcut: "SPC e", onSelect: () => ui.surfaceManager.openOverlay({ kind: "effort-picker" }) },
         { id: "act:mode", group: "Composer", label: "Cycle Permission Mode", shortcut: "Alt+A", onSelect: () => ui.dispatchCommand("composer.mode") },
-        { id: "act:worktree", group: "Composer", label: "Toggle Local / Worktree mode", shortcut: "Alt+X", onSelect: () => ui.dispatchCommand("composer.workspace") },
-        { id: "act:branch", group: "Composer", label: "Pick Branch / Base Ref…", shortcut: "Alt+G", onSelect: () => ui.surfaceManager.openOverlay({ kind: "branch-picker" }) },
+        { id: "act:worktree", group: "Composer", label: "Toggle Local / Worktree mode", shortcut: "SPC x", onSelect: () => ui.dispatchCommand("composer.workspace") },
+        { id: "act:branch", group: "Composer", label: "Pick Branch / Base Ref…", shortcut: "SPC b", onSelect: () => ui.surfaceManager.openOverlay({ kind: "branch-picker" }) },
         { id: "act:stash", group: "Composer", label: "Browse Prompt Stashes…", shortcut: "Ctrl+S", onSelect: () => ui.surfaceManager.openOverlay({ kind: "stash-picker" }) },
         { id: "act:theme", group: "Appearance", label: "Change Theme…", onSelect: () => ui.surfaceManager.openOverlay({ kind: "theme-picker" }) },
         { id: "act:appearance", group: "Appearance", label: "Toggle Light / Dark appearance", shortcut: "Alt+Shift+A", onSelect: () => ui.dispatchCommand("appearance.cycle") },
-        { id: "act:nerd-fonts", group: "Appearance", label: `Toggle Nerd Font Icons (${ui.appState.tuiSettings().nerdFontIcons ? "ON" : "OFF"})`, onSelect: () => ui.dispatchCommand("nerdFonts.toggle") },
+        { id: "act:nerd-fonts", group: "Appearance", label: `Toggle Nerd Font Icons (${tui.nerdFontIcons ? "on" : "off"})`, onSelect: () => ui.dispatchCommand("nerdFonts.toggle") },
+        { id: "act:transparent-bg", group: "Appearance", label: `Toggle Transparent Background (${tui.transparentBackground ? "on" : "off"})`, onSelect: () => ui.dispatchCommand("transparentBg.toggle") },
+        { id: "act:compact-chrome", group: "Appearance", label: `Cycle Compact Pane Chrome (${tui.compactChrome})`, onSelect: () => ui.dispatchCommand("compactChrome.cycle") },
+        { id: "act:ansi-colors", group: "Appearance", label: `Toggle ANSI-16 Terminal Palette (${tui.ansiColors ? "on" : "off"})`, onSelect: () => ui.dispatchCommand("ansiColors.toggle") },
+        { id: "act:zen", group: "Appearance", label: "Toggle Zen / Compact Chrome", shortcut: "SPC z", onSelect: () => ui.dispatchCommand("zenMode.toggle") },
         { id: "act:add-proj", group: "Projects", label: "Add Project…", onSelect: () => ui.surfaceManager.openOverlay({ kind: "add-project" }) },
         { id: "act:focus", group: "Session", label: "Focus Next Pane", shortcut: "F6", onSelect: () => ui.dispatchCommand("workspace.focusNext") },
         { id: "act:reopen", group: "Session", label: "Reopen Closed View", shortcut: "Alt+Shift+T", onSelect: () => ui.dispatchCommand("view.reopenClosed") },
@@ -173,6 +526,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
               group: "Threads",
               label: t.thread.title,
               detail: `${t.project?.title ?? ""} · ${formatRelativeTime(t.thread.updatedAt)}`,
+              preview: { kind: "thread", scoped: t },
               onSelect: () => {
                 ui.appState.selectThread(t.environmentId, t.thread.id);
               },
@@ -191,7 +545,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
           }));
 
       const combined = [...actions, ...threads, ...projects];
-      if (!term) return combined.slice(0, 30);
+      if (!term) return combined.slice(0, 36);
       return combined
         .filter(
           (e) =>
@@ -199,7 +553,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
             (e.detail?.toLowerCase().includes(term) ?? false) ||
             e.group.toLowerCase().includes(term),
         )
-        .slice(0, 40);
+        .slice(0, 44);
     }
 
     if (m.kind === "model-picker") {
@@ -216,7 +570,6 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
       });
       const list: PickerEntry[] = [];
       for (const provider of providers) {
-        // Hide disabled providers unless user explicitly searches for them
         if (!provider.enabled && !q) continue;
         const providerLabel = provider.displayName ?? provider.driver;
         for (const model of provider.models) {
@@ -232,9 +585,10 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
             provider.instanceId === currentInstance && model.slug === currentModel;
           list.push({
             id: `${provider.instanceId}:${model.slug}`,
-            group: `${providerLabel}${provider.enabled ? "" : " (disabled)"}`,
+            group: `${providerLabel}${provider.enabled ? "" : " (off)"}`,
             label: `${isCurrent ? `${ui.icons().done} ` : ""}${model.name || model.slug}`,
             detail: model.slug,
+            preview: { kind: "model", provider, model },
             onSelect: () => {
               ui.appState.setSelectedProvider(provider.instanceId);
               ui.appState.setSelectedModel(model.slug);
@@ -268,7 +622,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
         (e) => !q || e.label.toLowerCase().includes(q) || e.detail.toLowerCase().includes(q),
       ).map((e) => ({
         id: e.id,
-        group: "Reasoning Effort",
+        group: "Effort",
         label: e.label,
         detail: e.detail,
         onSelect: () => {
@@ -308,7 +662,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
         .filter((s) => !q || s.text.toLowerCase().includes(q))
         .map((s) => ({
           id: s.id,
-          group: "Stashed Prompts",
+          group: "Stashes",
           label: truncateText(s.text.replace(/\s+/g, " "), 58),
           detail: formatRelativeTime(s.createdAt),
           onSelect: () => {
@@ -328,7 +682,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
         .slice(0, 50)
         .map((r) => ({
           id: `${r.isRemote ? "remote" : "local"}:${r.name}`,
-          group: r.isRemote ? "Remote Branches" : "Local Branches",
+          group: r.isRemote ? "remote" : "local",
           label: `${r.current ? `${ui.icons().pinned} ` : `${ui.icons().branch} `}${r.name}`,
           detail: r.isRemote ? (r.remoteName ?? "remote") : r.isDefault ? "default" : "local",
           onSelect: () => {
@@ -343,8 +697,9 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
       const items = res._tag === "Success" ? res.value.entries : [];
       return items.map((entry) => ({
         id: entry.path,
-        group: entry.kind === "directory" ? "Directories" : "Files",
+        group: entry.kind === "directory" ? "dir" : "file",
         label: `${ui.fileIcon(entry.path, entry.kind === "directory")} ${entry.path}`.trim(),
+        preview: entry.kind === "file" ? { kind: "file", path: entry.path } : undefined,
         onSelect: async () => {
           ui.appState.setSelectedFilePath(entry.path);
           await ui.surfaceManager.openSurface("files");
@@ -357,8 +712,14 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
       const matches = res._tag === "Success" ? res.value.matches : [];
       return matches.map((match, idx) => ({
         id: `${match.path}:${match.lineNumber}:${idx}`,
-        group: `${ui.fileIcon(match.path)} ${match.path}`.trim(),
-        label: `L${match.lineNumber}: ${truncateText(match.lineContent.trim(), 70)}`,
+        group: match.path,
+        label: `L${match.lineNumber}: ${truncateText(match.lineContent.trim(), 56)}`,
+        preview: {
+          kind: "file",
+          path: match.path,
+          line: match.lineNumber,
+          matchText: match.lineContent.trim(),
+        },
         onSelect: async () => {
           ui.appState.setSelectedFilePath(match.path);
           await ui.surfaceManager.openSurface("files");
@@ -505,7 +866,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
       const targets = res._tag === "Success" ? res.value.options : [];
       return targets.map((t) => ({
         id: t.environmentId,
-        group: "Linked Environments",
+        group: "Peers",
         label: t.label,
         detail: t.reason ?? (t.projectId ? "Matching project ready" : "Select project on target"),
         onSelect: async () => {
@@ -532,15 +893,34 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
     }
   });
 
+  const selectedEntry = () => entries()[selectedIdx()] ?? null;
+
+  const isTelescopeMode = () => {
+    const k = mode().kind;
+    return (
+      k === "thread-switcher" ||
+      k === "file-picker" ||
+      k === "content-search" ||
+      k === "pr-picker" ||
+      k === "model-picker" ||
+      (k === "command-palette" && selectedEntry()?.preview !== undefined)
+    );
+  };
+
+  const overlayCols = () => (props.standalone ? dims().width : Math.floor(dims().width * 0.86));
+  const showSplitPreview = () => isTelescopeMode() && shouldUseSplitPicker(overlayCols());
+
   useKeyboard((key) => {
     const m = mode();
     if (m.kind === "none") return;
 
-    if (key.name === "escape") {
+    if (key.name === "escape" || (m.kind === "keymap-cheatsheet" && (key.name === "q" || key.sequence === "?"))) {
       key.preventDefault();
       close();
       return;
     }
+
+    if (m.kind === "keymap-cheatsheet") return;
 
     if (m.kind === "confirm") {
       if (key.name === "return" || key.name === "y") {
@@ -587,12 +967,21 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
       if (list.length > 0) setSelectedIdx((i) => (i - 1 + list.length) % list.length);
       return;
     }
+    if (key.ctrl && key.name === "e") {
+      // Quick open hovered file directly in $EDITOR from File Picker or Content Search!
+      const prev = selectedEntry()?.preview;
+      if (prev?.kind === "file") {
+        key.preventDefault();
+        close();
+        void ui.openFileInEditor(prev.path, prev.line);
+        return;
+      }
+    }
     if (key.name === "return") {
       key.preventDefault();
       const chosen = list[selectedIdx()];
       if (chosen) {
         const res = chosen.onSelect();
-        // Keep open if action switched into another overlay mode, else close
         if (mode().kind === m.kind) {
           Promise.resolve(res).finally(() => {
             if (mode().kind === m.kind) close();
@@ -605,11 +994,15 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
   const titleForMode = () => {
     switch (mode().kind) {
       case "command-palette":
-        return "Command Palette (type `>` for actions only)";
+        return "Command Palette  (> actions)";
+      case "thread-switcher":
+        return "Switch Thread";
       case "file-picker":
         return "Go to File";
       case "content-search":
         return "Search Project Contents";
+      case "pr-picker":
+        return "Pull Requests";
       case "model-picker":
         return "Select Model & Provider";
       case "effort-picker":
@@ -620,6 +1013,8 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
         return "Prompt Stash";
       case "theme-picker":
         return "Select Theme";
+      case "keymap-cheatsheet":
+        return "Keymap & Leader Chords";
       case "thread-context-menu":
         return "Thread Actions";
       case "handoff":
@@ -639,10 +1034,10 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
     <Show when={mode().kind !== "none"}>
       <box
         position={props.standalone ? "relative" : "absolute"}
-        left={props.standalone ? 0 : "12%"}
-        top={props.standalone ? 0 : "10%"}
-        width={props.standalone ? "100%" : "76%"}
-        height={props.standalone ? "100%" : "76%"}
+        left={props.standalone ? 0 : showSplitPreview() ? "7%" : "12%"}
+        top={props.standalone ? 0 : "8%"}
+        width={props.standalone ? "100%" : showSplitPreview() ? "86%" : "76%"}
+        height={props.standalone ? "100%" : "82%"}
         zIndex={80}
         flexDirection="column"
         border={true}
@@ -655,6 +1050,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
           flexDirection="row"
           justifyContent="space-between"
           height={1}
+          flexShrink={0}
           paddingLeft={1}
           paddingRight={1}
           backgroundColor={c().toolbar}
@@ -663,9 +1059,74 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
             <strong>{titleForMode()}</strong>
           </text>
           <text fg={c().textMuted} onMouseDown={close}>
-            [Esc]
+            Esc
           </text>
         </box>
+
+        {/* Keymap Cheat-Sheet Modal */}
+        <Show when={mode().kind === "keymap-cheatsheet"}>
+          <scrollbox
+            flexGrow={1}
+            width="100%"
+            scrollX={false}
+            horizontalScrollbarOptions={{ visible: false }}
+            verticalScrollbarOptions={{ visible: true }}
+          >
+            <box flexDirection="column" padding={1} gap={1}>
+              <RailBlock railColor={c().accent}>
+                <text fg={c().accent}>
+                  <strong>Thread Modal Controls (NORMAL / INSERT)</strong>
+                </text>
+                <text fg={c().text}>{"Esc      Enter NORMAL (or stop run)   i / a     Return to INSERT"}</text>
+                <text fg={c().text}>{"j / k    Step transcript blocks       Ctrl+d/u  Half-page scroll"}</text>
+                <text fg={c().text}>{"gg / G   Top / bottom of transcript   [[ / ]]   Prev / next turn"}</text>
+                <text fg={c().text}>{"[t / ]t  Prev / next tool group       za / Ent  Toggle fold / split"}</text>
+                <text fg={c().text}>{"zM / zR  Fold / unfold all work logs  Ctrl+O    Toggle all work logs"}</text>
+                <text fg={c().text}>{"y        Yank code block / message    r         Quote & reply to turn"}</text>
+                <text fg={c().text}>{"u        Revert checkpoint            gf / o    Open file in $EDITOR"}</text>
+                <text fg={c().text}>{"Ctrl+G   Edit draft in $EDITOR        Ctrl+Ent  Steer active run"}</text>
+              </RailBlock>
+
+              <box flexDirection="row" gap={2} width="100%">
+                <box flexGrow={1}>
+                  <RailBlock railColor={ui.theme().semantic.info}>
+                    <text fg={ui.theme().semantic.info}>
+                      <strong>Space · Leader Chords</strong>
+                    </text>
+                    <For each={getLeaderBindings("space")}>
+                      {(b) => (
+                        <text fg={c().text}>{`SPC ${b.key.padEnd(4)} ${b.label}`}</text>
+                      )}
+                    </For>
+                  </RailBlock>
+                </box>
+                <box flexGrow={1}>
+                  <RailBlock railColor={ui.theme().semantic.success}>
+                    <text fg={ui.theme().semantic.success}>
+                      <strong>g · Go-to Surfaces</strong>
+                    </text>
+                    <For each={getLeaderBindings("g")}>
+                      {(b) => (
+                        <text fg={c().text}>{`g ${b.key.padEnd(6)} ${b.label}`}</text>
+                      )}
+                    </For>
+                  </RailBlock>
+                </box>
+              </box>
+
+              <RailBlock railColor={c().border}>
+                <text fg={c().accent}>
+                  <strong>Sidebar Single-Key Triage (yazi / lazygit style)</strong>
+                </text>
+                <text fg={c().text}>{"/        Live filter (Enter opens top)  j / k    Navigate rows"}</text>
+                <text fg={c().text}>{"Enter    Open & focus thread pane       1–9      Quick-jump thread"}</text>
+                <text fg={c().text}>{"x        Settle & advance               p        Pin / unpin"}</text>
+                <text fg={c().text}>{"s        Snooze 1h / wake               a        Archive"}</text>
+                <text fg={c().text}>{"f        Cycle All / Inbox / Active     n        New thread"}</text>
+              </RailBlock>
+            </box>
+          </scrollbox>
+        </Show>
 
         {/* Confirm Modal */}
         <Show when={mode().kind === "confirm"}>
@@ -675,19 +1136,18 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
               <box flexDirection="column" padding={2} gap={2}>
                 <text fg={c().text}>{m().message}</text>
                 <box flexDirection="row" gap={3}>
-                  <text
-                    fg={c().error}
-                    onMouseDown={() => {
+                  <QuietAction
+                    keyHint="Enter/y"
+                    label={m().confirmLabel ?? "Confirm"}
+                    color={c().error}
+                    bold={true}
+                    onPress={() => {
                       const fn = m().onConfirm;
                       close();
                       fn();
                     }}
-                  >
-                    <strong>{`[Enter/y] ${m().confirmLabel ?? "Confirm"}`}</strong>
-                  </text>
-                  <text fg={c().textMuted} onMouseDown={close}>
-                    [Esc/n] Cancel
-                  </text>
+                  />
+                  <QuietAction keyHint="Esc/n" label="Cancel" onPress={close} />
                 </box>
               </box>
             );
@@ -715,12 +1175,18 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
               textColor={c().text}
               backgroundColor={c().surface}
             />
-            <text fg={c().accent}>Press Enter to add project · Esc to cancel</text>
+            <text fg={c().accent}>Enter add project · Esc cancel</text>
           </box>
         </Show>
 
-        {/* Standard Searchable Fuzzy Picker Body */}
-        <Show when={mode().kind !== "confirm" && mode().kind !== "add-project"}>
+        {/* Searchable Fuzzy Picker (Telescope 2-col split on >= 90 cols, 1-col fallback when narrow) */}
+        <Show
+          when={
+            mode().kind !== "confirm" &&
+            mode().kind !== "add-project" &&
+            mode().kind !== "keymap-cheatsheet"
+          }
+        >
           <box
             flexDirection="row"
             alignItems="center"
@@ -749,69 +1215,130 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
             />
           </box>
 
-          <scrollbox
-            flexGrow={1}
-            width="100%"
-            scrollX={false}
-            horizontalScrollbarOptions={{ visible: false }}
-            verticalScrollbarOptions={{ visible: true }}
-          >
-            <Show
-              when={entries().length > 0}
-              fallback={
-                <box padding={2}>
-                  <text fg={c().textMuted}>
-                    {mode().kind === "content-search" && query().trim().length < 2
-                      ? "Type at least 2 characters to search across project files…"
-                      : "No matching items."}
-                  </text>
-                </box>
-              }
+          <box flexDirection="row" flexGrow={1} width="100%">
+            {/* Left Fuzzy Results List */}
+            <scrollbox
+              width={showSplitPreview() ? "46%" : "100%"}
+              height="100%"
+              scrollX={false}
+              horizontalScrollbarOptions={{ visible: false }}
+              verticalScrollbarOptions={{ visible: true }}
             >
-              <For each={entries()}>
-                {(entry, idx) => {
-                  const active = () => selectedIdx() === idx();
-                  return (
-                    <box
-                      flexDirection="row"
-                      justifyContent="space-between"
-                      width="100%"
-                      height={1}
-                      paddingLeft={1}
-                      paddingRight={1}
-                      backgroundColor={active() ? c().sidebarRowActive : undefined}
-                      onMouseDown={() => {
-                        setSelectedIdx(idx());
-                        const prevKind = mode().kind;
-                        const res = entry.onSelect();
-                        Promise.resolve(res).finally(() => {
-                          if (mode().kind === prevKind) close();
-                        });
-                      }}
-                    >
-                      <box flexDirection="row" gap={1} flexShrink={1}>
-                        <text fg={active() ? c().accent : c().textMuted}>
-                          {active() ? ui.icons().cursor : " "}
-                        </text>
-                        <text fg={c().textMuted}>{`[${entry.group}]`}</text>
-                        <text fg={c().text}>
-                          {active() ? <strong>{entry.label}</strong> : entry.label}
-                        </text>
+              <Show
+                when={entries().length > 0}
+                fallback={
+                  <box padding={2}>
+                    <text fg={c().textMuted}>
+                      {mode().kind === "content-search" && query().trim().length < 2
+                        ? "Type at least 2 characters to search across project files…"
+                        : "No matching items."}
+                    </text>
+                  </box>
+                }
+              >
+                <For each={entries()}>
+                  {(entry, idx) => {
+                    const active = () => selectedIdx() === idx();
+                    return (
+                      <box
+                        flexDirection="row"
+                        justifyContent="space-between"
+                        width="100%"
+                        height={1}
+                        paddingLeft={1}
+                        paddingRight={1}
+                        backgroundColor={active() ? c().sidebarRowActive : undefined}
+                        onMouseDown={() => {
+                          setSelectedIdx(idx());
+                          const prevKind = mode().kind;
+                          const res = entry.onSelect();
+                          Promise.resolve(res).finally(() => {
+                            if (mode().kind === prevKind) close();
+                          });
+                        }}
+                      >
+                        <box flexDirection="row" gap={1} flexShrink={1} overflow="hidden">
+                          <text fg={active() ? c().accent : c().textMuted} flexShrink={0}>
+                            {active() ? ui.icons().cursor : " "}
+                          </text>
+                          <Show when={!showSplitPreview()}>
+                            <text fg={c().textMuted} flexShrink={0} wrapMode="none">
+                              {truncateText(entry.group, 14)}
+                            </text>
+                          </Show>
+                          <text fg={active() ? c().text : c().sidebarForeground} wrapMode="none">
+                            {active() ? <strong>{entry.label}</strong> : entry.label}
+                          </text>
+                        </box>
+                        <box flexDirection="row" gap={1} flexShrink={0}>
+                          <Show when={entry.detail && !showSplitPreview()}>
+                            <text fg={c().textMuted} wrapMode="none">
+                              {truncateText(entry.detail!, 22)}
+                            </text>
+                          </Show>
+                          <Show when={entry.shortcut}>
+                            <text fg={c().accent} wrapMode="none">
+                              {entry.shortcut}
+                            </text>
+                          </Show>
+                        </box>
                       </box>
-                      <box flexDirection="row" gap={2}>
-                        <Show when={entry.detail}>
-                          <text fg={c().textMuted}>{truncateText(entry.detail!, 30)}</text>
-                        </Show>
-                        <Show when={entry.shortcut}>
-                          <text fg={c().accent}>{entry.shortcut}</text>
-                        </Show>
-                      </box>
-                    </box>
-                  );
-                }}
-              </For>
+                    );
+                  }}
+                </For>
+              </Show>
+            </scrollbox>
+
+            {/* Right Live Telescope Preview Pane */}
+            <Show when={showSplitPreview()}>
+              <box
+                flexDirection="column"
+                width="54%"
+                height="100%"
+                border={["left"]}
+                borderColor={c().border}
+                paddingLeft={1}
+                paddingRight={1}
+                paddingTop={1}
+              >
+                <scrollbox
+                  flexGrow={1}
+                  width="100%"
+                  scrollX={false}
+                  horizontalScrollbarOptions={{ visible: false }}
+                  verticalScrollbarOptions={{ visible: true }}
+                >
+                  <Show
+                    when={selectedEntry()?.preview}
+                    fallback={
+                      <text fg={c().textMuted}>Select an item to preview.</text>
+                    }
+                  >
+                    {(preview) => {
+                      const p = preview();
+                      if (p.kind === "thread") return <ThreadLivePreview scoped={p.scoped} />;
+                      if (p.kind === "file") {
+                        return (
+                          <FileLivePreview
+                            envId={ui.primaryEnvId()}
+                            cwd={activeCwd()}
+                            filePath={p.path}
+                            focusLine={p.line}
+                            matchText={p.matchText}
+                          />
+                        );
+                      }
+                      if (p.kind === "pr") return <PrLivePreview pr={p.pr} />;
+                      if (p.kind === "model") {
+                        return <ModelLivePreview provider={p.provider} model={p.model} />;
+                      }
+                      return null;
+                    }}
+                  </Show>
+                </scrollbox>
+              </box>
             </Show>
-          </scrollbox>
+          </box>
 
           <box
             flexDirection="row"
@@ -822,7 +1349,11 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
             paddingRight={1}
             backgroundColor={c().chrome}
           >
-            <text fg={c().textMuted}>↑↓ Navigate · Enter Select · &gt; Actions · Esc Close</text>
+            <text fg={c().textMuted}>
+              {selectedEntry()?.preview?.kind === "file"
+                ? "↑↓ Select · Enter Open · Ctrl+E $EDITOR · Esc Close"
+                : "↑↓ Select · Enter Open · Esc Close"}
+            </text>
             <text fg={c().textMuted}>{`${entries().length} item(s)`}</text>
           </box>
         </Show>
