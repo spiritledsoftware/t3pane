@@ -1,4 +1,4 @@
-import { pathToFiletype } from "@opentui/core";
+import { pathToFiletype, type ScrollBoxRenderable } from "@opentui/core";
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
@@ -10,6 +10,7 @@ import {
 import type { ThemeDefinition } from "@t3tools/shared/themePalettes";
 import { AsyncResult } from "effect/reactivity";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { getTuiKeybindingsPath } from "../../runtime/paths.ts";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { getCommandMetadata } from "../../state/keybindingCommands.ts";
 import {
@@ -449,6 +450,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
   const c = () => ui.theme().colors;
   const mode = () => ui.appState.overlay();
 
+  let keymapScrollRef: ScrollBoxRenderable | undefined;
   const [query, setQuery] = createSignal("");
   const [selectedIdx, setSelectedIdx] = createSignal(0);
   const [modelPickerProviderId, setModelPickerProviderId] = createSignal<string | null>(null);
@@ -756,41 +758,48 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
           });
         }
       }
-      if (!q) return allModels.slice(0, 60).map((m) => m.entry);
-      return fuzzyFilterRank(
-        allModels,
-        q,
-        (m) => m.rawName,
-        (m) => `${m.entry.group} ${m.entry.detail ?? ""}`,
-      )
-        .slice(0, 60)
-        .map(({ item, indices }) => ({
-          ...item.entry,
-          matchIndices: indices.map((i) => i + item.prefixLen),
-        }));
+      const rankedModels = !q
+        ? allModels.slice(0, 60).map((m) => m.entry)
+        : fuzzyFilterRank(
+            allModels,
+            q,
+            (m) => m.rawName,
+            (m) => `${m.entry.group} ${m.entry.detail ?? ""}`,
+          )
+            .slice(0, 60)
+            .map(({ item, indices }) => ({
+              ...item.entry,
+              matchIndices: indices.map((i) => i + item.prefixLen),
+            }));
+      return rankedModels.map((entry, idx) =>
+        idx < 9 ? { ...entry, shortcut: `Alt+${idx + 1}` } : entry,
+      );
     }
 
     if (m.kind === "environment-picker") {
       const current = ui.primaryEnvId();
       const labels = ui.environmentLabels();
+      const configs = ui.serverConfigsByEnv();
       const envs = ui.environmentIds().map((id) => ({
         id,
         label: labels.get(id) ?? id,
+        detail: configs.get(id)?.environment.serverVersion
+          ? `v${configs.get(id)!.environment.serverVersion}`
+          : id,
       }));
       return fuzzyFilterRank(
         envs,
         q,
         (e) => e.label,
-        (e) => e.id,
+        (e) => `${e.id} ${e.detail}`,
       ).map(({ item: e, indices }) => ({
         id: e.id,
         group: "Environments",
         label: `${e.id === current ? `${ui.icons().done} ` : ""}${e.label}`,
-        detail: e.id,
+        detail: e.detail,
         matchIndices: e.id === current ? indices.map((i) => i + ui.icons().done.length + 1) : indices,
         onSelect: () => {
-          ui.appState.setActiveEnvironmentId(e.id);
-          ui.appState.pushToast(`Environment: ${e.label}`, "success");
+          ui.switchEnvironment(e.id);
         },
       }));
     }
@@ -1147,8 +1156,11 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
     }
   });
 
-  // Dynamic Keymap Cheatsheet groupings derived from active compiled keybinding rules
+  // Dynamic Keymap Cheatsheet groupings derived from active compiled keybinding rules (only when open)
   const cheatsheetSections = createMemo(() => {
+    if (mode().kind !== "keymap-cheatsheet") {
+      return { globalChords: [] as Array<{ readonly key: string; readonly label: string; readonly custom: boolean }>, prefixGroups: [] as Array<{ readonly title: string; readonly isLeader: boolean; readonly rows: Array<{ readonly key: string; readonly label: string }> }> };
+    }
     const leaderCanonical =
       validateLeaderKeyChord(ui.appState.tuiSettings().leaderKey) ?? "space";
     const leaderDisplay = formatLeaderDisplay(leaderCanonical);
@@ -1156,7 +1168,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
       (r) => r.origin !== "unbound" && r.command !== null,
     );
 
-    const globalChords: Array<{ readonly key: string; readonly label: string }> = [];
+    const globalChords: Array<{ readonly key: string; readonly label: string; readonly custom: boolean }> = [];
     const byPrefix = new Map<
       string,
       { readonly title: string; readonly isLeader: boolean; readonly rows: Array<{ readonly key: string; readonly label: string }> }
@@ -1166,7 +1178,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
       if (!row.command) continue;
       const label = getCommandMetadata(row.command).shortLabel;
       if (row.chordKeys.length <= 1) {
-        globalChords.push({ key: row.key, label });
+        globalChords.push({ key: row.key, label, custom: row.origin === "custom" });
         continue;
       }
       const firstChord = row.chordKeys[0]!;
@@ -1187,6 +1199,9 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
       }
     }
 
+    // Show user-customized global chords first so they are immediately visible
+    globalChords.sort((a, b) => (a.custom === b.custom ? 0 : a.custom ? -1 : 1));
+
     const prefixGroups = [...byPrefix.values()].sort((a, b) =>
       a.isLeader ? -1 : b.isLeader ? 1 : a.title.localeCompare(b.title),
     );
@@ -1204,7 +1219,22 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
       return;
     }
 
-    if (m.kind === "keymap-cheatsheet") return;
+    if (m.kind === "keymap-cheatsheet") {
+      if (key.name === "j" || key.name === "down") {
+        key.preventDefault();
+        keymapScrollRef?.scrollBy(2);
+      } else if (key.name === "k" || key.name === "up") {
+        key.preventDefault();
+        keymapScrollRef?.scrollBy(-2);
+      } else if (key.name === "pagedown" || (key.ctrl && key.name === "d")) {
+        key.preventDefault();
+        keymapScrollRef?.scrollBy(8);
+      } else if (key.name === "pageup" || (key.ctrl && key.name === "u")) {
+        key.preventDefault();
+        keymapScrollRef?.scrollBy(-8);
+      }
+      return;
+    }
 
     if (m.kind === "confirm") {
       if (key.name === "return" || key.name === "y") {
@@ -1303,9 +1333,10 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
         return "Pull Requests";
       case "model-picker": {
         const pf = modelPickerProviderId();
-        return pf
-          ? `Select Model · Provider: ${pf} (Alt+[/] cycle)`
-          : "Select Model & Provider (Alt+[/] filter · Alt+1–9 jump)";
+        if (!pf) return "Select Model";
+        const prov = ui.activeServerConfig()?.providers.find((p) => p.instanceId === pf);
+        const label = prov?.displayName ?? prov?.driver ?? pf;
+        return `Select Model · ${label}`;
       }
       case "effort-picker":
         return "Select Reasoning Effort";
@@ -1370,6 +1401,9 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
         {/* Keymap & Key Sequences Cheat-Sheet Modal */}
         <Show when={mode().kind === "keymap-cheatsheet"}>
           <scrollbox
+            ref={(el) => {
+              keymapScrollRef = el;
+            }}
             flexGrow={1}
             width="100%"
             scrollX={false}
@@ -1381,18 +1415,26 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
                 <text fg={c().accent}>
                   <strong>Surface-Local Thread Controls (NORMAL / INSERT)</strong>
                 </text>
-                <text fg={c().text}>{"Esc      Enter NORMAL (or stop run)   i / a     Return to INSERT"}</text>
-                <text fg={c().text}>{"j / k    Step transcript blocks       G         Jump to bottom"}</text>
-                <text fg={c().text}>{"[[ / ]]  Prev / next turn             [t / ]t   Prev / next tool group"}</text>
-                <text fg={c().text}>{"za / Ent Toggle fold / split          zM / zR   Fold / unfold all logs"}</text>
-                <text fg={c().text}>{"Ctrl+O   Toggle all work logs         y / r     Yank block / Quote reply"}</text>
-                <text fg={c().text}>{"Ctrl+G   Edit draft in $EDITOR        Ctrl+Ent  Steer active run"}</text>
+                <box flexDirection="row" flexWrap="wrap" columnGap={3} rowGap={0} width="100%">
+                  <text fg={c().text}>{"Esc      NORMAL / stop"}</text>
+                  <text fg={c().text}>{"i / a    Return to INSERT"}</text>
+                  <text fg={c().text}>{"j / k    Step blocks"}</text>
+                  <text fg={c().text}>{"G        Jump to bottom"}</text>
+                  <text fg={c().text}>{"[[ / ]]  Prev / next turn"}</text>
+                  <text fg={c().text}>{"[t / ]t  Prev / next tools"}</text>
+                  <text fg={c().text}>{"za / Ent Toggle fold"}</text>
+                  <text fg={c().text}>{"zM / zR  Fold / unfold all"}</text>
+                  <text fg={c().text}>{"Ctrl+O   Toggle work logs"}</text>
+                  <text fg={c().text}>{"y / r    Yank / Quote"}</text>
+                  <text fg={c().text}>{"Ctrl+G   Edit in $EDITOR"}</text>
+                  <text fg={c().text}>{"Ctrl+Ent Steer active run"}</text>
+                </box>
               </RailBlock>
 
               <box flexDirection="row" flexWrap="wrap" gap={2} width="100%">
                 <For each={cheatsheetSections().prefixGroups}>
                   {(group) => (
-                    <box flexGrow={1} minWidth={30}>
+                    <box flexGrow={1} minWidth={26}>
                       <RailBlock
                         railColor={
                           group.isLeader ? ui.theme().semantic.info : ui.theme().semantic.success
@@ -1418,12 +1460,14 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
 
               <RailBlock railColor={c().border}>
                 <text fg={c().accent}>
-                  <strong>Active Global Chords (customizable in ~/.t3/userdata/tui-keybindings.json)</strong>
+                  <strong>{`Active Global Chords (${cheatsheetSections().globalChords.length}) · ${getTuiKeybindingsPath()}`}</strong>
                 </text>
                 <box flexDirection="row" flexWrap="wrap" columnGap={3} rowGap={0} width="100%">
-                  <For each={cheatsheetSections().globalChords.slice(0, 48)}>
+                  <For each={cheatsheetSections().globalChords}>
                     {(row) => (
-                      <text fg={c().text}>{`${row.key.padEnd(14)} ${row.label}`}</text>
+                      <text fg={row.custom ? ui.theme().semantic.success : c().text}>
+                        {`${row.key.padEnd(14)} ${row.label}`}
+                      </text>
                     )}
                   </For>
                 </box>
@@ -1431,16 +1475,35 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
 
               <RailBlock railColor={c().border}>
                 <text fg={c().accent}>
-                  <strong>Sidebar Single-Key Triage (yazi / lazygit style)</strong>
+                  <strong>Sidebar Single-Key Triage</strong>
                 </text>
-                <text fg={c().text}>{"/        Live filter (Enter opens top)  j / k    Navigate rows"}</text>
-                <text fg={c().text}>{"Enter    Open & focus thread pane       1–9      Quick-jump thread"}</text>
-                <text fg={c().text}>{"x        Settle & advance               p        Pin / unpin"}</text>
-                <text fg={c().text}>{"s        Snooze 1h / wake               a        Archive"}</text>
-                <text fg={c().text}>{"f        Cycle All / Inbox / Active     n        New thread"}</text>
+                <box flexDirection="row" flexWrap="wrap" columnGap={3} rowGap={0} width="100%">
+                  <text fg={c().text}>{"/        Live filter"}</text>
+                  <text fg={c().text}>{"j / k    Navigate rows"}</text>
+                  <text fg={c().text}>{"Enter    Focus thread"}</text>
+                  <text fg={c().text}>{"1–9      Quick-jump"}</text>
+                  <text fg={c().text}>{"x        Settle & next"}</text>
+                  <text fg={c().text}>{"p        Pin / unpin"}</text>
+                  <text fg={c().text}>{"s        Snooze / wake"}</text>
+                  <text fg={c().text}>{"a        Archive"}</text>
+                  <text fg={c().text}>{"f        Filter triage"}</text>
+                  <text fg={c().text}>{"n        New thread"}</text>
+                </box>
               </RailBlock>
             </box>
           </scrollbox>
+          <box
+            flexDirection="row"
+            justifyContent="space-between"
+            height={1}
+            flexShrink={0}
+            paddingLeft={1}
+            paddingRight={1}
+            backgroundColor={c().chrome}
+          >
+            <text fg={c().textMuted}>j/k Scroll · PgUp/PgDn Page · Esc/q/? Close</text>
+            <text fg={c().textMuted}>Settings → Keybindings to edit</text>
+          </box>
         </Show>
 
         {/* Confirm Modal */}
@@ -1677,9 +1740,13 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
             backgroundColor={c().chrome}
           >
             <text fg={c().textMuted}>
-              {selectedEntry()?.preview?.kind === "file"
-                ? "↑↓ Select · Enter Open · Ctrl+E $EDITOR · Esc Close"
-                : "↑↓ Select · Enter Open · Esc Close"}
+              {mode().kind === "model-picker"
+                ? "↑↓ Select · Alt+[/] Provider · Alt+1–9 Jump · Enter Apply · Esc Close"
+                : mode().kind === "environment-picker" && ui.environmentIds().length <= 1
+                  ? "Enter Select · Alt+Shift+C Pair more hosts · Esc Close"
+                  : selectedEntry()?.preview?.kind === "file"
+                    ? "↑↓ Select · Enter Open · Ctrl+E $EDITOR · Esc Close"
+                    : "↑↓ Select · Enter Open · Esc Close"}
             </text>
             <text fg={c().textMuted}>
               {entries().length > 0

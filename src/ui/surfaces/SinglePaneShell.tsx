@@ -1,6 +1,6 @@
 import { useTerminalDimensions } from "@opentui/solid";
-import { Match, Show, Switch } from "solid-js";
-import { ToastStack } from "../components/Primitives.tsx";
+import { Match, Show, Switch, createEffect } from "solid-js";
+import { QuietAction, ToastStack } from "../components/Primitives.tsx";
 import { useT3Ui } from "../context.tsx";
 import { ConnectionsSurface } from "./ConnectionsSurface.tsx";
 import { DetailsSurface } from "./DetailsSurface.tsx";
@@ -26,6 +26,13 @@ export function SinglePaneShell() {
   const mainView = () => ui.appState.singleMainView();
   const rightSurface = () => ui.appState.singleRightSurface();
   const rightMaximized = () => rightSurface() !== null && ui.appState.rightPanelMaximized();
+
+  // Never leave focus stranded on an unmounted region when maximized
+  createEffect(() => {
+    if (rightMaximized() && ui.appState.focusedRegion() !== "right") {
+      ui.appState.setRightPanelMaximized(false);
+    }
+  });
   const showAutoDetailsRail = () =>
     !rightMaximized() &&
     mainView() === "thread" &&
@@ -91,27 +98,54 @@ export function SinglePaneShell() {
           width={rightMaximized() ? "100%" : Math.max(42, Math.floor(dims().width * 0.42))}
           flexGrow={rightMaximized() ? 1 : 0}
           height="100%"
+          flexDirection="column"
           border={rightMaximized() || rightSurface() === "details" ? [] : ["left"]}
           borderColor={c().border}
           onMouseDown={() => ui.appState.setFocusedRegion("right")}
         >
-          <Switch>
-            <Match when={rightSurface() === "diff"}>
-              <DiffSurface focused={ui.appState.focusedRegion() === "right"} />
-            </Match>
-            <Match when={rightSurface() === "files"}>
-              <FilesSurface focused={ui.appState.focusedRegion() === "right"} />
-            </Match>
-            <Match when={rightSurface() === "terminal"}>
-              <TerminalSurface focused={ui.appState.focusedRegion() === "right"} />
-            </Match>
-            <Match when={rightSurface() === "preview"}>
-              <PreviewSurface focused={ui.appState.focusedRegion() === "right"} />
-            </Match>
-            <Match when={rightSurface() === "details"}>
-              <DetailsSurface focused={ui.appState.focusedRegion() === "right"} />
-            </Match>
-          </Switch>
+          <Show when={rightMaximized()}>
+            <box
+              flexDirection="row"
+              justifyContent="space-between"
+              width="100%"
+              height={1}
+              flexShrink={0}
+              paddingLeft={1}
+              paddingRight={1}
+              backgroundColor={c().toolbar}
+              border={["bottom"]}
+              borderColor={c().accent}
+            >
+              <text fg={c().accent}>
+                <strong>{`Maximized · ${rightSurface()}`}</strong>
+              </text>
+              <QuietAction
+                keyHint="Alt+Shift+E"
+                label="Restore"
+                color={c().accent}
+                onPress={() => void ui.dispatchCommand("rightPanel.toggleMaximized")}
+              />
+            </box>
+          </Show>
+          <box flexGrow={1} width="100%" flexDirection="column">
+            <Switch>
+              <Match when={rightSurface() === "diff"}>
+                <DiffSurface focused={ui.appState.focusedRegion() === "right"} />
+              </Match>
+              <Match when={rightSurface() === "files"}>
+                <FilesSurface focused={ui.appState.focusedRegion() === "right"} />
+              </Match>
+              <Match when={rightSurface() === "terminal"}>
+                <TerminalSurface focused={ui.appState.focusedRegion() === "right"} />
+              </Match>
+              <Match when={rightSurface() === "preview"}>
+                <PreviewSurface focused={ui.appState.focusedRegion() === "right"} />
+              </Match>
+              <Match when={rightSurface() === "details"}>
+                <DetailsSurface focused={ui.appState.focusedRegion() === "right"} />
+              </Match>
+            </Switch>
+          </box>
         </box>
       </Show>
 

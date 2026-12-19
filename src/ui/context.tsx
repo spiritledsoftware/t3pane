@@ -207,6 +207,7 @@ export interface T3UiContextValue extends SurfaceManagerContext {
   readonly copyToClipboard: (text: string, label?: string) => void;
   readonly openExternalUrl: (url: string) => void;
   readonly openFileInEditor: (filePath: string, line?: number) => Promise<void>;
+  readonly switchEnvironment: (envId: EnvironmentId) => void;
   readonly editDraftInExternalEditor: (
     initialText: string,
     onSync: (nextText: string) => void,
@@ -907,6 +908,19 @@ export const T3UiProvider: ParentComponent<{
     ),
   );
 
+  const switchEnvironment = (nextEnv: EnvironmentId) => {
+    appState.setActiveEnvironmentId(nextEnv);
+    const curDraft = appState.activeDraft();
+    const curThread = appState.activeThread();
+    const firstProjInEnv = allProjects().find((p) => p.environmentId === nextEnv)?.project.id ?? null;
+    if (curDraft && curDraft.environmentId !== nextEnv) {
+      appState.startNewDraft(nextEnv, firstProjInEnv);
+    } else if (curThread && curThread.environmentId !== nextEnv) {
+      appState.startNewDraft(nextEnv, firstProjInEnv);
+    }
+    appState.pushToast(`Environment: ${environmentLabels().get(nextEnv) ?? nextEnv}`, "info");
+  };
+
   const stepEffort = (delta: 1 | -1) => {
     const cfg = activeServerConfig();
     const selProvider = appState.selectedProvider();
@@ -1242,9 +1256,7 @@ export const T3UiProvider: ParentComponent<{
         }
         const cur = primaryEnvId();
         const nextIdx = cur ? (ids.indexOf(cur) + 1) % ids.length : 0;
-        const nextEnv = ids[nextIdx]!;
-        appState.setActiveEnvironmentId(nextEnv);
-        appState.pushToast(`Environment: ${environmentLabels().get(nextEnv) ?? nextEnv}`, "info");
+        switchEnvironment(ids[nextIdx]!);
         return;
       }
       case "composer.mode": {
@@ -1740,6 +1752,7 @@ export const T3UiProvider: ParentComponent<{
     copyToClipboard,
     openExternalUrl,
     openFileInEditor,
+    switchEnvironment,
     editDraftInExternalEditor,
     sendPrompt,
     pendingChords,

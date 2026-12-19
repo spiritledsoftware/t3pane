@@ -66,6 +66,12 @@ export function PreviewSurface(props: { readonly focused?: boolean; readonly sta
   });
 
   createEffect(() => {
+    const len = sessions().length;
+    if (len === 0) setSelectedUrlIdx(0);
+    else if (selectedUrlIdx() >= len) setSelectedUrlIdx(len - 1);
+  });
+
+  createEffect(() => {
     if (!isFocused()) return;
     const sess = sessions()[selectedUrlIdx()];
     const info = sess ? navInfo(sess.navStatus) : null;
@@ -131,14 +137,30 @@ export function PreviewSurface(props: { readonly focused?: boolean; readonly sta
         setUrlPromptOpen(false);
       } else if (key.name === "return") {
         key.preventDefault();
-        const url = urlPromptText().trim();
+        const rawUrl = urlPromptText().trim();
         setUrlPromptOpen(false);
-        if (url) ui.openExternalUrl(url);
+        if (rawUrl) {
+          const normalized = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+          try {
+            const parsed = new URL(normalized);
+            if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+              ui.openExternalUrl(parsed.toString());
+            } else {
+              ui.appState.pushToast("Only http:// and https:// URLs can be opened", "warning");
+            }
+          } catch {
+            ui.appState.pushToast(`Invalid URL: ${rawUrl}`, "warning");
+          }
+        }
       }
       return;
     }
     if (filterFocused()) {
-      if (key.name === "escape" || key.name === "return") {
+      if (key.name === "escape") {
+        key.preventDefault();
+        setFilterText("");
+        setFilterFocused(false);
+      } else if (key.name === "return") {
         key.preventDefault();
         setFilterFocused(false);
       }
@@ -189,7 +211,12 @@ export function PreviewSurface(props: { readonly focused?: boolean; readonly sta
             flexGrow={1}
             focused={urlPromptOpen()}
             value={urlPromptText()}
-            placeholder="https://localhost:3000 (Enter to open, Esc cancel)"
+            placeholder="https://localhost:3000"
+            textColor={c().text}
+            focusedTextColor={c().text}
+            backgroundColor={c().surfaceRaised}
+            focusedBackgroundColor={c().surfaceRaised}
+            placeholderColor={c().placeholder}
             onInput={(v: string) => setUrlPromptText(v)}
           />
         </box>
@@ -210,7 +237,12 @@ export function PreviewSurface(props: { readonly focused?: boolean; readonly sta
             flexGrow={1}
             focused={filterFocused()}
             value={filterText()}
-            placeholder="Filter previews..."
+            placeholder="Filter previews…"
+            textColor={c().text}
+            focusedTextColor={c().text}
+            backgroundColor={c().surfaceRaised}
+            focusedBackgroundColor={c().surfaceRaised}
+            placeholderColor={c().placeholder}
             onInput={(v: string) => setFilterText(v)}
           />
         </box>
@@ -225,7 +257,9 @@ export function PreviewSurface(props: { readonly focused?: boolean; readonly sta
             when={sessions().length > 0}
             fallback={
               <text fg={c().textMuted}>
-                No active browser preview sessions reported by the T3 Code server.
+                {filterText().trim()
+                  ? `No preview sessions match "${filterText().trim()}". Press / then Esc to clear.`
+                  : "No active browser preview sessions reported by the T3 Code server."}
               </text>
             }
           >
@@ -305,11 +339,24 @@ export function PreviewSurface(props: { readonly focused?: boolean; readonly sta
       </scrollbox>
 
       <KeyHintsBar
-        hints={[
-          { key: "j/k", label: "Select Preview" },
-          { key: "o/Enter", label: "Open in Browser" },
-          { key: "Alt+W", label: "Close" },
-        ]}
+        hints={
+          urlPromptOpen()
+            ? [
+                { key: "Enter", label: "Open URL" },
+                { key: "Esc", label: "Cancel" },
+              ]
+            : filterFocused()
+              ? [
+                  { key: "Enter", label: "Apply" },
+                  { key: "Esc", label: "Clear" },
+                ]
+              : [
+                  { key: "j/k", label: "Select" },
+                  { key: "o/Enter", label: "Open" },
+                  { key: "/", label: "Filter" },
+                  { key: "Alt+W", label: "Close" },
+                ]
+        }
       />
 
       <Show when={props.standalone}>
