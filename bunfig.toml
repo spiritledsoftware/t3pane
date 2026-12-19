@@ -1,0 +1,4 @@
+# Keep default Bun startup lean (~60ms) so `t3tui attach` avoids loading Babel/Solid/OpenTUI.
+# The daemon path calls `await import("@opentui/solid/preload")` dynamically before loading TSX.
+[test]
+preload = ["@opentui/solid/preload"]

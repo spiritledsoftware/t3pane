@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.bun/
+*.log
+.DS_Store
+.t3tui-spike*
+.worktrees/
+coverage/
