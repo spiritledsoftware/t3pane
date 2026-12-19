@@ -62,7 +62,12 @@ import {
   createThreadEnvironmentAtoms,
   createThreadFamilyAtoms,
 } from "@t3tools/client-runtime/state/threads";
-import { type EnvironmentId, WS_METHODS } from "@t3tools/contracts";
+import {
+  type EnvironmentId,
+  type OrchestrationV2ShellSnapshot,
+  type ServerConfig,
+  WS_METHODS,
+} from "@t3tools/contracts";
 import { createVcsEnvironmentAtoms } from "@t3tools/client-runtime/state/vcs";
 import { RelayWebClientId } from "@t3tools/contracts/relay";
 import * as Digest from "effect/crypto/Digest";
@@ -413,6 +418,30 @@ export async function createT3ClientRuntime(options: CreateT3RuntimeOptions = {}
       ),
   });
 
+  // Reactive multi-environment aggregation atoms (subscribes dynamically to every enabled env)
+  const allShellSnapshotsAtom = Atom.make((get) => {
+    const cat = get(catalog.catalogValueAtom);
+    const out = new Map<EnvironmentId, OrchestrationV2ShellSnapshot>();
+    for (const [envId, entry] of cat.entries) {
+      if (!entry.enabled || entry.unsupportedReason !== undefined) continue;
+      const state = get(shell.stateValueAtom(envId));
+      const snap = Option.getOrNull(state.snapshot);
+      if (snap) out.set(envId, snap);
+    }
+    return out;
+  }).pipe(Atom.withLabel("t3tui:all-shell-snapshots"));
+
+  const allServerConfigsAtom = Atom.make((get) => {
+    const cat = get(catalog.catalogValueAtom);
+    const out = new Map<EnvironmentId, ServerConfig>();
+    for (const [envId, entry] of cat.entries) {
+      if (!entry.enabled || entry.unsupportedReason !== undefined) continue;
+      const cfg = get(server.configValueAtom(envId));
+      if (cfg) out.set(envId, cfg);
+    }
+    return out;
+  }).pipe(Atom.withLabel("t3tui:all-server-configs"));
+
   return {
     discovered,
     hasAuth: Boolean(initialToken),
@@ -421,6 +450,8 @@ export async function createT3ClientRuntime(options: CreateT3RuntimeOptions = {}
     atoms: {
       catalog,
       pairRemoteEnvironment,
+      allShellSnapshotsAtom,
+      allServerConfigsAtom,
       session,
       server,
       shell,

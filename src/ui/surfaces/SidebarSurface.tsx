@@ -95,23 +95,36 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
       Boolean(t.thread.settledAt || t.thread.settledOverride === "settled");
 
     if (prefs.boringSidebar) {
-      // Boring mode: group all threads directly under collapsible Project Folders
-      const byProj = new Map<string, { project: OrchestrationProjectShell; envId: EnvironmentId; items: ScopedThread[] }>();
+      // Boring mode: group all threads directly under collapsible Project Folders (scoped by env)
+      const byProj = new Map<
+        string,
+        { key: string; project: OrchestrationProjectShell; envId: EnvironmentId; envLabel: string; items: ScopedThread[] }
+      >();
+      const envFilter = ui.appState.selectedEnvFilter();
       for (const proj of ui.allProjects()) {
-        byProj.set(proj.project.id, { project: proj.project, envId: proj.environmentId, items: [] });
+        if (envFilter && proj.environmentId !== envFilter) continue;
+        const key = `${proj.environmentId}:${proj.project.id}`;
+        byProj.set(key, {
+          key,
+          project: proj.project,
+          envId: proj.environmentId,
+          envLabel: proj.environmentLabel,
+          items: [],
+        });
       }
       for (const item of list) {
-        const bucket = byProj.get(item.thread.projectId);
+        const key = `${item.environmentId}:${item.thread.projectId}`;
+        const bucket = byProj.get(key);
         if (bucket) bucket.items.push(item);
       }
 
       const collapsed = ui.appState.collapsedProjects();
       for (const bucket of byProj.values()) {
         if (bucket.items.length === 0 && ui.appState.sidebarSearch().trim().length > 0) continue;
-        const expanded = !collapsed.has(bucket.project.id);
+        const expanded = !collapsed.has(bucket.key);
         out.push({
           kind: "project-folder",
-          id: `proj:${bucket.project.id}`,
+          id: `proj:${bucket.key}`,
           project: bucket.project,
           envId: bucket.envId,
           count: bucket.items.length,
@@ -119,8 +132,8 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
           toggle: () => {
             ui.appState.setCollapsedProjects((prev) => {
               const next = new Set(prev);
-              if (next.has(bucket.project.id)) next.delete(bucket.project.id);
-              else next.add(bucket.project.id);
+              if (next.has(bucket.key)) next.delete(bucket.key);
+              else next.add(bucket.key);
               return next;
             });
           },
@@ -129,7 +142,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
           for (const item of bucket.items.slice(0, 20)) {
             out.push({
               kind: "thread",
-              id: `t:${item.thread.id}`,
+              id: `t:${item.environmentId}:${item.thread.id}`,
               item,
               indent: 1,
               jumpIndex: jumpCounter < 9 ? ++jumpCounter : undefined,
@@ -435,6 +448,32 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
       }
       return;
     }
+    if (key.name === "e" && !key.ctrl && !key.option) {
+      // Cycle environment scope filter when multiple environments are connected
+      key.preventDefault();
+      const envs = ui.environmentIds();
+      if (envs.length <= 1) return;
+      const cur = ui.appState.selectedEnvFilter();
+      if (!cur) {
+        const next = envs[0]!;
+        ui.appState.setSelectedEnvFilter(next);
+        ui.appState.pushToast(`Environment: ${ui.environmentLabels().get(next) ?? next}`, "info");
+      } else {
+        const idx = envs.indexOf(cur);
+        const next = envs[idx + 1] ?? null;
+        ui.appState.setSelectedEnvFilter(next);
+        ui.appState.pushToast(
+          next ? `Environment: ${ui.environmentLabels().get(next) ?? next}` : "Environment: All",
+          "info",
+        );
+      }
+      return;
+    }
+    if (key.name === "tab" && !props.standalone) {
+      key.preventDefault();
+      ui.appState.setFocusedRegion("main");
+      return;
+    }
     if (key.name === "n" && !key.ctrl && !key.option) {
       key.preventDefault();
       void ui.dispatchCommand("chat.new");
@@ -554,6 +593,11 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     const pid = ui.appState.selectedProjectId();
     return pid ? ui.allProjects().find((p) => p.project.id === pid)?.project.title ?? "Project" : "All projects";
   });
+  const activeFilterEnvLabel = createMemo(() => {
+    const eid = ui.appState.selectedEnvFilter();
+    return eid ? ui.environmentLabels().get(eid) ?? eid : `All (${ui.environmentIds().length})`;
+  });
+  const showMultiEnvBadges = () => ui.environmentIds().length > 1 && !ui.appState.selectedEnvFilter();
 
   return (
     <box
@@ -660,6 +704,31 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
           {ui.appState.preferences().boringSidebar ? "[Dirs]" : "[Inbox]"}
         </text>
       </box>
+
+      {/* Multi-Environment Filter Strip (shown automatically when >1 environment connected) */}
+      <Show when={ui.environmentIds().length > 1}>
+        <box
+          flexDirection="row"
+          justifyContent="space-between"
+          alignItems="center"
+          height={1}
+          paddingLeft={1}
+          paddingRight={1}
+        >
+          <text
+            fg={ui.appState.selectedEnvFilter() ? c().accent : c().sidebarMutedForeground}
+            onMouseDown={() => {
+              const envs = ui.environmentIds();
+              const cur = ui.appState.selectedEnvFilter();
+              const idx = cur ? envs.indexOf(cur) : -1;
+              ui.appState.setSelectedEnvFilter(envs[idx + 1] ?? null);
+            }}
+          >
+            {truncateText(`◉ Env: ${activeFilterEnvLabel()}`, width() - 6)}
+          </text>
+          <text fg={c().textMuted}>[e]</text>
+        </box>
+      </Show>
 
       {/* Thread List Scroll Area */}
       <scrollbox
@@ -832,14 +901,21 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
                     </text>
                   </box>
 
-                  {/* Line 2: Project · Status label (if urgent/working) · PR badge · Worktree · Jump hint */}
+                  {/* Line 2: Project · Env pill (multi-env) · Status label · PR badge · Worktree · Jump hint */}
                   <box flexDirection="row" justifyContent="space-between" width="100%" height={1}>
-                    <box flexDirection="row" gap={1} flexShrink={1}>
-                      <text fg={c().sidebarMutedForeground}>
-                        {truncateText(item.project?.title ?? "No project", Math.max(8, width() - 16))}
+                    <box flexDirection="row" gap={1} flexShrink={1} overflow="hidden">
+                      <text fg={c().sidebarMutedForeground} wrapMode="none">
+                        {truncateText(
+                          showMultiEnvBadges()
+                            ? `${item.project?.title ?? "No project"} · ${item.environmentLabel}`
+                            : (item.project?.title ?? "No project"),
+                          Math.max(8, width() - 15),
+                        )}
                       </text>
                       <Show when={badge().urgent || badge().label === "Working" || badge().label === "Goal"}>
-                        <text fg={toneColor(ui.theme(), badge().tone)}>{badge().label}</text>
+                        <text fg={toneColor(ui.theme(), badge().tone)} flexShrink={0} wrapMode="none">
+                          {badge().label}
+                        </text>
                       </Show>
                     </box>
                     <box flexDirection="row" gap={1}>

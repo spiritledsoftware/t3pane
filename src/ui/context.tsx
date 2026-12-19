@@ -15,7 +15,6 @@ import {
 } from "@t3tools/contracts";
 import type { ThemeDefinition } from "@t3tools/shared/themePalettes";
 import * as DateTime from "effect/DateTime";
-import * as Option from "effect/Option";
 import {
   createContext,
   createEffect,
@@ -171,6 +170,8 @@ export interface T3UiContextValue extends SurfaceManagerContext {
   readonly environmentLabels: Accessor<ReadonlyMap<EnvironmentId, string>>;
   readonly primaryEnvId: Accessor<EnvironmentId | null>;
   readonly activeServerConfig: Accessor<ServerConfig | null>;
+  readonly serverConfigsByEnv: Accessor<ReadonlyMap<EnvironmentId, ServerConfig>>;
+  readonly shellSnapshotsByEnv: Accessor<ReadonlyMap<EnvironmentId, OrchestrationV2ShellSnapshot>>;
   readonly activeShellSnapshot: Accessor<OrchestrationV2ShellSnapshot | null>;
   readonly allProjects: Accessor<ReadonlyArray<ScopedProject>>;
   readonly allThreads: Accessor<ReadonlyArray<ScopedThread>>;
@@ -220,80 +221,92 @@ export const T3UiProvider: ParentComponent<{
   });
 
   const primaryEnvId = createMemo<EnvironmentId | null>(() => {
+    const activeThreadEnv = appState.activeThread()?.environmentId;
+    const activeDraftEnv = appState.activeDraft()?.environmentId;
     const selected = appState.activeEnvironmentId();
     const ids = environmentIds();
+    if (activeThreadEnv && ids.includes(activeThreadEnv)) return activeThreadEnv;
+    if (activeDraftEnv && ids.includes(activeDraftEnv)) return activeDraftEnv;
     if (selected && ids.includes(selected)) return selected;
     return ids[0] ?? null;
   });
 
-  const activeServerConfig = useDynamicAtom<ServerConfig | null>(
+  const shellSnapshotsByEnv = useDynamicAtom<ReadonlyMap<EnvironmentId, OrchestrationV2ShellSnapshot>>(
     runtime.registry,
-    () => {
-      const id = primaryEnvId();
-      return id ? runtime.atoms.server.configValueAtom(id) : null;
-    },
-    null,
+    () => runtime.atoms.allShellSnapshotsAtom ?? null,
+    new Map(),
   );
 
-  const activeShellState = useDynamicAtom(
+  const serverConfigsByEnv = useDynamicAtom<ReadonlyMap<EnvironmentId, ServerConfig>>(
     runtime.registry,
-    () => {
-      const id = primaryEnvId();
-      return id ? runtime.atoms.shell.stateValueAtom(id) : null;
-    },
-    null,
+    () => runtime.atoms.allServerConfigsAtom ?? null,
+    new Map(),
   );
 
-  const activeShellSnapshot = createMemo<OrchestrationV2ShellSnapshot | null>(() => {
-    const st = activeShellState();
-    return st ? Option.getOrNull(st.snapshot) : null;
+  const activeServerConfig = createMemo<ServerConfig | null>(() => {
+    const id = primaryEnvId();
+    if (!id) return null;
+    return serverConfigsByEnv().get(id) ?? null;
   });
 
-  // Auto-select first environment and first active thread on initial snapshot load
+  const activeShellSnapshot = createMemo<OrchestrationV2ShellSnapshot | null>(() => {
+    const id = primaryEnvId();
+    if (!id) return null;
+    return shellSnapshotsByEnv().get(id) ?? null;
+  });
+
+  // Auto-select first environment and first active thread across all connected environments
   createEffect(() => {
     const id = primaryEnvId();
     if (id && appState.activeEnvironmentId() !== id) {
       appState.setActiveEnvironmentId(id);
     }
-    const snap = activeShellSnapshot();
-    if (id && snap && !appState.activeThread() && !appState.activeDraft()) {
-      const candidates = snap.threads.filter((t) => !t.deletedAt && !t.archivedAt);
-      const firstActive =
-        candidates.find((t) => !t.settledAt && t.settledOverride !== "settled") ?? candidates[0];
-      if (firstActive) {
-        appState.selectThread(id, firstActive.id, false);
+    if (!appState.activeThread() && !appState.activeDraft()) {
+      const snaps = shellSnapshotsByEnv();
+      for (const [envId, snap] of snaps) {
+        const candidates = snap.threads.filter((t) => !t.deletedAt && !t.archivedAt);
+        const firstActive =
+          candidates.find((t) => !t.settledAt && t.settledOverride !== "settled") ?? candidates[0];
+        if (firstActive) {
+          appState.selectThread(envId, firstActive.id, false);
+          break;
+        }
       }
     }
   });
 
   const allProjects = createMemo<ReadonlyArray<ScopedProject>>(() => {
-    const id = primaryEnvId();
-    const snap = activeShellSnapshot();
-    if (!id || !snap) return [];
-    const label = environmentLabels().get(id) ?? id;
-    return snap.projects
-      .filter((p) => !p.archivedAt)
-      .map((project) => ({
-        environmentId: id,
-        environmentLabel: label,
-        project,
-      }));
+    const snaps = shellSnapshotsByEnv();
+    const labels = environmentLabels();
+    const out: ScopedProject[] = [];
+    for (const [envId, snap] of snaps) {
+      const label = labels.get(envId) ?? envId;
+      for (const project of snap.projects) {
+        if (project.archivedAt) continue;
+        out.push({ environmentId: envId, environmentLabel: label, project });
+      }
+    }
+    return out;
   });
 
   const allThreads = createMemo<ReadonlyArray<ScopedThread>>(() => {
-    const id = primaryEnvId();
-    const snap = activeShellSnapshot();
-    if (!id || !snap) return [];
-    const label = environmentLabels().get(id) ?? id;
-    const byProject = new Map(snap.projects.map((p) => [p.id, p]));
-    return snap.threads
-      .filter((t) => !t.deletedAt && !t.archivedAt)
-      .map((thread) => ({
-        environmentId: id,
-        environmentLabel: label,
-        thread,
-        project: byProject.get(thread.projectId) ?? null,
-      }));
+    const snaps = shellSnapshotsByEnv();
+    const labels = environmentLabels();
+    const out: ScopedThread[] = [];
+    for (const [envId, snap] of snaps) {
+      const label = labels.get(envId) ?? envId;
+      const byProject = new Map(snap.projects.map((p) => [p.id, p]));
+      for (const thread of snap.threads) {
+        if (thread.deletedAt || thread.archivedAt) continue;
+        out.push({
+          environmentId: envId,
+          environmentLabel: label,
+          thread,
+          project: byProject.get(thread.projectId) ?? null,
+        });
+      }
+    }
+    return out;
   });
 
   const activeThreadShell = createMemo<ScopedThread | null>(() => {
@@ -870,6 +883,8 @@ export const T3UiProvider: ParentComponent<{
     environmentLabels,
     primaryEnvId,
     activeServerConfig,
+    serverConfigsByEnv,
+    shellSnapshotsByEnv,
     activeShellSnapshot,
     allProjects,
     allThreads,

@@ -40,6 +40,8 @@ function makeStubRuntime(): T3ClientRuntime {
     registry,
     atoms: {
       catalog: { catalogValueAtom: emptyCatalog },
+      allShellSnapshotsAtom: Atom.make(new Map()),
+      allServerConfigsAtom: Atom.make(new Map()),
       server: { configValueAtom: () => Atom.make(null) },
       shell: { stateValueAtom: () => Atom.make(null) },
       threadDetails: {
