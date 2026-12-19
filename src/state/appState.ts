@@ -192,9 +192,10 @@ export function createAppState() {
   const [historyIndex, setHistoryIndex] = createSignal(-1);
   const [closedViews, setClosedViews] = createSignal<ReadonlyArray<SurfaceKind>>([]);
 
-  // Composer state (per-thread draft text, model/effort/mode/worktree overrides, stashes)
+  // Composer state (per-thread draft text, model/effort/mode/worktree overrides, stashes, history)
   const [draftTexts, setDraftTexts] = createSignal<ReadonlyMap<string, string>>(new Map());
   const [stashes, setStashes] = createSignal<ReadonlyArray<StashedPrompt>>([]);
+  const [promptHistory, setPromptHistory] = createSignal<ReadonlyArray<string>>([]);
   const [selectedProvider, setSelectedProvider] = createSignal<string | null>(null);
   const [selectedModel, setSelectedModel] = createSignal<string | null>(null);
   const [selectedEffort, setSelectedEffort] = createSignal<string | null>(null);
@@ -315,6 +316,15 @@ export function createAppState() {
     });
   };
 
+  const pushPromptHistory = (text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    setPromptHistory((prev) => {
+      const deduped = prev[prev.length - 1] === trimmed ? prev : [...prev, trimmed];
+      return deduped.slice(-80);
+    });
+  };
+
   const stashPrompt = (threadKey: string, text: string) => {
     if (!text.trim()) return;
     const item: StashedPrompt = {
@@ -390,6 +400,8 @@ export function createAppState() {
     stashes,
     setStashes,
     stashPrompt,
+    promptHistory,
+    pushPromptHistory,
     selectedProvider,
     setSelectedProvider,
     selectedModel,

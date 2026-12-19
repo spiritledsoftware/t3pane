@@ -6,6 +6,7 @@ import { For, Show, createMemo, createSignal } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { formatRelativeTime, truncateText, useGlobalShortcuts, useT3Ui } from "../context.tsx";
 import { KeyHintsBar, RailBlock, SurfaceHeader, TabStrip, ToastStack } from "../components/Primitives.tsx";
+import { renderFractionalBar, renderSparkline } from "../visuals.ts";
 
 type UsageTab = "cost" | "tokens" | "limits";
 type UsageWindow = "24h" | "7d" | "30d" | "90d";
@@ -46,9 +47,7 @@ function formatTokens(n: number): string {
 }
 
 function renderBar(ratio: number, width = 22): string {
-  const clamped = Math.max(0, Math.min(1, ratio));
-  const filled = Math.round(clamped * width);
-  return `${"█".repeat(filled)}${"░".repeat(Math.max(0, width - filled))}`;
+  return renderFractionalBar(ratio, width, "░");
 }
 
 function bucketTotalTokens(b: UsageBucket): number {
@@ -286,6 +285,37 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
     return Math.max(0.0001, ...list.map((d) => (tab() === "tokens" ? d.tokens : d.costUsd)));
   });
 
+  // Chronological sparkline series (oldest -> newest) inspired by `btop` / `bottom`
+  const trendSparkline = createMemo(() => {
+    const chrono = [...byDay()].reverse();
+    return renderSparkline(
+      chrono.map((d) => (tab() === "tokens" ? d.tokens : d.costUsd)),
+      16,
+    );
+  });
+
+  // Multi-color stacked token composition segments for Tokens tab
+  const tokenCompositionSegments = createMemo(() => {
+    const t = totals();
+    const total = Math.max(
+      1,
+      t.uncachedInput + t.cachedInput + t.cacheCreation + t.output + t.reasoning,
+    );
+    const barWidth = 44;
+    const raw = [
+      { label: "Uncached", count: t.uncachedInput, color: ui.theme().semantic.info },
+      { label: "Cache Read", count: t.cachedInput, color: ui.theme().semantic.success },
+      { label: "Cache Write", count: t.cacheCreation, color: c().warning },
+      { label: "Output", count: t.output, color: c().accent },
+      { label: "Reason", count: t.reasoning, color: ui.theme().semantic.indigo },
+    ];
+    return raw.map((seg) => ({
+      ...seg,
+      pct: Math.round((seg.count / total) * 100),
+      cells: seg.count > 0 ? Math.max(1, Math.round((seg.count / total) * barWidth)) : 0,
+    }));
+  });
+
   const limitColor = (pct: number) =>
     pct >= 90 ? c().error : pct >= 70 ? c().warning : ui.theme().semantic.success;
 
@@ -346,7 +376,14 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
 
             <box flexGrow={1}>
               <RailBlock railColor={c().border} bg={c().surfaceRaised}>
-                <text fg={c().textMuted}>Activity</text>
+                <box flexDirection="row" justifyContent="space-between" width="100%">
+                  <text fg={c().textMuted}>Activity</text>
+                  <Show when={trendSparkline()}>
+                    <text fg={ui.theme().semantic.info} wrapMode="none">
+                      {trendSparkline()}
+                    </text>
+                  </Show>
+                </box>
                 <text fg={c().text}>
                   <strong>{`${totals().sessions} sessions`}</strong>
                 </text>
@@ -371,15 +408,37 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
                 </box>
               }
             >
-              {/* Token breakdown bar on Tokens tab */}
+              {/* Stacked multi-color Token Composition bar on Tokens tab (btop style) */}
               <Show when={tab() === "tokens"}>
                 <RailBlock railColor={ui.theme().semantic.indigo}>
                   <text fg={c().text}>
                     <strong>Token Composition</strong>
                   </text>
-                  <text fg={c().textMuted}>
-                    {`Uncached Input: ${formatTokens(totals().uncachedInput)}   Cache Read: ${formatTokens(totals().cachedInput)}   Cache Write: ${formatTokens(totals().cacheCreation)}   Output: ${formatTokens(totals().output)}   Reasoning: ${formatTokens(totals().reasoning)}`}
-                  </text>
+                  <box flexDirection="row" gap={0} width="100%" overflow="hidden">
+                    <For each={tokenCompositionSegments()}>
+                      {(seg) => (
+                        <Show when={seg.cells > 0}>
+                          <text fg={seg.color} flexShrink={0} wrapMode="none">
+                            {"█".repeat(seg.cells)}
+                          </text>
+                        </Show>
+                      )}
+                    </For>
+                  </box>
+                  <box flexDirection="row" gap={2} flexWrap="wrap">
+                    <For each={tokenCompositionSegments()}>
+                      {(seg) => (
+                        <box flexDirection="row" gap={0} flexShrink={0}>
+                          <text fg={seg.color} flexShrink={0} wrapMode="none">
+                            {"■ "}
+                          </text>
+                          <text fg={c().textMuted} flexShrink={0} wrapMode="none">
+                            {`${seg.label} ${formatTokens(seg.count)} (${seg.pct}%)`}
+                          </text>
+                        </box>
+                      )}
+                    </For>
+                  </box>
                 </RailBlock>
               </Show>
 
@@ -413,11 +472,18 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
                 </Show>
               </RailBlock>
 
-              {/* Daily / Hourly Trend */}
+              {/* Daily / Hourly Trend with btop-style Unicode Sparkline */}
               <RailBlock railColor={ui.theme().semantic.info}>
-                <text fg={c().text}>
-                  <strong>{win() === "24h" ? "Hourly Activity" : "Daily Activity"}</strong>
-                </text>
+                <box flexDirection="row" justifyContent="space-between" width="100%">
+                  <text fg={c().text}>
+                    <strong>{win() === "24h" ? "Hourly Activity" : "Daily Activity"}</strong>
+                  </text>
+                  <Show when={trendSparkline()}>
+                    <text fg={ui.theme().semantic.info} wrapMode="none">
+                      {trendSparkline()}
+                    </text>
+                  </Show>
+                </box>
                 <For each={byDay()}>
                   {(d) => {
                     const val = () => (tab() === "tokens" ? d.tokens : d.costUsd);

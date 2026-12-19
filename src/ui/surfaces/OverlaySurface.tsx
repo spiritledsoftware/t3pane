@@ -20,13 +20,14 @@ import {
   useT3Ui,
   type ScopedThread,
 } from "../context.tsx";
-import { QuietAction, RailBlock } from "../components/Primitives.tsx";
+import { HighlightedText, QuietAction, RailBlock } from "../components/Primitives.tsx";
+import { fuzzyFilterRank, fuzzyMatch } from "../fuzzy.ts";
 import {
   buildModelPreviewInfo,
   shouldUseSplitPicker,
   sliceFilePreview,
 } from "../overlays/telescopePreview.ts";
-import { listAvailableThemes } from "../theme/palette.ts";
+import { listAvailableThemes, resolveTuiTheme } from "../theme/palette.ts";
 
 type PickerPreview =
   | { readonly kind: "thread"; readonly scoped: ScopedThread }
@@ -36,6 +37,12 @@ type PickerPreview =
       readonly kind: "model";
       readonly provider: ServerProvider;
       readonly model: ServerProvider["models"][number];
+    }
+  | {
+      readonly kind: "theme";
+      readonly themeId: string;
+      readonly themeLabel: string;
+      readonly customThemes: ReadonlyArray<ThemeDefinition>;
     };
 
 interface PickerEntry {
@@ -44,6 +51,7 @@ interface PickerEntry {
   readonly label: string;
   readonly detail?: string;
   readonly shortcut?: string;
+  readonly matchIndices?: ReadonlyArray<number>;
   readonly preview?: PickerPreview;
   readonly onSelect: () => void | Promise<void>;
 }
@@ -303,6 +311,126 @@ function ModelLivePreview(props: {
   );
 }
 
+function ThemeLivePreview(props: {
+  readonly themeId: string;
+  readonly themeLabel: string;
+  readonly customThemes: ReadonlyArray<ThemeDefinition>;
+}) {
+  const ui = useT3Ui();
+  const c = () => ui.theme().colors;
+  const resolved = createMemo(() =>
+    resolveTuiTheme(
+      props.themeId,
+      ui.appState.preferences().appearance,
+      props.customThemes,
+      {
+        transparentBackground: false,
+        ansiColors: false,
+      },
+    ),
+  );
+  const pc = () => resolved().colors;
+  const ps = () => resolved().semantic;
+
+  const swatches = createMemo(() => [
+    { label: "accent", color: pc().accent },
+    { label: "info", color: ps().info },
+    { label: "ok", color: ps().success },
+    { label: "warn", color: pc().warning },
+    { label: "err", color: pc().error },
+    { label: "indigo", color: ps().indigo },
+  ]);
+
+  return (
+    <box flexDirection="column" gap={1} width="100%">
+      <box flexDirection="row" justifyContent="space-between" width="100%">
+        <text fg={c().text}>
+          <strong>{props.themeLabel}</strong>
+        </text>
+        <text fg={c().textMuted}>{resolved().appearance}</text>
+      </box>
+
+      {/* Swatch Strip */}
+      <box flexDirection="row" gap={1} flexWrap="wrap">
+        <For each={swatches()}>
+          {(sw) => (
+            <box flexDirection="row" gap={0} flexShrink={0}>
+              <text fg={sw.color}>{"██"}</text>
+              <text fg={c().textMuted}>{` ${sw.label}`}</text>
+            </box>
+          )}
+        </For>
+      </box>
+
+      {/* Mini Live TUI Surface Mockup rendered in the hovered theme's palette */}
+      <box
+        flexDirection="column"
+        width="100%"
+        backgroundColor={pc().canvas}
+        border={true}
+        borderStyle="rounded"
+        borderColor={pc().border}
+        padding={1}
+        gap={1}
+      >
+        <box
+          flexDirection="row"
+          justifyContent="space-between"
+          width="100%"
+          backgroundColor={pc().toolbar}
+          paddingLeft={1}
+          paddingRight={1}
+        >
+          <text fg={pc().accent}>
+            <strong>t3pane</strong>
+          </text>
+          <text fg={pc().textMuted}>main · +14 -3</text>
+        </box>
+
+        <box
+          flexDirection="column"
+          border={["left"]}
+          borderColor={pc().accent}
+          backgroundColor={pc().messageSurface}
+          paddingLeft={1}
+        >
+          <text fg={pc().accent}>
+            <strong>You</strong>
+          </text>
+          <text fg={pc().messageForeground}>Refactor fuzzy picker highlights</text>
+        </box>
+
+        <box flexDirection="column" gap={0}>
+          <text fg={pc().textMuted}>
+            <strong>T3</strong>
+          </text>
+          <text fg={pc().text}>Added smart-case subsequence matching:</text>
+          <box flexDirection="column" backgroundColor={pc().codeBackground} paddingLeft={1}>
+            <text fg={ps().diffRemoveFg} bg={ps().diffRemoveBg}>
+              {"- return text.includes(q);"}
+            </text>
+            <text fg={ps().diffAddFg} bg={ps().diffAddBg}>
+              {"+ return fuzzyMatch(q, text);"}
+            </text>
+          </box>
+        </box>
+
+        <box flexDirection="row" justifyContent="space-between" width="100%" backgroundColor={pc().chrome}>
+          <box backgroundColor={ps().success}>
+            <text fg={pc().accentSurfaceForeground}>
+              <strong>{" INSERT "}</strong>
+            </text>
+          </box>
+          <text fg={pc().accent}>{"◈ gemini-4-neon"}</text>
+          <text fg={ps().success}>{"▓▓▓░░ 42%"}</text>
+        </box>
+      </box>
+
+      <text fg={c().textMuted}>Enter applies theme · Alt+Shift+A toggles dark/light</text>
+    </box>
+  );
+}
+
 export function OverlaySurface(props: { readonly standalone?: boolean }) {
   const ui = useT3Ui();
   const dims = useTerminalDimensions();
@@ -424,22 +552,19 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
     const q = query().trim().toLowerCase();
 
     if (m.kind === "thread-switcher") {
-      return ui
-        .allThreads()
-        .filter((t) => {
-          if (!q) return true;
-          return (
-            t.thread.title.toLowerCase().includes(q) ||
-            (t.project?.title.toLowerCase().includes(q) ?? false) ||
-            (t.thread.branch?.toLowerCase().includes(q) ?? false)
-          );
-        })
+      return fuzzyFilterRank(
+        ui.allThreads(),
+        q,
+        (t) => t.thread.title,
+        (t) => `${t.project?.title ?? ""} ${t.thread.branch ?? ""}`,
+      )
         .slice(0, 60)
-        .map((t) => ({
+        .map(({ item: t, indices }) => ({
           id: `th:${t.environmentId}:${t.thread.id}`,
           group: t.project?.title ?? "thread",
           label: t.thread.title,
           detail: formatRelativeTime(t.thread.updatedAt),
+          matchIndices: indices,
           preview: { kind: "thread", scoped: t },
           onSelect: () => {
             ui.appState.selectThread(t.environmentId, t.thread.id);
@@ -450,20 +575,19 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
     if (m.kind === "pr-picker") {
       const res = prPickerResult();
       const list = res._tag === "Success" ? res.value.entries : [];
-      return list
-        .filter(
-          (pr) =>
-            !q ||
-            pr.title.toLowerCase().includes(q) ||
-            pr.repository.toLowerCase().includes(q) ||
-            String(pr.number).includes(q),
-        )
+      return fuzzyFilterRank(
+        list,
+        q,
+        (pr) => `#${pr.number} ${pr.title}`,
+        (pr) => `${pr.repository} ${pr.author?.login ?? ""}`,
+      )
         .slice(0, 50)
-        .map((pr) => ({
+        .map(({ item: pr, indices }) => ({
           id: pr.url,
           group: pr.repository,
           label: `#${pr.number} ${pr.title}`,
           detail: `@${pr.author?.login ?? "?"}`,
+          matchIndices: indices,
           preview: { kind: "pr", pr },
           onSelect: async () => {
             ui.appState.setSelectedPrUrl(pr.url);
@@ -547,14 +671,14 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
 
       const combined = [...actions, ...threads, ...projects];
       if (!term) return combined.slice(0, 36);
-      return combined
-        .filter(
-          (e) =>
-            e.label.toLowerCase().includes(term) ||
-            (e.detail?.toLowerCase().includes(term) ?? false) ||
-            e.group.toLowerCase().includes(term),
-        )
-        .slice(0, 44);
+      return fuzzyFilterRank(
+        combined,
+        term,
+        (e) => e.label,
+        (e) => `${e.group} ${e.detail ?? ""}`,
+      )
+        .slice(0, 44)
+        .map(({ item, indices }) => ({ ...item, matchIndices: indices }));
     }
 
     if (m.kind === "model-picker") {
@@ -569,22 +693,14 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
         const bScore = bCurrent + (b.enabled ? 2 : 0) + (b.status === "ready" ? 1 : 0);
         return bScore - aScore;
       });
-      const list: PickerEntry[] = [];
+      const allModels: PickerEntry[] = [];
       for (const provider of providers) {
         if (!provider.enabled && !q) continue;
         const providerLabel = provider.displayName ?? provider.driver;
         for (const model of provider.models) {
-          if (
-            q &&
-            !model.name.toLowerCase().includes(q) &&
-            !model.slug.toLowerCase().includes(q) &&
-            !providerLabel.toLowerCase().includes(q)
-          ) {
-            continue;
-          }
           const isCurrent =
             provider.instanceId === currentInstance && model.slug === currentModel;
-          list.push({
+          allModels.push({
             id: `${provider.instanceId}:${model.slug}`,
             group: `${providerLabel}${provider.enabled ? "" : " (off)"}`,
             label: `${isCurrent ? `${ui.icons().done} ` : ""}${model.name || model.slug}`,
@@ -615,17 +731,29 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
           });
         }
       }
-      return list.slice(0, 60);
+      if (!q) return allModels.slice(0, 60);
+      return fuzzyFilterRank(
+        allModels,
+        q,
+        (e) => e.label,
+        (e) => `${e.group} ${e.detail ?? ""}`,
+      )
+        .slice(0, 60)
+        .map(({ item, indices }) => ({ ...item, matchIndices: indices }));
     }
 
     if (m.kind === "effort-picker") {
-      return EFFORT_LEVELS.filter(
-        (e) => !q || e.label.toLowerCase().includes(q) || e.detail.toLowerCase().includes(q),
-      ).map((e) => ({
+      return fuzzyFilterRank(
+        EFFORT_LEVELS,
+        q,
+        (e) => e.label,
+        (e) => e.detail,
+      ).map(({ item: e, indices }) => ({
         id: e.id,
         group: "Effort",
         label: e.label,
         detail: e.detail,
+        matchIndices: indices,
         onSelect: () => {
           ui.appState.setSelectedEffort(e.id);
           ui.appState.pushToast(`Effort: ${e.label}`, "success");
@@ -643,49 +771,61 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
           colors: et.colors as ThemeDefinition["colors"],
           variants: et.variants as ThemeDefinition["variants"],
         }));
-      return listAvailableThemes(custom)
-        .filter((t) => !q || t.label.toLowerCase().includes(q) || t.id.toLowerCase().includes(q))
-        .map((t) => ({
-          id: t.id,
-          group: "Themes",
-          label: `${ui.icons().palette} ${t.label}${ui.appState.preferences().themeId === t.id ? ` ${ui.icons().done}` : ""}`,
-          detail: t.id,
-          onSelect: () => {
-            ui.appState.updatePreferences({ themeId: t.id });
-            ui.appState.pushToast(`Theme: ${t.label}`, "success");
-          },
-        }));
+      return fuzzyFilterRank(
+        listAvailableThemes(custom),
+        q,
+        (t) => `${ui.icons().palette} ${t.label}${ui.appState.preferences().themeId === t.id ? ` ${ui.icons().done}` : ""}`,
+        (t) => t.id,
+      ).map(({ item: t, indices }) => ({
+        id: t.id,
+        group: "Themes",
+        label: `${ui.icons().palette} ${t.label}${ui.appState.preferences().themeId === t.id ? ` ${ui.icons().done}` : ""}`,
+        detail: t.id,
+        matchIndices: indices,
+        preview: { kind: "theme", themeId: t.id, themeLabel: t.label, customThemes: custom },
+        onSelect: () => {
+          ui.appState.updatePreferences({ themeId: t.id });
+          ui.appState.pushToast(`Theme: ${t.label}`, "success");
+        },
+      }));
     }
 
     if (m.kind === "stash-picker") {
-      return ui.appState
-        .stashes()
-        .filter((s) => !q || s.text.toLowerCase().includes(q))
-        .map((s) => ({
-          id: s.id,
-          group: "Stashes",
-          label: truncateText(s.text.replace(/\s+/g, " "), 58),
-          detail: formatRelativeTime(s.createdAt),
-          onSelect: () => {
-            const key = ui.activeThreadShell()?.thread.id ?? ui.appState.activeDraft()?.draftId ?? "global";
-            ui.appState.setDraftText(key, s.text);
-            ui.appState.setStashes((prev) => prev.filter((x) => x.id !== s.id));
-            ui.appState.pushToast("Restored stashed prompt", "success");
-          },
-        }));
+      return fuzzyFilterRank(
+        ui.appState.stashes(),
+        q,
+        (s) => truncateText(s.text.replace(/\s+/g, " "), 58),
+      ).map(({ item: s, indices }) => ({
+        id: s.id,
+        group: "Stashes",
+        label: truncateText(s.text.replace(/\s+/g, " "), 58),
+        detail: formatRelativeTime(s.createdAt),
+        matchIndices: indices,
+        onSelect: () => {
+          const key = ui.activeThreadShell()?.thread.id ?? ui.appState.activeDraft()?.draftId ?? "global";
+          ui.appState.setDraftText(key, s.text);
+          ui.appState.setStashes((prev) => prev.filter((x) => x.id !== s.id));
+          ui.appState.pushToast("Restored stashed prompt", "success");
+        },
+      }));
     }
 
     if (m.kind === "branch-picker") {
       const res = vcsRefsResult();
       const refs = res._tag === "Success" ? res.value.refs : [];
-      return refs
-        .filter((r) => !q || r.name.toLowerCase().includes(q))
+      return fuzzyFilterRank(
+        refs,
+        q,
+        (r) => `${r.current ? `${ui.icons().pinned} ` : `${ui.icons().branch} `}${r.name}`,
+        (r) => r.remoteName ?? undefined,
+      )
         .slice(0, 50)
-        .map((r) => ({
+        .map(({ item: r, indices }) => ({
           id: `${r.isRemote ? "remote" : "local"}:${r.name}`,
           group: r.isRemote ? "remote" : "local",
           label: `${r.current ? `${ui.icons().pinned} ` : `${ui.icons().branch} `}${r.name}`,
           detail: r.isRemote ? (r.remoteName ?? "remote") : r.isDefault ? "default" : "local",
+          matchIndices: indices,
           onSelect: () => {
             ui.appState.setBaseBranch(r.name);
             ui.appState.pushToast(`Branch: ${r.name}`, "success");
@@ -696,16 +836,21 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
     if (m.kind === "file-picker") {
       const res = fileSearchResult();
       const items = res._tag === "Success" ? res.value.entries : [];
-      return items.map((entry) => ({
-        id: entry.path,
-        group: entry.kind === "directory" ? "dir" : "file",
-        label: `${ui.fileIcon(entry.path, entry.kind === "directory")} ${entry.path}`.trim(),
-        preview: entry.kind === "file" ? { kind: "file", path: entry.path } : undefined,
-        onSelect: async () => {
-          ui.appState.setSelectedFilePath(entry.path);
-          await ui.surfaceManager.openSurface("files");
-        },
-      }));
+      return items.map((entry) => {
+        const label = `${ui.fileIcon(entry.path, entry.kind === "directory")} ${entry.path}`.trim();
+        const fm = q ? fuzzyMatch(q, label) : null;
+        return {
+          id: entry.path,
+          group: entry.kind === "directory" ? "dir" : "file",
+          label,
+          matchIndices: fm?.indices,
+          preview: entry.kind === "file" ? { kind: "file", path: entry.path } : undefined,
+          onSelect: async () => {
+            ui.appState.setSelectedFilePath(entry.path);
+            await ui.surfaceManager.openSurface("files");
+          },
+        };
+      });
     }
 
     if (m.kind === "content-search") {
@@ -904,6 +1049,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
       k === "content-search" ||
       k === "pr-picker" ||
       k === "model-picker" ||
+      k === "theme-picker" ||
       (k === "command-palette" && selectedEntry()?.preview !== undefined)
     );
   };
@@ -1267,9 +1413,13 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
                               {truncateText(entry.group, 14)}
                             </text>
                           </Show>
-                          <text fg={active() ? c().text : c().sidebarForeground} wrapMode="none">
-                            {active() ? <strong>{entry.label}</strong> : entry.label}
-                          </text>
+                          <HighlightedText
+                            text={entry.label}
+                            indices={entry.matchIndices}
+                            fg={active() ? c().text : c().sidebarForeground}
+                            matchFg={c().accent}
+                            bold={active()}
+                          />
                         </box>
                         <box flexDirection="row" gap={1} flexShrink={0}>
                           <Show when={entry.detail && !showSplitPreview()}>
@@ -1332,6 +1482,15 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
                       if (p.kind === "model") {
                         return <ModelLivePreview provider={p.provider} model={p.model} />;
                       }
+                      if (p.kind === "theme") {
+                        return (
+                          <ThemeLivePreview
+                            themeId={p.themeId}
+                            themeLabel={p.themeLabel}
+                            customThemes={p.customThemes}
+                          />
+                        );
+                      }
                       return null;
                     }}
                   </Show>
@@ -1354,7 +1513,11 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
                 ? "↑↓ Select · Enter Open · Ctrl+E $EDITOR · Esc Close"
                 : "↑↓ Select · Enter Open · Esc Close"}
             </text>
-            <text fg={c().textMuted}>{`${entries().length} item(s)`}</text>
+            <text fg={c().textMuted}>
+              {entries().length > 0
+                ? `${Math.min(entries().length, selectedIdx() + 1)}/${entries().length}`
+                : "0/0"}
+            </text>
           </box>
         </Show>
       </box>

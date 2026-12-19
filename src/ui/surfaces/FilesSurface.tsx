@@ -4,7 +4,15 @@ import { AsyncResult } from "effect/reactivity";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { truncateText, useGlobalShortcuts, useT3Ui } from "../context.tsx";
-import { KeyHintsBar, QuietAction, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
+import {
+  HighlightedText,
+  KeyHintsBar,
+  QuietAction,
+  SurfaceHeader,
+  ToastStack,
+} from "../components/Primitives.tsx";
+import { fuzzyMatch } from "../fuzzy.ts";
+import { splitDirAndBase } from "../visuals.ts";
 
 export function FilesSurface(props: { readonly focused?: boolean; readonly standalone?: boolean }) {
   const ui = useT3Ui();
@@ -192,11 +200,24 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
             <For each={entries()}>
               {(entry, idx) => {
                 const selected = () => cursorIdx() === idx() || activeFilePath() === entry.path;
+                const treeW = () => (dims().width < 76 ? 22 : 30);
+                const q = () => filter().trim();
+                const fm = () => (q() ? fuzzyMatch(q(), entry.path) : null);
+                const parts = splitDirAndBase(entry.path);
+                const maxChars = () => Math.max(10, treeW() - 5);
+                const dirText = () =>
+                  parts.dir ? truncateText(parts.dir, Math.max(4, Math.floor(maxChars() * 0.45))) : "";
+                const baseText = () =>
+                  truncateText(parts.base, Math.max(6, maxChars() - dirText().length));
+
                 return (
                   <box
+                    flexDirection="row"
                     width="100%"
                     height={1}
-                    paddingLeft={1}
+                    border={selected() ? ["left"] : []}
+                    borderColor={c().accent}
+                    paddingLeft={selected() ? 0 : 1}
                     paddingRight={1}
                     backgroundColor={selected() ? c().sidebarRowActive : undefined}
                     onMouseDown={() => {
@@ -204,9 +225,41 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
                       if (entry.kind === "file") ui.appState.setSelectedFilePath(entry.path);
                     }}
                   >
-                    <text fg={entry.kind === "directory" ? c().accent : c().sidebarForeground}>
-                      {`${ui.fileIcon(entry.path, entry.kind === "directory")} ${truncateText(entry.path, 25)}`}
+                    <text fg={entry.kind === "directory" ? c().accent : c().sidebarMutedForeground} flexShrink={0} wrapMode="none">
+                      {`${ui.fileIcon(entry.path, entry.kind === "directory")} `}
                     </text>
+                    <Show
+                      when={q().length > 0 && fm()}
+                      fallback={
+                        <box flexDirection="row" gap={0} flexShrink={1} overflow="hidden">
+                          <Show when={dirText()}>
+                            <text fg={c().sidebarMutedForeground} flexShrink={0} wrapMode="none">
+                              {dirText()}
+                            </text>
+                          </Show>
+                          <text
+                            fg={
+                              entry.kind === "directory"
+                                ? c().accent
+                                : selected()
+                                  ? c().text
+                                  : c().sidebarForeground
+                            }
+                            wrapMode="none"
+                          >
+                            {selected() ? <strong>{baseText()}</strong> : baseText()}
+                          </text>
+                        </box>
+                      }
+                    >
+                      <HighlightedText
+                        text={truncateText(entry.path, maxChars())}
+                        indices={fm()?.indices}
+                        fg={entry.kind === "directory" ? c().accent : selected() ? c().text : c().sidebarForeground}
+                        matchFg={c().accent}
+                        bold={selected()}
+                      />
+                    </Show>
                   </box>
                 );
               }}

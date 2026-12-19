@@ -4,12 +4,15 @@ import {
   For,
   Show,
   createEffect,
+  createMemo,
   createSignal,
   onCleanup,
   type Accessor,
   type JSX,
 } from "solid-js";
 import { toneColor, useT3Ui, type ThreadStatusBadge } from "../context.tsx";
+import { splitHighlightSegments } from "../fuzzy.ts";
+import { computeDiffStatPips, computeShimmerCenter } from "../visuals.ts";
 import { WhichKeyBar } from "./WhichKeyBar.tsx";
 
 export const BRAILLE_SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"] as const;
@@ -333,6 +336,19 @@ export function ToastStack() {
     }
   };
 
+  const iconFor = (level: "info" | "success" | "warning" | "error") => {
+    switch (level) {
+      case "success":
+        return ui.icons().done;
+      case "warning":
+        return ui.icons().warning;
+      case "error":
+        return ui.icons().error;
+      default:
+        return ui.icons().info;
+    }
+  };
+
   return (
     <>
       <WhichKeyBar />
@@ -355,13 +371,162 @@ export function ToastStack() {
                 paddingLeft={1}
                 paddingRight={1}
               >
-                <text fg={colorFor(toast.level)}>{toast.message}</text>
+                <box flexDirection="row" gap={0}>
+                  <text fg={colorFor(toast.level)} flexShrink={0} wrapMode="none">
+                    <strong>{iconFor(toast.level)}</strong>
+                  </text>
+                  <text fg={c().text} wrapMode="none">{` ${toast.message}`}</text>
+                </box>
               </box>
             )}
           </For>
         </box>
       </Show>
     </>
+  );
+}
+
+/**
+ * Renders text with bold accented fuzzy-match character highlights (`fzf` / `television` style).
+ */
+export function HighlightedText(props: {
+  readonly text: string;
+  readonly indices?: ReadonlyArray<number>;
+  readonly fg?: ColorInput;
+  readonly matchFg?: ColorInput;
+  readonly bold?: boolean;
+}) {
+  const ui = useT3Ui();
+  const c = () => ui.theme().colors;
+  const segments = createMemo(() => splitHighlightSegments(props.text, props.indices ?? []));
+
+  return (
+    <box flexDirection="row" gap={0} flexShrink={1} overflow="hidden">
+      <For each={segments()}>
+        {(seg) =>
+          seg.matched ? (
+            <text fg={props.matchFg ?? c().accent} flexShrink={0} wrapMode="none">
+              <strong>{seg.text}</strong>
+            </text>
+          ) : (
+            <text fg={props.fg ?? c().text} flexShrink={0} wrapMode="none">
+              {props.bold ? <strong>{seg.text}</strong> : seg.text}
+            </text>
+          )
+        }
+      </For>
+    </box>
+  );
+}
+
+/**
+ * Subtle Charm Crush–style sweeping highlight band across an active running label.
+ * Zero CPU overhead when `active` is false; gracefully degrades to static accent text.
+ */
+export function ShimmerText(props: {
+  readonly text: string;
+  readonly active: boolean;
+  readonly baseFg?: ColorInput;
+  readonly peakFg?: ColorInput;
+  readonly midFg?: ColorInput;
+  readonly bold?: boolean;
+}) {
+  const ui = useT3Ui();
+  const c = () => ui.theme().colors;
+  const [tick, setTick] = createSignal(0);
+
+  createEffect(() => {
+    if (!props.active) return;
+    const timer = setInterval(() => {
+      setTick((t) => t + 1);
+    }, 95);
+    onCleanup(() => clearInterval(timer));
+  });
+
+  const parts = createMemo(() => {
+    const str = props.text;
+    if (!props.active || str.length === 0) {
+      return { before: str, midLeft: "", peak: "", midRight: "", after: "" };
+    }
+    const center = computeShimmerCenter(tick(), str.length);
+    const sliceRange = (start: number, end: number) => {
+      const s = Math.max(0, Math.min(str.length, start));
+      const e = Math.max(s, Math.min(str.length, end));
+      return str.slice(s, e);
+    };
+    return {
+      before: sliceRange(0, center - 2),
+      midLeft: sliceRange(center - 2, center - 1),
+      peak: sliceRange(center - 1, center + 2),
+      midRight: sliceRange(center + 2, center + 3),
+      after: sliceRange(center + 3, str.length),
+    };
+  });
+
+  const base = () => props.baseFg ?? c().textMuted;
+  const mid = () => props.midFg ?? ui.theme().semantic.info;
+  const peak = () => props.peakFg ?? c().accent;
+
+  return (
+    <box flexDirection="row" gap={0} flexShrink={1} overflow="hidden">
+      <Show when={parts().before}>
+        <text fg={base()} flexShrink={0} wrapMode="none">
+          {parts().before}
+        </text>
+      </Show>
+      <Show when={parts().midLeft}>
+        <text fg={mid()} flexShrink={0} wrapMode="none">
+          {parts().midLeft}
+        </text>
+      </Show>
+      <Show when={parts().peak}>
+        <text fg={peak()} flexShrink={0} wrapMode="none">
+          <strong>{parts().peak}</strong>
+        </text>
+      </Show>
+      <Show when={parts().midRight}>
+        <text fg={mid()} flexShrink={0} wrapMode="none">
+          {parts().midRight}
+        </text>
+      </Show>
+      <Show when={parts().after}>
+        <text fg={base()} flexShrink={0} wrapMode="none">
+          {parts().after}
+        </text>
+      </Show>
+    </box>
+  );
+}
+
+/**
+ * Compact proportional `+++--` colored diff-stat pips inspired by `diffnav` and `git diff --stat`.
+ */
+export function DiffStatPips(props: {
+  readonly insertions: number;
+  readonly deletions: number;
+  readonly maxPips?: number;
+}) {
+  const ui = useT3Ui();
+  const c = () => ui.theme().colors;
+  const model = createMemo(() =>
+    computeDiffStatPips(props.insertions, props.deletions, props.maxPips ?? 5),
+  );
+
+  return (
+    <Show when={model().total > 0}>
+      <box flexDirection="row" gap={0} flexShrink={0}>
+        <Show when={model().plus}>
+          <text fg={ui.theme().semantic.success} flexShrink={0} wrapMode="none">
+            {model().plus}
+          </text>
+        </Show>
+        <Show when={model().minus}>
+          <text fg={c().error} flexShrink={0} wrapMode="none">
+            {model().minus}
+          </text>
+        </Show>
+      </box>
+    </Show>
   );
 }
 

@@ -1,0 +1,130 @@
+import { describe, expect, test } from "bun:test";
+import { fuzzyFilterRank, fuzzyMatch, splitHighlightSegments } from "../src/ui/fuzzy.ts";
+import {
+  buildContextMeter,
+  computeDiffStatPips,
+  computeShimmerCenter,
+  formatCompactTokenCount,
+  inferDiffFileStatus,
+  renderFractionalBar,
+  renderSparkline,
+  sliceInlineDiff,
+  splitDirAndBase,
+} from "../src/ui/visuals.ts";
+
+describe("fuzzy matching & match-span highlighting (fzf / television style)", () => {
+  test("matches ordered subsequences and ranks prefix/word-boundary matches higher", () => {
+    const exact = fuzzyMatch("thread", "ThreadSurface.tsx");
+    const subseq = fuzzyMatch("tsfx", "ThreadSurface.tsx");
+    expect(exact).not.toBeNull();
+    expect(subseq).not.toBeNull();
+    expect(exact!.score).toBeGreaterThan(subseq!.score);
+    expect(fuzzyMatch("zzz", "ThreadSurface.tsx")).toBeNull();
+  });
+
+  test("supports smart-case (case-insensitive for lowercase, sensitive when uppercase present)", () => {
+    expect(fuzzyMatch("ts", "ThreadSurface")).not.toBeNull();
+    expect(fuzzyMatch("TS", "ThreadSurface")).not.toBeNull();
+    expect(fuzzyMatch("TS", "threadsurface")).toBeNull();
+  });
+
+  test("splits text into contiguous matched/unmatched highlight segments", () => {
+    const res = fuzzyMatch("ts", "ThreadSurface");
+    expect(res).not.toBeNull();
+    const segs = splitHighlightSegments("ThreadSurface", res!.indices);
+    expect(segs.map((s) => s.text).join("")).toBe("ThreadSurface");
+    expect(segs.filter((s) => s.matched).map((s) => s.text)).toEqual(["T", "S"]);
+  });
+
+  test("ranks primary field matches above secondary matches", () => {
+    const items = [
+      { label: "Open Settings", detail: "diff theme" },
+      { label: "Toggle Diffs", detail: "vcs" },
+      { label: "Diffs", detail: "pane" },
+    ];
+    const ranked = fuzzyFilterRank(items, "diff", (x) => x.label, (x) => x.detail);
+    expect(ranked.map((r) => r.item.label)).toEqual(["Diffs", "Toggle Diffs", "Open Settings"]);
+    expect(ranked[0]!.indices).toEqual([0, 1, 2, 3]);
+    expect(ranked[2]!.indices).toEqual([]);
+  });
+});
+
+describe("btop / diffnav / Claude Code / Crush TUI visual helpers", () => {
+  test("renders 8-level Unicode sparklines cleanly", () => {
+    expect(renderSparkline([])).toBe("");
+    expect(renderSparkline([0, 0, 0])).toBe("▁▁▁");
+    const spark = renderSparkline([0, 1, 4, 8]);
+    expect(spark).toHaveLength(4);
+    expect(spark[0]).toBe(" ");
+    expect(spark[3]).toBe("█");
+    expect(renderSparkline([1, 2, 3, 4, 5, 6], 3)).toHaveLength(3);
+  });
+
+  test("renders fractional eighth-block horizontal bars", () => {
+    expect(renderFractionalBar(0, 5)).toBe("░░░░░");
+    expect(renderFractionalBar(1, 5)).toBe("█████");
+    const half = renderFractionalBar(0.5, 5);
+    expect(half).toHaveLength(5);
+    expect(half.startsWith("██")).toBe(true);
+    expect(half[2]).toBe("▌");
+  });
+
+  test("computes proportional diff-stat pips", () => {
+    expect(computeDiffStatPips(0, 0, 5)).toEqual({ plus: "", minus: "", total: 0 });
+    expect(computeDiffStatPips(10, 0, 5)).toEqual({ plus: "+++++", minus: "", total: 10 });
+    expect(computeDiffStatPips(0, 3, 5)).toEqual({ plus: "", minus: "---", total: 3 });
+    const mixed = computeDiffStatPips(99, 1, 5);
+    expect(mixed.plus).toBe("++++");
+    expect(mixed.minus).toBe("-");
+  });
+
+  test("builds context window meter with healthy / warning / error thresholds", () => {
+    expect(buildContextMeter(0, 200_000, 0)).toBeNull();
+    const ok = buildContextMeter(40_000, 200_000, null, 5);
+    expect(ok?.percent).toBe(20);
+    expect(ok?.tone).toBe("success");
+    expect(ok?.bar).toHaveLength(5);
+
+    const warn = buildContextMeter(150_000, 200_000, null, 5);
+    expect(warn?.percent).toBe(75);
+    expect(warn?.tone).toBe("warning");
+
+    const danger = buildContextMeter(180_000, 200_000, null, 5);
+    expect(danger?.percent).toBe(90);
+    expect(danger?.tone).toBe("error");
+
+    const unknownMax = buildContextMeter(42_500, null, null, 5);
+    expect(unknownMax?.label).toBe("43K tok");
+    expect(formatCompactTokenCount(1_250_000)).toBe("1.3M");
+  });
+
+  test("splits directory and basename, slices inline diffs, and infers file status", () => {
+    expect(splitDirAndBase("src/ui/surfaces/ThreadSurface.tsx")).toEqual({
+      dir: "src/ui/surfaces/",
+      base: "ThreadSurface.tsx",
+    });
+    expect(splitDirAndBase("README.md")).toEqual({ dir: "", base: "README.md" });
+
+    const diff = [
+      "diff --git a/a.ts b/a.ts",
+      "index 111..222 100644",
+      "--- a/a.ts",
+      "+++ b/a.ts",
+      "@@ -1,3 +1,4 @@",
+      " const x = 1;",
+      "-const y = 2;",
+      "+const y = 3;",
+      "+const z = 4;",
+    ].join("\n");
+    const sliced = sliceInlineDiff(diff, 3);
+    expect(sliced.lines.map((l) => l.kind)).toEqual(["hunk", "context", "deleted"]);
+    expect(sliced.truncatedCount).toBe(2);
+
+    expect(inferDiffFileStatus("a.ts", "a.ts", ["new file mode 100644"])).toBe("A");
+    expect(inferDiffFileStatus("a.ts", "a.ts", ["deleted file mode 100644"])).toBe("D");
+    expect(inferDiffFileStatus("a.ts", "b.ts", [])).toBe("R");
+    expect(inferDiffFileStatus("a.ts", "a.ts", [])).toBe("M");
+    expect(computeShimmerCenter(0, 10)).toBe(-3);
+    expect(computeShimmerCenter(5, 10)).toBe(2);
+  });
+});
