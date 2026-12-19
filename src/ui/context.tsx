@@ -1,0 +1,900 @@
+import { useKeyboard, useRenderer } from "@opentui/solid";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import {
+  CommandId,
+  MessageId,
+  ProviderInstanceId,
+  ThreadId,
+  type EnvironmentId,
+  type ModelSelection,
+  type OrchestrationProjectShell,
+  type OrchestrationV2ShellSnapshot,
+  type OrchestrationV2ThreadShell,
+  type RuntimeMode,
+  type ServerConfig,
+} from "@t3tools/contracts";
+import type { ThemeDefinition } from "@t3tools/shared/themePalettes";
+import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
+import {
+  createContext,
+  createEffect,
+  createMemo,
+  onCleanup,
+  useContext,
+  type Accessor,
+  type ParentComponent,
+} from "solid-js";
+import type { SurfaceManagerContext, SurfaceRecord } from "../daemon/surfaceManager.ts";
+import { useAtom, useDynamicAtom } from "../runtime/solidBridge.ts";
+import { matchKeybinding, type TuiCommandId } from "../state/keybindings.ts";
+import {
+  buildSyntaxStyleForRenderer,
+  resolveTuiTheme,
+  type ResolvedTuiTheme,
+} from "./theme/palette.ts";
+import type { SyntaxStyle } from "@opentui/core";
+
+export interface ScopedProject {
+  readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string;
+  readonly project: OrchestrationProjectShell;
+}
+
+export interface ScopedThread {
+  readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string;
+  readonly thread: OrchestrationV2ThreadShell;
+  readonly project: OrchestrationProjectShell | null;
+}
+
+export interface ThreadStatusBadge {
+  readonly icon: string;
+  readonly label: string;
+  readonly tone: "info" | "warning" | "indigo" | "error" | "success" | "guest" | "muted";
+  readonly urgent: boolean;
+}
+
+export function resolveThreadStatusBadge(thread: OrchestrationV2ThreadShell): ThreadStatusBadge {
+  if (thread.pendingRuntimeRequest) {
+    if (thread.pendingRuntimeRequest.kind === "user_input") {
+      return { icon: "?", label: "Input", tone: "indigo", urgent: true };
+    }
+    return { icon: "▲", label: "Approval", tone: "warning", urgent: true };
+  }
+  if ((thread.pendingGuestMessageCount ?? 0) > 0) {
+    return { icon: "◆", label: "Request", tone: "guest", urgent: true };
+  }
+  if (thread.status === "failed" || thread.lastError) {
+    if (thread.usageLimitResetAt) {
+      return { icon: "!", label: "Limited", tone: "warning", urgent: true };
+    }
+    return { icon: "✕", label: "Failed", tone: "error", urgent: true };
+  }
+  if (thread.activeRunId || thread.status === "running" || thread.status === "starting" || thread.status === "preparing") {
+    const label = thread.goal ? "Goal" : thread.status === "preparing" ? "Setting up" : "Working";
+    return { icon: "●", label, tone: "info", urgent: false };
+  }
+  if (thread.status === "waiting" || thread.blockedOnThreadWait) {
+    return { icon: "◐", label: "Waiting", tone: "muted", urgent: false };
+  }
+  if (thread.snoozedUntil) {
+    const wakeMs = DateTime.toEpochMillis(thread.snoozedUntil);
+    if (wakeMs > Date.now()) {
+      return { icon: "◷", label: "Snoozed", tone: "muted", urgent: false };
+    }
+    return { icon: "⏰", label: "Woke", tone: "info", urgent: true };
+  }
+  if (thread.settledAt || thread.settledOverride === "settled") {
+    return { icon: "✓", label: "Settled", tone: "muted", urgent: false };
+  }
+  if (thread.hasActionableProposedPlan) {
+    return { icon: "!", label: "Needs you", tone: "indigo", urgent: true };
+  }
+  // Check unread completion
+  const lastVisitMs = thread.lastVisitedAt ? DateTime.toEpochMillis(thread.lastVisitedAt) : 0;
+  const completedMs = thread.latestRunCompletedAt
+    ? DateTime.toEpochMillis(thread.latestRunCompletedAt)
+    : 0;
+  if (completedMs > lastVisitMs && completedMs > 0) {
+    return { icon: "✓", label: "Done", tone: "success", urgent: false };
+  }
+  return { icon: "○", label: "Idle", tone: "muted", urgent: false };
+}
+
+export function formatRelativeTime(input: DateTime.Utc | string | number | null | undefined): string {
+  if (!input) return "";
+  const ms =
+    typeof input === "number"
+      ? input
+      : typeof input === "string"
+        ? Date.parse(input)
+        : DateTime.toEpochMillis(input);
+  if (!Number.isFinite(ms)) return "";
+  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (diffSec < 45) return "now";
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h`;
+  if (diffSec < 86400 * 14) return `${Math.floor(diffSec / 86400)}d`;
+  return `${Math.floor(diffSec / (86400 * 7))}w`;
+}
+
+export function formatDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return "0s";
+  const sec = Math.floor(ms / 1000);
+  if (sec < 60) return `${sec}s`;
+  const min = Math.floor(sec / 60);
+  const remSec = sec % 60;
+  if (min < 60) return `${min}m ${remSec}s`;
+  const hr = Math.floor(min / 60);
+  const remMin = min % 60;
+  return `${hr}h ${remMin}m`;
+}
+
+export function truncateText(text: string, max: number): string {
+  if (max <= 1) return text.slice(0, Math.max(0, max));
+  if (text.length <= max) return text;
+  return `${text.slice(0, max - 1)}…`;
+}
+
+export function toneColor(theme: ResolvedTuiTheme, tone: ThreadStatusBadge["tone"]): string {
+  switch (tone) {
+    case "info":
+      return theme.semantic.info;
+    case "warning":
+      return theme.colors.warning;
+    case "indigo":
+      return theme.semantic.indigo;
+    case "error":
+      return theme.colors.error;
+    case "success":
+      return theme.semantic.success;
+    case "guest":
+      return theme.semantic.guest;
+    case "muted":
+      return theme.colors.textMuted;
+  }
+}
+
+export interface T3UiContextValue extends SurfaceManagerContext {
+  readonly surface: SurfaceRecord;
+  readonly theme: Accessor<ResolvedTuiTheme>;
+  readonly syntaxStyle: Accessor<SyntaxStyle>;
+  readonly environmentIds: Accessor<ReadonlyArray<EnvironmentId>>;
+  readonly environmentLabels: Accessor<ReadonlyMap<EnvironmentId, string>>;
+  readonly primaryEnvId: Accessor<EnvironmentId | null>;
+  readonly activeServerConfig: Accessor<ServerConfig | null>;
+  readonly activeShellSnapshot: Accessor<OrchestrationV2ShellSnapshot | null>;
+  readonly allProjects: Accessor<ReadonlyArray<ScopedProject>>;
+  readonly allThreads: Accessor<ReadonlyArray<ScopedThread>>;
+  readonly activeThreadShell: Accessor<ScopedThread | null>;
+  readonly activeProject: Accessor<ScopedProject | null>;
+  readonly dispatchCommand: (command: TuiCommandId) => Promise<void>;
+  readonly copyToClipboard: (text: string, label?: string) => void;
+  readonly openExternalUrl: (url: string) => void;
+  readonly sendPrompt: (options: {
+    readonly text: string;
+    readonly steer?: boolean;
+    readonly queue?: boolean;
+  }) => Promise<boolean>;
+}
+
+const T3UiContext = createContext<T3UiContextValue>();
+
+export function useT3Ui(): T3UiContextValue {
+  const ctx = useContext(T3UiContext);
+  if (!ctx) throw new Error("useT3Ui must be called inside <T3UiProvider>");
+  return ctx;
+}
+
+export const T3UiProvider: ParentComponent<{
+  readonly managerContext: SurfaceManagerContext;
+  readonly surface: SurfaceRecord;
+}> = (props) => {
+  const renderer = useRenderer();
+  const { runtime, appState, surfaceManager } = props.managerContext;
+
+  const catalog = useAtom(runtime.registry, runtime.atoms.catalog.catalogValueAtom);
+
+  const environmentIds = createMemo<ReadonlyArray<EnvironmentId>>(() => {
+    const ids: EnvironmentId[] = [];
+    for (const [id, entry] of catalog().entries) {
+      if (entry.enabled) ids.push(id);
+    }
+    return ids;
+  });
+
+  const environmentLabels = createMemo<ReadonlyMap<EnvironmentId, string>>(() => {
+    const map = new Map<EnvironmentId, string>();
+    for (const [id, entry] of catalog().entries) {
+      map.set(id, entry.target.label || id);
+    }
+    return map;
+  });
+
+  const primaryEnvId = createMemo<EnvironmentId | null>(() => {
+    const selected = appState.activeEnvironmentId();
+    const ids = environmentIds();
+    if (selected && ids.includes(selected)) return selected;
+    return ids[0] ?? null;
+  });
+
+  const activeServerConfig = useDynamicAtom<ServerConfig | null>(
+    runtime.registry,
+    () => {
+      const id = primaryEnvId();
+      return id ? runtime.atoms.server.configValueAtom(id) : null;
+    },
+    null,
+  );
+
+  const activeShellState = useDynamicAtom(
+    runtime.registry,
+    () => {
+      const id = primaryEnvId();
+      return id ? runtime.atoms.shell.stateValueAtom(id) : null;
+    },
+    null,
+  );
+
+  const activeShellSnapshot = createMemo<OrchestrationV2ShellSnapshot | null>(() => {
+    const st = activeShellState();
+    return st ? Option.getOrNull(st.snapshot) : null;
+  });
+
+  // Auto-select first environment and first active thread on initial snapshot load
+  createEffect(() => {
+    const id = primaryEnvId();
+    if (id && appState.activeEnvironmentId() !== id) {
+      appState.setActiveEnvironmentId(id);
+    }
+    const snap = activeShellSnapshot();
+    if (id && snap && !appState.activeThread() && !appState.activeDraft()) {
+      const candidates = snap.threads.filter((t) => !t.deletedAt && !t.archivedAt);
+      const firstActive =
+        candidates.find((t) => !t.settledAt && t.settledOverride !== "settled") ?? candidates[0];
+      if (firstActive) {
+        appState.selectThread(id, firstActive.id, false);
+      }
+    }
+  });
+
+  const allProjects = createMemo<ReadonlyArray<ScopedProject>>(() => {
+    const id = primaryEnvId();
+    const snap = activeShellSnapshot();
+    if (!id || !snap) return [];
+    const label = environmentLabels().get(id) ?? id;
+    return snap.projects
+      .filter((p) => !p.archivedAt)
+      .map((project) => ({
+        environmentId: id,
+        environmentLabel: label,
+        project,
+      }));
+  });
+
+  const allThreads = createMemo<ReadonlyArray<ScopedThread>>(() => {
+    const id = primaryEnvId();
+    const snap = activeShellSnapshot();
+    if (!id || !snap) return [];
+    const label = environmentLabels().get(id) ?? id;
+    const byProject = new Map(snap.projects.map((p) => [p.id, p]));
+    return snap.threads
+      .filter((t) => !t.deletedAt && !t.archivedAt)
+      .map((thread) => ({
+        environmentId: id,
+        environmentLabel: label,
+        thread,
+        project: byProject.get(thread.projectId) ?? null,
+      }));
+  });
+
+  const activeThreadShell = createMemo<ScopedThread | null>(() => {
+    const sel = appState.activeThread();
+    if (!sel) return null;
+    return (
+      allThreads().find(
+        (t) => t.environmentId === sel.environmentId && t.thread.id === sel.threadId,
+      ) ?? null
+    );
+  });
+
+  const activeProject = createMemo<ScopedProject | null>(() => {
+    const thread = activeThreadShell();
+    if (thread?.project) {
+      return {
+        environmentId: thread.environmentId,
+        environmentLabel: thread.environmentLabel,
+        project: thread.project,
+      };
+    }
+    const draft = appState.activeDraft();
+    if (draft?.projectId) {
+      return allProjects().find((p) => p.project.id === draft.projectId) ?? null;
+    }
+    const filterProj = appState.selectedProjectId();
+    if (filterProj) {
+      return allProjects().find((p) => p.project.id === filterProj) ?? null;
+    }
+    return allProjects()[0] ?? null;
+  });
+
+  const theme = createMemo<ResolvedTuiTheme>(() => {
+    const prefs = appState.preferences();
+    const custom: ThemeDefinition[] = (activeServerConfig()?.environmentThemes ?? [])
+      .filter((et) => et.colors !== undefined)
+      .map((et) => ({
+        id: et.id,
+        label: et.name,
+        appearance: et.appearance,
+        colors: et.colors as ThemeDefinition["colors"],
+        variants: et.variants as ThemeDefinition["variants"],
+      }));
+    return resolveTuiTheme(prefs.themeId, prefs.appearance, custom);
+  });
+
+  // Per-renderer SyntaxStyle rebuilt whenever theme changes and destroyed cleanly on unmount
+  let currentSyntaxStyle = buildSyntaxStyleForRenderer(renderer, theme());
+  const syntaxStyle = createMemo<SyntaxStyle>(() => {
+    const t = theme();
+    const next = buildSyntaxStyleForRenderer(renderer, t);
+    const prev = currentSyntaxStyle;
+    currentSyntaxStyle = next;
+    if (prev !== next) {
+      try {
+        prev.destroy();
+      } catch {}
+    }
+    return next;
+  });
+  onCleanup(() => {
+    try {
+      currentSyntaxStyle.destroy();
+    } catch {}
+  });
+
+  const copyToClipboard = (text: string, label = "Copied to clipboard") => {
+    try {
+      const cmd = process.platform === "darwin" ? ["pbcopy"] : ["xclip", "-selection", "clipboard"];
+      const proc = Bun.spawnSync(cmd, { stdin: new Response(text) });
+      if (proc.exitCode === 0) {
+        appState.pushToast(label, "success");
+        return;
+      }
+    } catch {}
+    // Fallback to OpenTUI OSC 52 clipboard
+    try {
+      renderer.copyToClipboardOSC52(text);
+      appState.pushToast(label, "success");
+    } catch {
+      appState.pushToast("Could not copy to clipboard", "warning");
+    }
+  };
+
+  const openExternalUrl = (url: string) => {
+    try {
+      const opener = process.platform === "darwin" ? "open" : "xdg-open";
+      Bun.spawn([opener, url], { stdin: "ignore", stdout: "ignore", stderr: "ignore" }).unref();
+      appState.pushToast(`Opened ${url}`, "info");
+    } catch {
+      appState.pushToast(`Open URL: ${url}`, "info");
+    }
+  };
+
+  const resolveModelSelectionForSend = (): ModelSelection => {
+    const existing = activeThreadShell()?.thread.modelSelection;
+    const cfg = activeServerConfig();
+    const pickedModel = appState.selectedModel();
+    const pickedInstance = appState.selectedProvider();
+    const pickedEffort = appState.selectedEffort();
+    const effortOption = pickedEffort ? [{ id: "effort", value: pickedEffort }] : undefined;
+
+    if (pickedInstance && pickedModel) {
+      return {
+        instanceId: ProviderInstanceId.make(pickedInstance),
+        model: pickedModel,
+        ...(effortOption ? { options: effortOption } : {}),
+      };
+    }
+    if (existing) {
+      if (!effortOption) return existing;
+      const otherOpts = (existing.options ?? []).filter((o) => o.id !== "effort");
+      return {
+        ...existing,
+        options: [...otherOpts, ...effortOption],
+      };
+    }
+    const firstProvider = cfg?.providers.find((p) => p.enabled && p.models.length > 0) ?? cfg?.providers[0];
+    const firstModel = firstProvider?.models[0]?.slug ?? "claude-sonnet-4-5";
+    const instanceId = firstProvider?.instanceId ?? ProviderInstanceId.make("claudeAgent");
+    return {
+      instanceId,
+      model: firstModel,
+      ...(effortOption ? { options: effortOption } : {}),
+    };
+  };
+
+  const sendPrompt = async (options: {
+    readonly text: string;
+    readonly steer?: boolean;
+    readonly queue?: boolean;
+  }): Promise<boolean> => {
+    const trimmed = options.text.trim();
+    if (!trimmed) return false;
+
+    const envId = primaryEnvId();
+    if (!envId) {
+      appState.pushToast("No T3 Code environment connected", "error");
+      return false;
+    }
+
+    // Handle local slash commands first
+    if (trimmed === "/quit") {
+      await surfaceManager.quitAll();
+      return true;
+    }
+    if (trimmed === "/detach") {
+      await surfaceManager.detachAll();
+      return true;
+    }
+    if (trimmed === "/model") {
+      await surfaceManager.openOverlay({ kind: "model-picker" });
+      return true;
+    }
+    if (trimmed === "/diff") {
+      await surfaceManager.openSurface("diff");
+      return true;
+    }
+    if (trimmed === "/files") {
+      await surfaceManager.openSurface("files");
+      return true;
+    }
+    if (trimmed === "/pr" || trimmed === "/prs") {
+      await surfaceManager.openSurface("pull-requests");
+      return true;
+    }
+    if (trimmed === "/issues") {
+      await surfaceManager.openSurface("issues");
+      return true;
+    }
+    if (trimmed === "/usage") {
+      await surfaceManager.openSurface("usage");
+      return true;
+    }
+    if (trimmed === "/workflows") {
+      await surfaceManager.openSurface("workflows");
+      return true;
+    }
+    if (trimmed === "/settings") {
+      await surfaceManager.openSurface("settings");
+      return true;
+    }
+    if (trimmed === "/clear") {
+      const proj = activeProject();
+      appState.startNewDraft(envId, proj?.project.id ?? null);
+      return true;
+    }
+
+    const active = activeThreadShell();
+    const draft = appState.activeDraft();
+    const modelSelection = resolveModelSelectionForSend();
+    const messageId = MessageId.make(crypto.randomUUID());
+    const quotePrefix = appState.replyQuote() ? `> ${appState.replyQuote()}\n\n` : "";
+    const attachSuffix =
+      appState.composerAttachments().length > 0
+        ? `\n\n${appState.composerAttachments().map((p) => `@${p}`).join(" ")}`
+        : "";
+    const fullText = `${quotePrefix}${trimmed}${attachSuffix}`;
+
+    if (active) {
+      const running = Boolean(active.thread.activeRunId || active.thread.status === "running");
+      const dispatchMode = options.steer
+        ? "steer"
+        : options.queue
+          ? "queue"
+          : running
+            ? appState.preferences().followUpBehavior
+            : "auto";
+      const res = await runAtomCommand(runtime.registry, runtime.atoms.threadCommands.startTurn, {
+        environmentId: active.environmentId,
+        input: {
+          threadId: active.thread.id,
+          commandId: CommandId.make(crypto.randomUUID()),
+          message: {
+            messageId,
+            role: "user",
+            text: fullText,
+            attachments: [],
+          },
+          modelSelection,
+          runtimeMode: appState.runtimeMode(),
+          interactionMode: appState.interactionMode(),
+          dispatchMode,
+        },
+      });
+      if (res._tag === "Failure") {
+        appState.pushToast(`Send failed: ${String(res.cause)}`, "error");
+        return false;
+      }
+      appState.setReplyQuote(null);
+      appState.setComposerAttachments([]);
+      return true;
+    }
+
+    // Create brand-new thread + send initial turn atomically via `bootstrap`
+    const targetProject =
+      (draft?.projectId ? allProjects().find((p) => p.project.id === draft.projectId) : null) ??
+      activeProject();
+    if (!targetProject) {
+      appState.pushToast("Add or select a project before starting a thread", "warning");
+      return false;
+    }
+
+    const newThreadId = ThreadId.make(crypto.randomUUID());
+    const titleSeed = trimmed.slice(0, 64).replace(/\s+/g, " ");
+    const useWorktree = appState.workspaceMode() === "worktree";
+    const baseBranch = appState.baseBranch() ?? undefined;
+
+    const res = await runAtomCommand(runtime.registry, runtime.atoms.threadCommands.startTurn, {
+      environmentId: targetProject.environmentId,
+      input: {
+        threadId: newThreadId,
+        commandId: CommandId.make(crypto.randomUUID()),
+        message: {
+          messageId,
+          role: "user",
+          text: fullText,
+          attachments: [],
+        },
+        modelSelection,
+        titleSeed,
+        runtimeMode: appState.runtimeMode(),
+        interactionMode: appState.interactionMode(),
+        bootstrap: {
+          createThread: {
+            projectId: targetProject.project.id,
+            title: titleSeed,
+            modelSelection,
+            runtimeMode: appState.runtimeMode(),
+            interactionMode: appState.interactionMode(),
+            branch: useWorktree ? (baseBranch ?? null) : null,
+            worktreePath: null,
+            createdAt: new Date().toISOString(),
+          },
+          ...(useWorktree
+            ? {
+                prepareWorktree: {
+                  requireWorktree: true,
+                  projectCwd: targetProject.project.workspaceRoot,
+                  ...(baseBranch ? { baseBranch } : {}),
+                },
+              }
+            : {}),
+        },
+      },
+    });
+    if (res._tag === "Failure") {
+      appState.pushToast(`Could not start thread: ${String(res.cause)}`, "error");
+      return false;
+    }
+    appState.setReplyQuote(null);
+    appState.setComposerAttachments([]);
+    appState.selectThread(targetProject.environmentId, newThreadId);
+    return true;
+  };
+
+  const dispatchCommand = async (command: TuiCommandId): Promise<void> => {
+    switch (command) {
+      case "commandPalette.toggle":
+        if (appState.overlay().kind === "command-palette") {
+          await surfaceManager.closeOverlay();
+        } else {
+          await surfaceManager.openOverlay({ kind: "command-palette" });
+        }
+        return;
+      case "filePicker.toggle":
+        await surfaceManager.openOverlay({ kind: "file-picker" });
+        return;
+      case "projectSearch.toggle":
+        await surfaceManager.openOverlay({ kind: "content-search" });
+        return;
+      case "sidebar.toggle":
+        await surfaceManager.openSurface("sidebar");
+        return;
+      case "workspace.focusNext":
+        await surfaceManager.focusNextSurface(1);
+        return;
+      case "workspace.focusPrevious":
+        await surfaceManager.focusNextSurface(-1);
+        return;
+      case "navigation.back":
+        appState.goBack();
+        return;
+      case "navigation.forward":
+        appState.goForward();
+        return;
+      case "chat.new": {
+        const envId = primaryEnvId();
+        if (envId) {
+          appState.startNewDraft(envId, activeProject()?.project.id ?? null);
+        }
+        return;
+      }
+      case "diff.toggle":
+        await surfaceManager.openSurface("diff");
+        return;
+      case "files.toggle":
+        await surfaceManager.openSurface("files");
+        return;
+      case "terminal.toggle": {
+        const cwd =
+          activeThreadShell()?.thread.worktreePath ??
+          activeProject()?.project.workspaceRoot ??
+          process.cwd();
+        const isLocal = runtime.discovered?.source === "local-runtime";
+        await surfaceManager.openTerminal({
+          cwd,
+          isLocalEnvironment: isLocal,
+          title: activeProject()?.project.title ?? "Terminal",
+        });
+        return;
+      }
+      case "threadPanel.toggle":
+        await surfaceManager.openSurface("details");
+        return;
+      case "rightPanel.toggle":
+        if (!surfaceManager.isNativeSplitMode) {
+          if (appState.singleRightSurface()) {
+            appState.recordClosedView(appState.singleRightSurface()!);
+            appState.setSingleRightSurface(null);
+          } else {
+            appState.setSingleRightSurface("diff");
+          }
+        } else {
+          await surfaceManager.openSurface("diff");
+        }
+        return;
+      case "rightPanel.close":
+        await surfaceManager.closeSurface(props.surface.id);
+        return;
+      case "view.reopenClosed": {
+        const last = appState.popClosedView();
+        if (last) await surfaceManager.openSurface(last);
+        return;
+      }
+      case "preview.toggle":
+        await surfaceManager.openSurface("preview");
+        return;
+      case "chat.find":
+        appState.setThreadFindQuery((q) => (q === null ? "" : null));
+        return;
+      case "modelPicker.toggle":
+        await surfaceManager.openOverlay({ kind: "model-picker" });
+        return;
+      case "composer.effort":
+        await surfaceManager.openOverlay({ kind: "effort-picker" });
+        return;
+      case "composer.mode": {
+        const order: ReadonlyArray<RuntimeMode> = [
+          "approval-required",
+          "auto-accept-edits",
+          "auto",
+          "full-access",
+        ];
+        const cur = appState.runtimeMode();
+        const next = order[(order.indexOf(cur) + 1) % order.length]!;
+        appState.setRuntimeMode(next);
+        const t = activeThreadShell();
+        if (t) {
+          void runAtomCommand(runtime.registry, runtime.atoms.threadCommands.setRuntimeMode, {
+            environmentId: t.environmentId,
+            input: { threadId: t.thread.id, runtimeMode: next },
+          });
+        }
+        appState.pushToast(`Mode: ${next}`, "info");
+        return;
+      }
+      case "composer.workspace": {
+        const next = appState.workspaceMode() === "local" ? "worktree" : "local";
+        appState.setWorkspaceMode(next);
+        appState.pushToast(`Workspace mode: ${next}`, "info");
+        return;
+      }
+      case "composer.branch":
+        await surfaceManager.openOverlay({ kind: "branch-picker" });
+        return;
+      case "composer.stash": {
+        const key = activeThreadShell()?.thread.id ?? appState.activeDraft()?.draftId ?? "global";
+        const draft = appState.getDraftText(key);
+        if (draft.trim().length > 0) {
+          appState.stashPrompt(key, draft);
+        } else {
+          await surfaceManager.openOverlay({ kind: "stash-picker" });
+        }
+        return;
+      }
+      case "thread.settle": {
+        const t = activeThreadShell();
+        if (!t) return;
+        const settled = Boolean(t.thread.settledAt || t.thread.settledOverride === "settled");
+        if (settled) {
+          await runAtomCommand(runtime.registry, runtime.atoms.threadCommands.unsettle, {
+            environmentId: t.environmentId,
+            input: { threadId: t.thread.id, reason: "user" },
+          });
+          appState.pushToast("Thread re-opened", "info");
+        } else {
+          await runAtomCommand(runtime.registry, runtime.atoms.threadCommands.settle, {
+            environmentId: t.environmentId,
+            input: { threadId: t.thread.id },
+          });
+          appState.pushToast("Thread settled", "success");
+        }
+        return;
+      }
+      case "thread.pin": {
+        const t = activeThreadShell();
+        if (!t) return;
+        if (t.thread.pinnedAt) {
+          await runAtomCommand(runtime.registry, runtime.atoms.threadCommands.unpin, {
+            environmentId: t.environmentId,
+            input: { threadId: t.thread.id },
+          });
+          appState.pushToast("Thread unpinned", "info");
+        } else {
+          await runAtomCommand(runtime.registry, runtime.atoms.threadCommands.pin, {
+            environmentId: t.environmentId,
+            input: { threadId: t.thread.id },
+          });
+          appState.pushToast("Thread pinned", "info");
+        }
+        return;
+      }
+      case "thread.previous":
+      case "thread.next": {
+        const list = allThreads();
+        if (list.length === 0) return;
+        const cur = appState.activeThread();
+        const idx = cur ? list.findIndex((t) => t.thread.id === cur.threadId) : 0;
+        const delta = command === "thread.next" ? 1 : -1;
+        const next = list[(idx + delta + list.length) % list.length];
+        if (next) appState.selectThread(next.environmentId, next.thread.id);
+        return;
+      }
+      case "thread.stop": {
+        const t = activeThreadShell();
+        if (!t) return;
+        await runAtomCommand(runtime.registry, runtime.atoms.threadCommands.interruptTurn, {
+          environmentId: t.environmentId,
+          input: { threadId: t.thread.id },
+        });
+        appState.pushToast("Interrupt requested", "warning");
+        return;
+      }
+      case "thread.undo": {
+        const t = activeThreadShell();
+        if (!t) return;
+        const checkpoints = runtime.registry.get(
+          runtime.atoms.threadDetails.checkpointSummariesAtom({
+            environmentId: t.environmentId,
+            threadId: t.thread.id,
+          }),
+        );
+        const latest = checkpoints[checkpoints.length - 1];
+        if (!latest) {
+          appState.pushToast("No checkpoint available to revert", "warning");
+          return;
+        }
+        await surfaceManager.openOverlay({
+          kind: "confirm",
+          title: "Revert Checkpoint",
+          message: `Revert workspace changes back to turn ${latest.checkpointTurnCount}?`,
+          confirmLabel: "Revert",
+          onConfirm: () => {
+            void runAtomCommand(runtime.registry, runtime.atoms.threadCommands.revertCheckpoint, {
+              environmentId: t.environmentId,
+              input: {
+                threadId: t.thread.id,
+                turnCount: Math.max(0, latest.checkpointTurnCount - 1),
+              },
+            });
+            appState.pushToast("Checkpoint reverted", "success");
+          },
+        });
+        return;
+      }
+      case "usage.open":
+        await surfaceManager.openSurface("usage");
+        return;
+      case "pullRequests.open":
+        await surfaceManager.openSurface("pull-requests");
+        return;
+      case "issues.open":
+        await surfaceManager.openSurface("issues");
+        return;
+      case "workflows.open":
+        await surfaceManager.openSurface("workflows");
+        return;
+      case "settings.open":
+        await surfaceManager.openSurface("settings");
+        return;
+      case "connections.open":
+        await surfaceManager.openSurface("connections");
+        return;
+      case "scheduledTasks.open":
+        await surfaceManager.openSurface("scheduled-tasks");
+        return;
+      case "theme.select":
+        await surfaceManager.openOverlay({ kind: "theme-picker" });
+        return;
+      case "appearance.cycle": {
+        const next = appState.preferences().appearance === "dark" ? "light" : "dark";
+        appState.updatePreferences({ appearance: next });
+        appState.pushToast(`Appearance: ${next}`, "info");
+        return;
+      }
+      case "session.detach":
+        await surfaceManager.detachAll();
+        return;
+      case "session.quit":
+        await surfaceManager.quitAll();
+        return;
+    }
+  };
+
+  const value: T3UiContextValue = {
+    ...props.managerContext,
+    surface: props.surface,
+    theme,
+    syntaxStyle,
+    environmentIds,
+    environmentLabels,
+    primaryEnvId,
+    activeServerConfig,
+    activeShellSnapshot,
+    allProjects,
+    allThreads,
+    activeThreadShell,
+    activeProject,
+    dispatchCommand,
+    copyToClipboard,
+    openExternalUrl,
+    sendPrompt,
+  };
+
+  return <T3UiContext.Provider value={value}>{props.children}</T3UiContext.Provider>;
+};
+
+/**
+ * Global keyboard shortcut binder for any surface.
+ */
+export function useGlobalShortcuts(options: { readonly inEditor: Accessor<boolean> }) {
+  const ui = useT3Ui();
+
+  useKeyboard((key) => {
+    // Allow Alt+1..9 quick jump to visible threads when no overlay is open
+    if (
+      (key.option || key.meta) &&
+      !key.ctrl &&
+      /^[1-9]$/.test(key.name) &&
+      ui.appState.overlay().kind === "none"
+    ) {
+      const idx = Number(key.name) - 1;
+      const list = ui.allThreads();
+      const target = list[idx];
+      if (target) {
+        key.preventDefault();
+        ui.appState.selectThread(target.environmentId, target.thread.id);
+        return;
+      }
+    }
+
+    const cmd = matchKeybinding(key, ui.appState.keybindings(), {
+      inEditor: options.inEditor(),
+    });
+    if (cmd) {
+      key.preventDefault();
+      void ui.dispatchCommand(cmd);
+    }
+  });
+}

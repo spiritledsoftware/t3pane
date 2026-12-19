@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { Atom, AtomRegistry } from "effect/reactivity";
 import { sendControlCommand } from "../src/attach/client.ts";
 import {
   FrameDecoder,
@@ -24,16 +25,33 @@ function stripAnsi(text: string): string {
 }
 
 function makeStubRuntime(): T3ClientRuntime {
+  const registry = AtomRegistry.make();
+  const emptyCatalog = Atom.make({ isReady: true, entries: new Map() });
   return {
     discovered: null,
     hasAuth: false,
+    registry,
+    atoms: {
+      catalog: { catalogValueAtom: emptyCatalog },
+      server: { configValueAtom: () => Atom.make(null) },
+      shell: { stateValueAtom: () => Atom.make(null) },
+      threadDetails: {
+        threadAtom: () => Atom.make(null),
+        isolatedTimelineVisibleTurnItemsAtom: () => Atom.make([]),
+        pendingRequestsAtom: () => Atom.make(null),
+        queueWorkflowAtom: () => Atom.make(null),
+        checkpointSummariesAtom: () => Atom.make([]),
+      },
+    },
     notifyWakeup() {},
-    async dispose() {},
+    async dispose() {
+      await registry.dispose();
+    },
   } as unknown as T3ClientRuntime;
 }
 
 describe("daemon Unix-socket server & multi-surface attach", () => {
-  test("accepts HELLO/RESIZE/OUTPUT frames and handles control commands", async () => {
+  test("renders live SidebarSurface and ThreadSurface over concurrent Unix sockets", async () => {
     const sockPath = path.join(os.tmpdir(), `t3tui-test-${process.pid}-${Date.now()}.sock`);
     const appState = createAppState();
     const mux = new NoneMuxProvider();
@@ -49,12 +67,10 @@ describe("daemon Unix-socket server & multi-surface attach", () => {
     });
 
     try {
-      // 1. Control ping & status
       const ping = await sendControlCommand(sockPath, { action: "ping" });
       expect(ping.ok).toBe(true);
 
-      // 2. Attach two concurrent virtual sockets to two distinct surfaces
-      const attachFake = (surfaceId: string) =>
+      const attachFake = (surfaceId: string, cols: number, rows: number) =>
         new Promise<{ socket: net.Socket; output: () => string }>((resolve, reject) => {
           const sock = net.createConnection(sockPath);
           const decoder = new FrameDecoder();
@@ -63,8 +79,8 @@ describe("daemon Unix-socket server & multi-surface attach", () => {
             sock.write(
               encodeJsonFrame(FrameType.HELLO, {
                 surfaceId,
-                cols: 80,
-                rows: 24,
+                cols,
+                rows,
                 pid: process.pid,
                 env: { TERM: "xterm-256color" },
               }),
@@ -81,36 +97,37 @@ describe("daemon Unix-socket server & multi-surface attach", () => {
           sock.on("error", reject);
         });
 
-      const sidebar = await attachFake("sidebar");
-      const thread = await attachFake("main-thread");
+      const sidebar = await attachFake("sidebar", 34, 30);
+      const thread = await attachFake("main-thread", 100, 30);
 
-      const deadline = Date.now() + 3000;
+      const deadline = Date.now() + 4000;
       while (Date.now() < deadline) {
         if (
-          stripAnsi(sidebar.output()).includes("sidebar") &&
-          stripAnsi(thread.output()).includes("main-thread")
+          stripAnsi(sidebar.output()).includes("T3 Code") &&
+          stripAnsi(thread.output()).includes("Welcome to T3 Code")
         ) {
           break;
         }
         await Bun.sleep(25);
       }
 
-      expect(stripAnsi(sidebar.output())).toContain("t3tui");
-      expect(stripAnsi(sidebar.output())).toContain("sidebar");
-      expect(stripAnsi(thread.output())).toContain("main-thread");
+      expect(stripAnsi(sidebar.output())).toContain("T3 Code");
+      expect(stripAnsi(sidebar.output())).toContain("PRs");
+      expect(stripAnsi(thread.output())).toContain("Welcome to T3 Code");
+      expect(stripAnsi(thread.output())).toContain("Palette");
 
-      // 3. Resize one client cleanly
-      sidebar.socket.write(encodeResizeFrame(40, 30));
+      // Resize sidebar independently
+      sidebar.socket.write(encodeResizeFrame(40, 32));
       await Bun.sleep(50);
 
-      // 4. List surfaces via control socket
+      // List surfaces via control socket
       const listed = await sendControlCommand(sockPath, { action: "list-surfaces" });
       expect(listed.ok).toBe(true);
       const surfaces = listed.data as Array<{ id: string; attached: boolean }>;
       expect(surfaces.some((s) => s.id === "sidebar" && s.attached)).toBe(true);
       expect(surfaces.some((s) => s.id === "main-thread" && s.attached)).toBe(true);
 
-      // 5. Detach leaves daemon alive
+      // Detach leaves daemon warm & alive
       const detached = await sendControlCommand(sockPath, { action: "detach" });
       expect(detached.ok).toBe(true);
       await Bun.sleep(50);

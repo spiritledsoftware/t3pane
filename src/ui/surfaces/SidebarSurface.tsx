@@ -1,0 +1,889 @@
+import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId, OrchestrationProjectShell, ThreadId } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import {
+  formatDuration,
+  formatRelativeTime,
+  resolveThreadStatusBadge,
+  toneColor,
+  truncateText,
+  useGlobalShortcuts,
+  useT3Ui,
+  type ScopedThread,
+} from "../context.tsx";
+import { ToastStack } from "../components/Primitives.tsx";
+
+type SidebarRow =
+  | { readonly kind: "header"; readonly id: string; readonly label: string; readonly count: number; readonly expanded: boolean; readonly toggle: () => void }
+  | { readonly kind: "group"; readonly id: string; readonly name: string; readonly count: number; readonly expanded: boolean; readonly toggle: () => void }
+  | { readonly kind: "project-folder"; readonly id: string; readonly project: OrchestrationProjectShell; readonly envId: EnvironmentId; readonly count: number; readonly expanded: boolean; readonly toggle: () => void }
+  | { readonly kind: "draft"; readonly id: string; readonly title: string; readonly subtitle: string }
+  | { readonly kind: "thread"; readonly id: string; readonly item: ScopedThread; readonly indent: number; readonly jumpIndex?: number }
+  | { readonly kind: "load-more-settled"; readonly id: string; readonly remaining: number };
+
+export function SidebarSurface(props: { readonly focused?: boolean; readonly standalone?: boolean }) {
+  const ui = useT3Ui();
+  const dims = useTerminalDimensions();
+  const c = () => ui.theme().colors;
+  const isFocused = () => props.standalone || props.focused === true;
+
+  const [searchFocused, setSearchFocused] = createSignal(false);
+  const [renamingThreadId, setRenamingThreadId] = createSignal<ThreadId | null>(null);
+  const [renameDraft, setRenameDraft] = createSignal("");
+  const [cursorIndex, setCursorIndex] = createSignal(0);
+
+  if (props.standalone) {
+    useGlobalShortcuts({ inEditor: () => searchFocused() || renamingThreadId() !== null });
+  }
+
+  const filteredThreads = createMemo<ReadonlyArray<ScopedThread>>(() => {
+    const query = ui.appState.sidebarSearch().trim().toLowerCase();
+    const projectFilter = ui.appState.selectedProjectId();
+    const envFilter = ui.appState.selectedEnvFilter();
+
+    return ui
+      .allThreads()
+      .filter((entry) => {
+        if (projectFilter && entry.thread.projectId !== projectFilter) return false;
+        if (envFilter && entry.environmentId !== envFilter) return false;
+        if (query) {
+          const title = entry.thread.title.toLowerCase();
+          const proj = entry.project?.title.toLowerCase() ?? "";
+          const branch = entry.thread.branch?.toLowerCase() ?? "";
+          const preview = entry.thread.latestVisibleMessage?.text.toLowerCase() ?? "";
+          return (
+            title.includes(query) ||
+            proj.includes(query) ||
+            branch.includes(query) ||
+            preview.includes(query)
+          );
+        }
+        return true;
+      })
+      .sort((a, b) => DateTime.toEpochMillis(b.thread.updatedAt) - DateTime.toEpochMillis(a.thread.updatedAt));
+  });
+
+  const rows = createMemo<ReadonlyArray<SidebarRow>>(() => {
+    const prefs = ui.appState.preferences();
+    const list = filteredThreads();
+    const out: SidebarRow[] = [];
+    let jumpCounter = 0;
+
+    const draft = ui.appState.activeDraft();
+    if (draft) {
+      const proj = ui.allProjects().find((p) => p.project.id === draft.projectId);
+      out.push({
+        kind: "draft",
+        id: `draft:${draft.draftId}`,
+        title: "New thread (draft)",
+        subtitle: proj?.project.title ?? "No project",
+      });
+    }
+
+    const isWorking = (t: ScopedThread) =>
+      Boolean(
+        t.thread.activeRunId ||
+          t.thread.status === "running" ||
+          t.thread.status === "starting" ||
+          t.thread.status === "preparing",
+      );
+    const isSnoozed = (t: ScopedThread) =>
+      Boolean(t.thread.snoozedUntil && DateTime.toEpochMillis(t.thread.snoozedUntil) > Date.now());
+    const isSettled = (t: ScopedThread) =>
+      Boolean(t.thread.settledAt || t.thread.settledOverride === "settled");
+
+    if (prefs.boringSidebar) {
+      // Boring mode: group all threads directly under collapsible Project Folders
+      const byProj = new Map<string, { project: OrchestrationProjectShell; envId: EnvironmentId; items: ScopedThread[] }>();
+      for (const proj of ui.allProjects()) {
+        byProj.set(proj.project.id, { project: proj.project, envId: proj.environmentId, items: [] });
+      }
+      for (const item of list) {
+        const bucket = byProj.get(item.thread.projectId);
+        if (bucket) bucket.items.push(item);
+      }
+
+      const collapsed = ui.appState.collapsedProjects();
+      for (const bucket of byProj.values()) {
+        if (bucket.items.length === 0 && ui.appState.sidebarSearch().trim().length > 0) continue;
+        const expanded = !collapsed.has(bucket.project.id);
+        out.push({
+          kind: "project-folder",
+          id: `proj:${bucket.project.id}`,
+          project: bucket.project,
+          envId: bucket.envId,
+          count: bucket.items.length,
+          expanded,
+          toggle: () => {
+            ui.appState.setCollapsedProjects((prev) => {
+              const next = new Set(prev);
+              if (next.has(bucket.project.id)) next.delete(bucket.project.id);
+              else next.add(bucket.project.id);
+              return next;
+            });
+          },
+        });
+        if (expanded) {
+          for (const item of bucket.items.slice(0, 20)) {
+            out.push({
+              kind: "thread",
+              id: `t:${item.thread.id}`,
+              item,
+              indent: 1,
+              jumpIndex: jumpCounter < 9 ? ++jumpCounter : undefined,
+            });
+          }
+        }
+      }
+      return out;
+    }
+
+    // Stock T3 Code Inbox shelves: Pinned -> Active (with Thread Groups) -> Working -> Snoozed -> Settled
+    const pinned: ScopedThread[] = [];
+    const activeUngrouped: ScopedThread[] = [];
+    const grouped = new Map<string, { id: string; name: string; items: ScopedThread[] }>();
+    const working: ScopedThread[] = [];
+    const snoozed: ScopedThread[] = [];
+    const settled: ScopedThread[] = [];
+
+    for (const item of list) {
+      if (item.thread.pinnedAt) {
+        pinned.push(item);
+      } else if (isWorking(item)) {
+        working.push(item);
+      } else if (isSnoozed(item)) {
+        snoozed.push(item);
+      } else if (isSettled(item)) {
+        settled.push(item);
+      } else if (item.thread.group) {
+        const gid = item.thread.group.id;
+        let g = grouped.get(gid);
+        if (!g) {
+          g = { id: gid, name: item.thread.group.name, items: [] };
+          grouped.set(gid, g);
+        }
+        g.items.push(item);
+      } else {
+        activeUngrouped.push(item);
+      }
+    }
+
+    if (pinned.length > 0) {
+      out.push({
+        kind: "header",
+        id: "hdr:pinned",
+        label: "Pinned",
+        count: pinned.length,
+        expanded: true,
+        toggle: () => {},
+      });
+      for (const item of pinned) {
+        out.push({
+          kind: "thread",
+          id: `t:${item.thread.id}`,
+          item,
+          indent: 0,
+          jumpIndex: jumpCounter < 9 ? ++jumpCounter : undefined,
+        });
+      }
+    }
+
+    // Active thread groups
+    const collapsedGroups = ui.appState.collapsedGroups();
+    for (const g of grouped.values()) {
+      const expanded = !collapsedGroups.has(g.id);
+      out.push({
+        kind: "group",
+        id: `grp:${g.id}`,
+        name: g.name,
+        count: g.items.length,
+        expanded,
+        toggle: () => {
+          ui.appState.setCollapsedGroups((prev) => {
+            const next = new Set(prev);
+            if (next.has(g.id)) next.delete(g.id);
+            else next.add(g.id);
+            return next;
+          });
+        },
+      });
+      if (expanded) {
+        for (const item of g.items) {
+          out.push({
+            kind: "thread",
+            id: `t:${item.thread.id}`,
+            item,
+            indent: 1,
+            jumpIndex: jumpCounter < 9 ? ++jumpCounter : undefined,
+          });
+        }
+      }
+    }
+
+    // Ungrouped active threads
+    for (const item of activeUngrouped) {
+      out.push({
+        kind: "thread",
+        id: `t:${item.thread.id}`,
+        item,
+        indent: 0,
+        jumpIndex: jumpCounter < 9 ? ++jumpCounter : undefined,
+      });
+    }
+
+    // Working shelf
+    if (working.length > 0) {
+      out.push({
+        kind: "header",
+        id: "hdr:working",
+        label: "Working",
+        count: working.length,
+        expanded: prefs.workingExpanded,
+        toggle: () => ui.appState.updatePreferences({ workingExpanded: !prefs.workingExpanded }),
+      });
+      if (prefs.workingExpanded) {
+        for (const item of working) {
+          out.push({
+            kind: "thread",
+            id: `t:${item.thread.id}`,
+            item,
+            indent: 0,
+            jumpIndex: jumpCounter < 9 ? ++jumpCounter : undefined,
+          });
+        }
+      }
+    }
+
+    // Snoozed shelf
+    if (snoozed.length > 0) {
+      out.push({
+        kind: "header",
+        id: "hdr:snoozed",
+        label: "Snoozed",
+        count: snoozed.length,
+        expanded: prefs.snoozedExpanded,
+        toggle: () => ui.appState.updatePreferences({ snoozedExpanded: !prefs.snoozedExpanded }),
+      });
+      if (prefs.snoozedExpanded) {
+        for (const item of snoozed) {
+          out.push({
+            kind: "thread",
+            id: `t:${item.thread.id}`,
+            item,
+            indent: 0,
+          });
+        }
+      }
+    }
+
+    // Settled shelf
+    if (settled.length > 0) {
+      out.push({
+        kind: "header",
+        id: "hdr:settled",
+        label: "Settled",
+        count: settled.length,
+        expanded: prefs.settledExpanded,
+        toggle: () => ui.appState.updatePreferences({ settledExpanded: !prefs.settledExpanded }),
+      });
+      if (prefs.settledExpanded) {
+        const limit = ui.appState.settledVisibleCount();
+        for (const item of settled.slice(0, limit)) {
+          out.push({
+            kind: "thread",
+            id: `t:${item.thread.id}`,
+            item,
+            indent: 0,
+          });
+        }
+        if (settled.length > limit) {
+          out.push({
+            kind: "load-more-settled",
+            id: "more:settled",
+            remaining: settled.length - limit,
+          });
+        }
+      }
+    }
+
+    return out;
+  });
+
+  createEffect(() => {
+    const len = rows().length;
+    if (len > 0 && cursorIndex() >= len) {
+      setCursorIndex(len - 1);
+    }
+  });
+
+  const selectedRow = () => rows()[cursorIndex()];
+
+  const activateRow = (row: SidebarRow | undefined) => {
+    if (!row) return;
+    switch (row.kind) {
+      case "header":
+      case "group":
+      case "project-folder":
+        row.toggle();
+        return;
+      case "draft":
+        ui.appState.setSingleMainView("thread");
+        return;
+      case "thread":
+        ui.appState.selectThread(row.item.environmentId, row.item.thread.id);
+        if (!ui.surfaceManager.isNativeSplitMode) {
+          ui.appState.setFocusedRegion("main");
+        }
+        return;
+      case "load-more-settled":
+        ui.appState.setSettledVisibleCount((n) => n + 25);
+        return;
+    }
+  };
+
+  const commitRename = async () => {
+    const tid = renamingThreadId();
+    const envId = ui.primaryEnvId();
+    const nextTitle = renameDraft().trim();
+    setRenamingThreadId(null);
+    if (!tid || !envId || !nextTitle) return;
+    await runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.updateMetadata, {
+      environmentId: envId,
+      input: { threadId: tid, title: nextTitle },
+    });
+    ui.appState.pushToast(`Renamed to "${nextTitle}"`, "success");
+  };
+
+  useKeyboard((key) => {
+    if (!isFocused() || ui.appState.overlay().kind !== "none") return;
+
+    if (renamingThreadId() !== null) {
+      if (key.name === "escape") {
+        key.preventDefault();
+        setRenamingThreadId(null);
+      } else if (key.name === "return") {
+        key.preventDefault();
+        void commitRename();
+      }
+      return;
+    }
+
+    if (searchFocused()) {
+      if (key.name === "escape") {
+        key.preventDefault();
+        setSearchFocused(false);
+        if (ui.appState.sidebarSearch().length > 0) {
+          ui.appState.setSidebarSearch("");
+        }
+      } else if (key.name === "return" || key.name === "down") {
+        key.preventDefault();
+        setSearchFocused(false);
+      }
+      return;
+    }
+
+    const total = rows().length;
+    if (key.name === "down" || key.name === "j") {
+      key.preventDefault();
+      if (total > 0) setCursorIndex((i) => Math.min(total - 1, i + 1));
+      return;
+    }
+    if (key.name === "up" || key.name === "k") {
+      key.preventDefault();
+      setCursorIndex((i) => Math.max(0, i - 1));
+      return;
+    }
+    if (key.name === "g" && !key.shift) {
+      key.preventDefault();
+      setCursorIndex(0);
+      return;
+    }
+    if (key.name === "g" && key.shift) {
+      key.preventDefault();
+      if (total > 0) setCursorIndex(total - 1);
+      return;
+    }
+    if (key.name === "return" || key.name === "space") {
+      key.preventDefault();
+      activateRow(selectedRow());
+      return;
+    }
+    if (key.name === "/") {
+      key.preventDefault();
+      setSearchFocused(true);
+      return;
+    }
+    if (key.name === "b" && !key.ctrl && !key.option) {
+      key.preventDefault();
+      const next = !ui.appState.preferences().boringSidebar;
+      ui.appState.updatePreferences({ boringSidebar: next });
+      ui.appState.pushToast(next ? "Sidebar: Project folders" : "Sidebar: Inbox shelves", "info");
+      return;
+    }
+    if (key.name === "f" && !key.ctrl && !key.option) {
+      // Cycle project scope filter
+      key.preventDefault();
+      const projects = ui.allProjects();
+      const cur = ui.appState.selectedProjectId();
+      if (!cur) {
+        ui.appState.setSelectedProjectId(projects[0]?.project.id ?? null);
+      } else {
+        const idx = projects.findIndex((p) => p.project.id === cur);
+        ui.appState.setSelectedProjectId(projects[idx + 1]?.project.id ?? null);
+      }
+      return;
+    }
+    if (key.name === "n" && !key.ctrl && !key.option) {
+      key.preventDefault();
+      void ui.dispatchCommand("chat.new");
+      return;
+    }
+
+    const row = selectedRow();
+    if (row?.kind !== "thread") return;
+    const { environmentId, thread } = row.item;
+
+    if (key.name === "o" && !key.ctrl) {
+      key.preventDefault();
+      ui.appState.selectThread(environmentId, thread.id);
+      void ui.surfaceManager.openSurface("thread", {
+        params: { environmentId, threadId: thread.id },
+        title: truncateText(thread.title, 28),
+      });
+      return;
+    }
+    if (key.name === "s" && !key.ctrl && !key.option) {
+      key.preventDefault();
+      const settled = Boolean(thread.settledAt || thread.settledOverride === "settled");
+      void runAtomCommand(
+        ui.runtime.registry,
+        settled ? ui.runtime.atoms.threadCommands.unsettle : ui.runtime.atoms.threadCommands.settle,
+        {
+          environmentId,
+          input: settled ? { threadId: thread.id, reason: "user" as const } : { threadId: thread.id },
+        } as never,
+      );
+      ui.appState.pushToast(settled ? "Thread reopened" : "Thread settled", "success");
+      return;
+    }
+    if (key.name === "p" && !key.ctrl && !key.option) {
+      key.preventDefault();
+      const pinned = Boolean(thread.pinnedAt);
+      void runAtomCommand(
+        ui.runtime.registry,
+        pinned ? ui.runtime.atoms.threadCommands.unpin : ui.runtime.atoms.threadCommands.pin,
+        { environmentId, input: { threadId: thread.id } },
+      );
+      ui.appState.pushToast(pinned ? "Unpinned" : "Pinned", "info");
+      return;
+    }
+    if (key.name === "z" && !key.ctrl && !key.option) {
+      key.preventDefault();
+      const snoozed = Boolean(thread.snoozedUntil && DateTime.toEpochMillis(thread.snoozedUntil) > Date.now());
+      if (snoozed) {
+        void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.unsnooze, {
+          environmentId,
+          input: { threadId: thread.id, reason: "user" },
+        });
+        ui.appState.pushToast("Thread woken", "info");
+      } else {
+        const until = new Date(Date.now() + 3600_000).toISOString();
+        void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.snooze, {
+          environmentId,
+          input: { threadId: thread.id, snoozedUntil: until },
+        });
+        ui.appState.pushToast("Snoozed for 1 hour", "info");
+      }
+      return;
+    }
+    if (key.name === "r" && !key.ctrl && !key.option) {
+      key.preventDefault();
+      void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.regenerateTitle, {
+        environmentId,
+        input: { threadId: thread.id },
+      });
+      ui.appState.pushToast("Regenerating title…", "info");
+      return;
+    }
+    if (key.name === "f2") {
+      key.preventDefault();
+      setRenameDraft(thread.title);
+      setRenamingThreadId(thread.id);
+      return;
+    }
+    if (key.name === "m" && !key.ctrl && !key.option) {
+      key.preventDefault();
+      void ui.surfaceManager.openOverlay({
+        kind: "thread-context-menu",
+        environmentId,
+        threadId: thread.id,
+      });
+      return;
+    }
+    if (key.name === "a" && !key.ctrl && !key.option) {
+      key.preventDefault();
+      void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.archive, {
+        environmentId,
+        input: { threadId: thread.id },
+      });
+      ui.appState.pushToast("Archived thread", "info");
+      return;
+    }
+    if (key.name === "d" && !key.ctrl && !key.option) {
+      key.preventDefault();
+      void ui.surfaceManager.openOverlay({
+        kind: "confirm",
+        title: "Delete Thread",
+        message: `Permanently delete "${truncateText(thread.title, 44)}"?`,
+        confirmLabel: "Delete",
+        onConfirm: () => {
+          void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.delete, {
+            environmentId,
+            input: { threadId: thread.id },
+          });
+          ui.appState.pushToast("Thread deleted", "warning");
+        },
+      });
+    }
+  });
+
+  const width = () => Math.max(24, props.standalone ? dims().width : 30);
+  const activeFilterProject = createMemo(() => {
+    const pid = ui.appState.selectedProjectId();
+    return pid ? ui.allProjects().find((p) => p.project.id === pid)?.project.title ?? "Project" : "All projects";
+  });
+
+  return (
+    <box
+      flexDirection="column"
+      width={props.standalone ? "100%" : 32}
+      height="100%"
+      backgroundColor={c().sidebar}
+      border={props.standalone ? false : ["right"]}
+      borderColor={isFocused() ? c().accent : c().sidebarBorder}
+    >
+      {/* Top Brand & Navigation Chrome */}
+      <box
+        flexDirection="row"
+        justifyContent="space-between"
+        alignItems="center"
+        height={1}
+        paddingLeft={1}
+        paddingRight={1}
+        backgroundColor={c().toolbar}
+      >
+        <box flexDirection="row" gap={1}>
+          <text fg={ui.activeShellSnapshot() ? ui.theme().semantic.success : c().warning}>●</text>
+          <text fg={c().sidebarForeground}>
+            <strong>T3 Code</strong>
+          </text>
+        </box>
+        <box flexDirection="row" gap={1}>
+          <text fg={c().sidebarMutedForeground} onMouseDown={() => ui.appState.goBack()}>
+            ‹
+          </text>
+          <text fg={c().sidebarMutedForeground} onMouseDown={() => ui.appState.goForward()}>
+            ›
+          </text>
+          <text
+            fg={c().accent}
+            onMouseDown={() => {
+              void ui.dispatchCommand("chat.new");
+            }}
+          >
+            <strong>+</strong>
+          </text>
+        </box>
+      </box>
+
+      {/* Search Bar */}
+      <box
+        flexDirection="row"
+        alignItems="center"
+        height={1}
+        paddingLeft={1}
+        paddingRight={1}
+        backgroundColor={searchFocused() ? c().surfaceRaised : c().sidebarControlSurface}
+        onMouseDown={() => setSearchFocused(true)}
+      >
+        <text fg={c().sidebarMutedForeground}>{"/ "}</text>
+        <Show
+          when={searchFocused()}
+          fallback={
+            <text fg={ui.appState.sidebarSearch() ? c().sidebarForeground : c().placeholder}>
+              {truncateText(ui.appState.sidebarSearch() || "Search threads…", width() - 6)}
+            </text>
+          }
+        >
+          <input
+            focused={true}
+            value={ui.appState.sidebarSearch()}
+            placeholder="Search…"
+            onInput={(v) => ui.appState.setSidebarSearch(v)}
+            width="100%"
+            textColor={c().sidebarForeground}
+            backgroundColor={c().surfaceRaised}
+          />
+        </Show>
+      </box>
+
+      {/* Project Scope & Mode Strip */}
+      <box
+        flexDirection="row"
+        justifyContent="space-between"
+        alignItems="center"
+        height={1}
+        paddingLeft={1}
+        paddingRight={1}
+      >
+        <text
+          fg={ui.appState.selectedProjectId() ? c().accent : c().sidebarMutedForeground}
+          onMouseDown={() => {
+            const projects = ui.allProjects();
+            const cur = ui.appState.selectedProjectId();
+            const idx = cur ? projects.findIndex((p) => p.project.id === cur) : -1;
+            ui.appState.setSelectedProjectId(projects[idx + 1]?.project.id ?? null);
+          }}
+        >
+          {truncateText(`▤ ${activeFilterProject()}`, width() - 10)}
+        </text>
+        <text
+          fg={ui.appState.preferences().boringSidebar ? c().accent : c().sidebarMutedForeground}
+          onMouseDown={() =>
+            ui.appState.updatePreferences({
+              boringSidebar: !ui.appState.preferences().boringSidebar,
+            })
+          }
+        >
+          {ui.appState.preferences().boringSidebar ? "[Dirs]" : "[Inbox]"}
+        </text>
+      </box>
+
+      {/* Thread List Scroll Area */}
+      <scrollbox flexGrow={1} width="100%" scrollbarOptions={{ visible: true }}>
+        <Show
+          when={rows().length > 0}
+          fallback={
+            <box flexDirection="column" padding={1} gap={1}>
+              <text fg={c().sidebarMutedForeground}>
+                {ui.activeShellSnapshot() ? "No matching threads." : "Connecting to T3 Code…"}
+              </text>
+              <Show when={ui.runtime.discovered}>
+                <text fg={c().textMuted}>
+                  {truncateText(ui.runtime.discovered!.httpBaseUrl, width() - 3)}
+                </text>
+              </Show>
+            </box>
+          }
+        >
+          <For each={rows()}>
+            {(row, idx) => {
+              const isCursor = () => isFocused() && cursorIndex() === idx();
+
+              if (row.kind === "header" || row.kind === "group" || row.kind === "project-folder") {
+                const label =
+                  row.kind === "header"
+                    ? row.label
+                    : row.kind === "group"
+                      ? `◫ ${row.name}`
+                      : `▸ ${row.project.title}`;
+                return (
+                  <box
+                    flexDirection="row"
+                    justifyContent="space-between"
+                    width="100%"
+                    height={1}
+                    paddingLeft={1}
+                    paddingRight={1}
+                    backgroundColor={isCursor() ? c().sidebarRowHover : undefined}
+                    onMouseDown={() => {
+                      setCursorIndex(idx());
+                      row.toggle();
+                    }}
+                  >
+                    <text fg={row.kind === "header" ? c().sidebarMutedForeground : c().sidebarForeground}>
+                      <strong>
+                        {`${row.expanded ? "▾" : "▸"} ${truncateText(label.replace(/^▸ /, ""), width() - 8)}`}
+                      </strong>
+                    </text>
+                    <text fg={c().sidebarMutedForeground}>{String(row.count)}</text>
+                  </box>
+                );
+              }
+
+              if (row.kind === "draft") {
+                return (
+                  <box
+                    flexDirection="column"
+                    width="100%"
+                    paddingLeft={1}
+                    paddingRight={1}
+                    backgroundColor={c().sidebarRowSelected}
+                    onMouseDown={() => activateRow(row)}
+                  >
+                    <text fg={c().accent}>
+                      <strong>{`✎ ${truncateText(row.title, width() - 4)}`}</strong>
+                    </text>
+                    <text fg={c().sidebarMutedForeground}>{truncateText(row.subtitle, width() - 4)}</text>
+                  </box>
+                );
+              }
+
+              if (row.kind === "load-more-settled") {
+                return (
+                  <box
+                    width="100%"
+                    height={1}
+                    paddingLeft={2}
+                    backgroundColor={isCursor() ? c().sidebarRowHover : undefined}
+                    onMouseDown={() => activateRow(row)}
+                  >
+                    <text fg={c().accent}>{`Show more settled (${row.remaining} left)…`}</text>
+                  </box>
+                );
+              }
+
+              // Thread Row matching stock T3 Code density & badges
+              const item = row.item;
+              const isActive = () => ui.appState.activeThread()?.threadId === item.thread.id;
+              const badge = createMemo(() => resolveThreadStatusBadge(item.thread));
+              const prCount = () =>
+                item.thread.pullRequests?.length ??
+                (item.thread.linkedPullRequest || item.thread.branchPullRequest ? 1 : 0);
+              const firstPrNum = () =>
+                item.thread.linkedPullRequest?.number ??
+                item.thread.branchPullRequest?.number ??
+                item.thread.pullRequests?.[0]?.number;
+              const relTime = () => {
+                if (item.thread.activeRunId && item.thread.activityRunStartedAt) {
+                  return formatDuration(Date.now() - DateTime.toEpochMillis(item.thread.activityRunStartedAt));
+                }
+                return formatRelativeTime(item.thread.updatedAt);
+              };
+              const isRenaming = () => renamingThreadId() === item.thread.id;
+              const bg = () =>
+                isActive()
+                  ? c().sidebarRowActive
+                  : isCursor()
+                    ? c().sidebarRowHover
+                    : undefined;
+
+              return (
+                <box
+                  flexDirection="column"
+                  width="100%"
+                  paddingLeft={1 + row.indent}
+                  paddingRight={1}
+                  backgroundColor={bg()}
+                  onMouseDown={() => {
+                    setCursorIndex(idx());
+                    activateRow(row);
+                  }}
+                >
+                  {/* Line 1: Status icon + Title + relative time */}
+                  <box flexDirection="row" justifyContent="space-between" width="100%" height={1}>
+                    <box flexDirection="row" gap={1} flexShrink={1}>
+                      <text fg={toneColor(ui.theme(), badge().tone)}>{badge().icon}</text>
+                      <Show
+                        when={isRenaming()}
+                        fallback={
+                          <text fg={isActive() ? c().text : c().sidebarForeground}>
+                            {isActive() ? (
+                              <strong>
+                                {truncateText(
+                                  `${item.thread.pinnedAt ? "★ " : ""}${item.thread.title}`,
+                                  Math.max(10, width() - 10 - row.indent),
+                                )}
+                              </strong>
+                            ) : (
+                              truncateText(
+                                `${item.thread.pinnedAt ? "★ " : ""}${item.thread.title}`,
+                                Math.max(10, width() - 10 - row.indent),
+                              )
+                            )}
+                          </text>
+                        }
+                      >
+                        <input
+                          focused={true}
+                          value={renameDraft()}
+                          onInput={(v) => setRenameDraft(v)}
+                          onSubmit={() => {
+                            void commitRename();
+                          }}
+                          width={Math.max(10, width() - 10)}
+                          textColor={c().text}
+                          backgroundColor={c().surfaceRaised}
+                        />
+                      </Show>
+                    </box>
+                    <text fg={c().sidebarMutedForeground}>{relTime()}</text>
+                  </box>
+
+                  {/* Line 2: Project · Status label (if urgent/working) · PR badge · Worktree · Jump hint */}
+                  <box flexDirection="row" justifyContent="space-between" width="100%" height={1}>
+                    <box flexDirection="row" gap={1} flexShrink={1}>
+                      <text fg={c().sidebarMutedForeground}>
+                        {truncateText(item.project?.title ?? "No project", Math.max(8, width() - 16))}
+                      </text>
+                      <Show when={badge().urgent || badge().label === "Working" || badge().label === "Goal"}>
+                        <text fg={toneColor(ui.theme(), badge().tone)}>{badge().label}</text>
+                      </Show>
+                    </box>
+                    <box flexDirection="row" gap={1}>
+                      <Show when={item.thread.worktreePath}>
+                        <text fg={c().sidebarMutedForeground}>⎇</text>
+                      </Show>
+                      <Show when={prCount() > 0}>
+                        <text fg={ui.theme().semantic.info}>
+                          {firstPrNum() ? `#${firstPrNum()}` : `PR×${prCount()}`}
+                        </text>
+                      </Show>
+                      <Show when={row.jumpIndex !== undefined}>
+                        <text fg={c().textMuted}>{`${row.jumpIndex}`}</text>
+                      </Show>
+                    </box>
+                  </box>
+                </box>
+              );
+            }}
+          </For>
+        </Show>
+      </scrollbox>
+
+      {/* Bottom Utility Navigation Rail (matches stock T3 Code footer) */}
+      <box
+        flexDirection="row"
+        justifyContent="space-around"
+        alignItems="center"
+        width="100%"
+        height={1}
+        backgroundColor={c().chrome}
+        border={["top"]}
+        borderColor={c().sidebarBorder}
+      >
+        <text fg={c().sidebarMutedForeground} onMouseDown={() => void ui.dispatchCommand("settings.open")}>
+          ⚙ Set
+        </text>
+        <text fg={c().sidebarMutedForeground} onMouseDown={() => void ui.dispatchCommand("pullRequests.open")}>
+          ⎇ PRs
+        </text>
+        <text fg={c().sidebarMutedForeground} onMouseDown={() => void ui.dispatchCommand("issues.open")}>
+          ◎ Iss
+        </text>
+        <text fg={c().sidebarMutedForeground} onMouseDown={() => void ui.dispatchCommand("usage.open")}>
+          ▮ Use
+        </text>
+        <text fg={c().sidebarMutedForeground} onMouseDown={() => void ui.dispatchCommand("workflows.open")}>
+          ⚡ Wf
+        </text>
+      </box>
+
+      <Show when={props.standalone}>
+        <ToastStack />
+      </Show>
+    </box>
+  );
+}
