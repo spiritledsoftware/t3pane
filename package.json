@@ -37,7 +37,8 @@
     "version-packages": "changeset version",
     "typecheck": "tsc --noEmit",
     "test": "bun test tests",
-    "lint": "oxlint src tests"
+    "lint": "oxlint src tests",
+    "worktree:setup": "bun scripts/worktree-setup.ts"
   },
   "workspaces": {
     "packages": [
