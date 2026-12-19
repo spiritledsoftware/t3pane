@@ -28,15 +28,19 @@ jobs:
           - label: darwin-arm64
             runner: macos-15
             bun_target: bun-darwin-arm64
+            install_flags: ""
           - label: darwin-x64
             runner: macos-15
             bun_target: bun-darwin-x64
+            install_flags: "--os=darwin --cpu=x64"
           - label: linux-x64
             runner: ubuntu-24.04
             bun_target: bun-linux-x64
+            install_flags: ""
           - label: linux-arm64
             runner: ubuntu-24.04-arm
             bun_target: bun-linux-arm64
+            install_flags: ""
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
@@ -48,7 +52,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
-      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile ${{ matrix.install_flags }}
       - name: Verify tag matches package.json version
         run: |
           TAG="${{ inputs.tag || github.ref_name }}"

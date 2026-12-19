@@ -28,6 +28,36 @@ if (!isCompile && !isNpm) {
   process.exit(2);
 }
 
+const TARGET_TO_OPENTUI_PKG: Readonly<Record<string, string>> = {
+  "bun-darwin-arm64": "@opentui/core-darwin-arm64",
+  "bun-darwin-x64": "@opentui/core-darwin-x64",
+  "bun-linux-x64": "@opentui/core-linux-x64",
+  "bun-linux-x64-musl": "@opentui/core-linux-x64-musl",
+  "bun-linux-arm64": "@opentui/core-linux-arm64",
+  "bun-linux-arm64-musl": "@opentui/core-linux-arm64-musl",
+  "bun-windows-x64": "@opentui/core-win32-x64",
+};
+
+function createOpenTuiPlatformStubPlugin(target?: string): Bun.BunPlugin {
+  const hostTarget = `bun-${process.platform}-${process.arch}`;
+  const activePkg = TARGET_TO_OPENTUI_PKG[target ?? hostTarget];
+  return {
+    name: "opentui-platform-stub",
+    setup(build) {
+      build.onResolve({ filter: /^@opentui\/core-(darwin|linux|win32)-/ }, (args) => {
+        if (activePkg && args.path === activePkg) {
+          return undefined;
+        }
+        return { path: args.path, namespace: "opentui-stub" };
+      });
+      build.onLoad({ filter: /.*/, namespace: "opentui-stub" }, (args) => ({
+        contents: `export default (() => { throw new Error("Unsupported OpenTUI platform binary: ${args.path}"); })();`,
+        loader: "js",
+      }));
+    },
+  };
+}
+
 if (isCompile) {
   const target = getFlag("--target") as Bun.Build.Target | undefined;
   const outfile = path.resolve(ROOT, getFlag("--outfile") ?? "dist/t3pane");
@@ -35,7 +65,7 @@ if (isCompile) {
 
   const result = await Bun.build({
     entrypoints: [path.join(ROOT, "src/cli.ts")],
-    plugins: [solidPlugin],
+    plugins: [solidPlugin, createOpenTuiPlatformStubPlugin(target)],
     define: {
       __T3PANE_BUNDLED__: "true",
     },
