@@ -6,7 +6,7 @@
   "homepage": "https://github.com/spiritledsoftware/t3pane",
   "repository": {
     "type": "git",
-    "url": "https://github.com/spiritledsoftware/t3pane.git"
+    "url": "git+https://github.com/spiritledsoftware/t3pane.git"
   },
   "bugs": {
     "url": "https://github.com/spiritledsoftware/t3pane/issues"

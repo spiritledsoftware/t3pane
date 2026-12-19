@@ -101,7 +101,7 @@ if (isNpm) {
     keywords: pkg.keywords,
     type: "module",
     bin: {
-      t3pane: "./bin/t3pane.mjs",
+      t3pane: "bin/t3pane.mjs",
     },
     files: ["bin", "README.md", "LICENSE"],
     dependencies: {
