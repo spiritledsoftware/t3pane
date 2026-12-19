@@ -91,6 +91,7 @@
     "@t3tools/client-runtime": "workspace:*",
     "@t3tools/contracts": "workspace:*",
     "@t3tools/shared": "workspace:*",
+    "@xterm/headless": "^6.0.0",
     "culori": "catalog:",
     "effect": "catalog:",
     "gt-i18n": "12.0.0-samsara.21",

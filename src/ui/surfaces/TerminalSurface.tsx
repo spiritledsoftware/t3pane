@@ -1,27 +1,17 @@
+import { StyledText } from "@opentui/core";
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { ThreadId } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { useGlobalShortcuts, useT3Ui } from "../context.tsx";
 import { KeyHintsBar, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
-
-const ESC = String.fromCharCode(0x1b);
-const BEL = String.fromCharCode(0x07);
-const OSC_RE = new RegExp(`${ESC}\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\)`, "g");
-const CSI_RE = new RegExp(`${ESC}\\[[0-?]*[ -/]*[@-~]`, "g");
-
-function stripControlExceptNewlines(raw: string): string {
-  return raw
-    .replace(OSC_RE, "")
-    .replace(CSI_RE, "")
-    .replace(/\r\n/g, "\n")
-    .replace(/\r/g, "");
-}
+import { VtScreen, keyEventToPtySequence } from "../terminal/vtScreen.ts";
 
 /**
- * T3 Server-backed PTY terminal drawer/surface (`--single` mode or remote/linked environments).
+ * Full VT100/xterm-256color/truecolor T3 Server-backed PTY terminal drawer/surface
+ * (`--single` mode or remote/linked environments).
  * On local environments in native-split mode, `SurfaceManager.openTerminal` spawns a real native shell pane instead.
  */
 export function TerminalSurface(props: { readonly focused?: boolean; readonly standalone?: boolean }) {
@@ -30,12 +20,13 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
   const c = () => ui.theme().colors;
   const isFocused = () => props.standalone || props.focused === true;
 
+  const [tabs, setTabs] = createSignal<ReadonlyArray<string>>(["default"]);
   const [terminalId, setTerminalId] = createSignal("default");
-  const [inputMode, setInputMode] = createSignal(true);
-  const [commandLine, setCommandLine] = createSignal("");
+  const [captureInput, setCaptureInput] = createSignal(true);
+  const [renderTick, setRenderTick] = createSignal(0);
 
   if (props.standalone) {
-    useGlobalShortcuts({ inEditor: inputMode });
+    useGlobalShortcuts({ inEditor: captureInput });
   }
 
   const envId = () => ui.activeThreadShell()?.environmentId ?? ui.primaryEnvId();
@@ -49,6 +40,27 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
       process.cwd(),
   );
 
+  // Estimate inner grid dimensions accurately for both standalone and single-pane right split
+  const gridSize = createMemo(() => {
+    const totalW = dims().width;
+    const totalH = dims().height;
+    const paneW = props.standalone ? totalW : Math.max(42, Math.floor(totalW * 0.42));
+    return {
+      cols: Math.max(36, paneW - 2),
+      rows: Math.max(8, totalH - 3),
+    };
+  });
+
+  // Dedicated headless VT100 emulator instance per mounted TerminalSurface
+  const vt = new VtScreen(gridSize().cols, gridSize().rows, 1000);
+  let fedSessionKey = "";
+  let fedChunkCount = 0;
+  let fedLastChunkLen = 0;
+
+  onCleanup(() => {
+    vt.dispose();
+  });
+
   // Attach to T3 Code server's persistent PTY stream
   const termAttachRes = useDynamicAtom(
     ui.runtime.registry,
@@ -61,68 +73,169 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
           threadId: threadId(),
           terminalId: terminalId(),
           cwd: cwd(),
-          cols: Math.max(40, dims().width - 4),
-          rows: Math.max(10, dims().height - 6),
+          cols: gridSize().cols,
+          rows: gridSize().rows,
         },
       });
     },
     AsyncResult.initial(),
   );
 
-  // Sync terminal dimensions on resize
+  // Resize headless VT100 + notify server PTY when dimensions change
   createEffect(() => {
+    const { cols, rows } = gridSize();
+    vt.resize(cols, rows);
+    setRenderTick((t) => t + 1);
     const e = envId();
     if (!e) return;
-    const cols = Math.max(40, dims().width - 4);
-    const rows = Math.max(10, dims().height - 6);
     void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.terminal.resize, {
       environmentId: e,
       input: { threadId: threadId(), terminalId: terminalId(), cols, rows },
     });
   });
 
-  const bufferText = createMemo(() => {
+  // Incrementally stream raw ANSI bytes from T3 server chunks into the VT100 screen
+  createEffect(() => {
+    const key = `${envId() ?? ""}:${threadId()}:${terminalId()}`;
     const res = termAttachRes();
-    if (res._tag !== "Success") return "";
-    const text = res.value.output.chunks.map((ch) => ch.data).join("");
-    const cleaned = stripControlExceptNewlines(text);
-    const lines = cleaned.split("\n");
-    return lines.slice(-200).join("\n");
+    if (key !== fedSessionKey) {
+      fedSessionKey = key;
+      fedChunkCount = 0;
+      fedLastChunkLen = 0;
+      vt.reset();
+      setRenderTick((t) => t + 1);
+    }
+    if (res._tag !== "Success") return;
+
+    const chunks = res.value.output.chunks;
+    // Detect buffer reset / clear
+    if (
+      chunks.length < fedChunkCount ||
+      (chunks.length === fedChunkCount &&
+        chunks.length > 0 &&
+        chunks[chunks.length - 1]!.data.length < fedLastChunkLen)
+    ) {
+      vt.reset();
+      fedChunkCount = 0;
+      fedLastChunkLen = 0;
+    }
+
+    let delta = "";
+    if (fedChunkCount > 0 && chunks.length >= fedChunkCount) {
+      const prevTail = chunks[fedChunkCount - 1]!.data;
+      if (prevTail.length > fedLastChunkLen) {
+        delta += prevTail.slice(fedLastChunkLen);
+      }
+    }
+    for (let i = fedChunkCount; i < chunks.length; i++) {
+      delta += chunks[i]!.data;
+    }
+
+    if (chunks.length > 0) {
+      fedChunkCount = chunks.length;
+      fedLastChunkLen = chunks[chunks.length - 1]!.data.length;
+    }
+
+    if (delta.length > 0) {
+      vt.write(delta, () => {
+        setRenderTick((t) => t + 1);
+      });
+    }
   });
 
-  const writeToPty = async (data: string) => {
+  const styledScreen = createMemo<StyledText>(() => {
+    void renderTick();
+    const theme = ui.theme();
+    return vt.renderToStyledText({
+      defaultFg: theme.colors.terminalForeground,
+      defaultBg: theme.colors.terminalBackground,
+      cursorFg: theme.colors.terminalBackground,
+      cursorBg: captureInput() && isFocused() ? theme.colors.accent : theme.colors.textMuted,
+      light: theme.appearance === "light",
+      showCursor: isFocused(),
+    });
+  });
+
+  const writeToPty = (data: string) => {
     const e = envId();
-    if (!e) return;
-    await runAtomCommand(ui.runtime.registry, ui.runtime.atoms.terminal.write, {
+    if (!e || !data) return;
+    if (vt.isScrolledUp) {
+      vt.scrollToBottom();
+      setRenderTick((t) => t + 1);
+    }
+    void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.terminal.write, {
       environmentId: e,
       input: { threadId: threadId(), terminalId: terminalId(), data },
     });
   };
 
+  const spawnNewTab = () => {
+    const nextId = `term-${tabs().length + 1}`;
+    setTabs((prev) => [...prev, nextId]);
+    setTerminalId(nextId);
+  };
+
   useKeyboard((key) => {
     if (!isFocused() || ui.appState.overlay().kind !== "none") return;
 
-    if (key.name === "escape") {
+    // Ctrl+] or F6 releases direct PTY capture so global navigation keys work cleanly
+    if (key.ctrl && key.name === "]") {
       key.preventDefault();
-      setInputMode((m) => !m);
+      setCaptureInput((v) => !v);
       return;
     }
 
-    if (key.ctrl && key.name === "c" && inputMode()) {
+    // Shift+PageUp / Shift+PageDown scrolls VT100 scrollback history
+    if (key.shift && key.name === "pageup") {
       key.preventDefault();
-      void writeToPty("\x03");
+      vt.scrollLines(-Math.max(4, Math.floor(gridSize().rows / 2)));
+      setRenderTick((t) => t + 1);
+      return;
+    }
+    if (key.shift && key.name === "pagedown") {
+      key.preventDefault();
+      vt.scrollLines(Math.max(4, Math.floor(gridSize().rows / 2)));
+      setRenderTick((t) => t + 1);
       return;
     }
 
-    if (key.ctrl && key.name === "l" && inputMode()) {
-      key.preventDefault();
-      const e = envId();
-      if (e) {
-        void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.terminal.clear, {
-          environmentId: e,
-          input: { threadId: threadId(), terminalId: terminalId() },
-        });
+    // When NOT capturing direct PTY input, offer clean navigation/management keys
+    if (!captureInput()) {
+      if (key.name === "i" || key.name === "return") {
+        key.preventDefault();
+        setCaptureInput(true);
+      } else if (key.name === "k" || key.name === "up") {
+        key.preventDefault();
+        vt.scrollLines(-3);
+        setRenderTick((t) => t + 1);
+      } else if (key.name === "j" || key.name === "down") {
+        key.preventDefault();
+        vt.scrollLines(3);
+        setRenderTick((t) => t + 1);
+      } else if (key.name === "n") {
+        key.preventDefault();
+        spawnNewTab();
+      } else if (key.name === "y") {
+        key.preventDefault();
+        ui.copyToClipboard(vt.getPlainLines().join("\n"), "Copied terminal viewport");
       }
+      return;
+    }
+
+    // Allow critical global shell hotkeys (F6 pane focus, Ctrl+K palette, Alt+W close, Ctrl+Q quit)
+    if (
+      key.name === "f6" ||
+      (key.ctrl && (key.name === "k" || key.name === "q")) ||
+      ((key.option || key.meta) && key.name === "w")
+    ) {
+      return;
+    }
+
+    // Forward raw VT100 sequence directly to server PTY
+    const seq = keyEventToPtySequence(key, vt.applicationCursorKeys);
+    if (seq !== null) {
+      key.preventDefault();
+      writeToPty(seq);
     }
   });
 
@@ -134,29 +247,38 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
       backgroundColor={c().terminalBackground}
     >
       <SurfaceHeader
-        title={`Terminal (${terminalId()})`}
-        subtitle={cwd()}
+        title={`Terminal`}
+        subtitle={captureInput() ? "PTY LIVE" : "SCROLL"}
         active={isFocused()}
         right={
-          <box flexDirection="row" gap={2}>
-            <text
-              fg={c().accent}
-              onMouseDown={() => setTerminalId(`term-${Date.now().toString(36).slice(-3)}`)}
-            >
-              [+ New]
+          <box flexDirection="row" gap={1} flexShrink={0}>
+            <For each={tabs()}>
+              {(id, idx) => (
+                <text
+                  fg={terminalId() === id ? c().accent : c().textMuted}
+                  onMouseDown={() => setTerminalId(id)}
+                >
+                  {`[${idx() + 1}]`}
+                </text>
+              )}
+            </For>
+            <text fg={c().accent} onMouseDown={spawnNewTab}>
+              [+]
             </text>
             <text
               fg={c().textMuted}
               onMouseDown={() => {
                 const e = envId();
                 if (!e) return;
+                vt.reset();
+                setRenderTick((t) => t + 1);
                 void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.terminal.clear, {
                   environmentId: e,
                   input: { threadId: threadId(), terminalId: terminalId() },
                 });
               }}
             >
-              [Clear]
+              [Clr]
             </text>
             <Show when={ui.surfaceManager.isNativeSplitMode && ui.mux.capabilities.nativeShell}>
               <text
@@ -169,7 +291,7 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
                   })
                 }
               >
-                [Native Shell]
+                [Native]
               </text>
             </Show>
             <text fg={c().textMuted} onMouseDown={() => void ui.dispatchCommand("rightPanel.close")}>
@@ -179,57 +301,40 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
         }
       />
 
-      <scrollbox
+      {/* Full-color VT100 Cell Grid */}
+      <box
         flexGrow={1}
         width="100%"
-        stickyScroll={true}
-        stickyStart="bottom"
-        scrollX={false}
-        horizontalScrollbarOptions={{ visible: false }}
-        verticalScrollbarOptions={{ visible: true }}
-      >
-        <box padding={1} width="100%">
-          <text fg={c().terminalForeground}>
-            {bufferText() || (termAttachRes()._tag === "Failure" ? "Terminal connection failed." : "Connecting to T3 server PTY…")}
-          </text>
-        </box>
-      </scrollbox>
-
-      {/* Command Input Line forwarding directly to PTY */}
-      <box
-        flexDirection="row"
-        alignItems="center"
-        height={2}
-        flexShrink={0}
         paddingLeft={1}
         paddingRight={1}
-        backgroundColor={c().surface}
-        border={["top"]}
-        borderColor={inputMode() ? c().accent : c().border}
+        backgroundColor={c().terminalBackground}
+        onMouseDown={() => setCaptureInput(true)}
       >
-        <text fg={c().accent}>{"$ "}</text>
-        <input
-          focused={isFocused() && inputMode() && ui.appState.overlay().kind === "none"}
-          value={commandLine()}
-          placeholder="Type command and press Enter (Ctrl+C sends SIGINT to PTY)…"
-          onInput={(v) => setCommandLine(v)}
-          onSubmit={(val) => {
-            void writeToPty(`${val}\r`);
-            setCommandLine("");
-          }}
-          width="100%"
-          textColor={c().terminalForeground}
-          backgroundColor={c().surface}
-        />
+        <Show
+          when={termAttachRes()._tag !== "Failure"}
+          fallback={<text fg={c().error}>Terminal connection failed.</text>}
+        >
+          <text content={styledScreen()} wrapMode="none" />
+        </Show>
       </box>
 
       <KeyHintsBar
-        hints={[
-          { key: "Enter", label: "Send to PTY" },
-          { key: "Ctrl+C", label: "SIGINT" },
-          { key: "Ctrl+L", label: "Clear" },
-          { key: "Esc", label: "Toggle Input" },
-        ]}
+        hints={
+          captureInput()
+            ? [
+                { key: "Ctrl+]", label: "Scroll Mode" },
+                { key: "Shift+PgUp/Dn", label: "Scrollback" },
+                { key: "F6", label: "Next Pane" },
+                { key: "Alt+W", label: "Close" },
+              ]
+            : [
+                { key: "i/Enter", label: "Resume PTY" },
+                { key: "j/k", label: "Scroll" },
+                { key: "y", label: "Copy Screen" },
+                { key: "n", label: "New Tab" },
+              ]
+        }
+        statusRight={vt.isScrolledUp ? "SCROLLED" : `${gridSize().cols}×${gridSize().rows}`}
       />
 
       <Show when={props.standalone}>
