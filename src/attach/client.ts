@@ -1,5 +1,5 @@
 /**
- * Ultra-thin raw TTY client for `t3tui attach`.
+ * Ultra-thin raw TTY client for `t3pane attach`.
  *
  * Keeps zero imports from `effect`, `@t3tools/*`, `@opentui/*`, or `solid-js`
  * so native multiplexer panes spawn in ~60ms with minimal RSS.
@@ -163,7 +163,7 @@ export async function runAttach(options: AttachOptions): Promise<number> {
       try {
         frames = decoder.push(chunk);
       } catch (err) {
-        cleanup(1, `t3tui attach protocol error: ${String(err)}`);
+        cleanup(1, `t3pane attach protocol error: ${String(err)}`);
         return;
       }
 
@@ -258,7 +258,7 @@ export async function runAttach(options: AttachOptions): Promise<number> {
     });
 
     socket.on("error", (err) => {
-      cleanup(1, `t3tui attach failed (${socketPath}): ${err.message}`);
+      cleanup(1, `t3pane attach failed (${socketPath}): ${err.message}`);
     });
 
     socket.on("close", () => {

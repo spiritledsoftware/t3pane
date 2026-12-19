@@ -177,9 +177,9 @@ describe("native OSC terminal protocols & $EDITOR helpers", () => {
       "\x1b]8;;https://github.com/org/repo/pull/1\x1b\\PR #1\x1b]8;;\x1b\\",
     );
     expect(buildOscTitle("Fix\x07\x1b auth")).toBe("\x1b]2;Fix auth\x07");
-    expect(buildOscNotification("Done", { title: "t3tui" })).toBe("\x1b]9;t3tui: Done\x07");
-    expect(buildOscNotification("Done", { title: "t3tui", useOsc777: true })).toBe(
-      "\x1b]777;notify;t3tui;Done\x07",
+    expect(buildOscNotification("Done", { title: "t3pane" })).toBe("\x1b]9;t3pane: Done\x07");
+    expect(buildOscNotification("Done", { title: "t3pane", useOsc777: true })).toBe(
+      "\x1b]777;notify;t3pane;Done\x07",
     );
   });
 
@@ -191,14 +191,14 @@ describe("native OSC terminal protocols & $EDITOR helpers", () => {
         spinner: "⠙",
         threadTitle: "Fix auth",
       }),
-    ).toBe("⠙ Fix auth — t3tui");
+    ).toBe("⠙ Fix auth — t3pane");
     expect(
       formatSurfacePaneTitle({
         running: true,
         approvalNeeded: true,
         threadTitle: "Fix auth",
       }),
-    ).toBe("? Approval needed — Fix auth · t3tui");
+    ).toBe("? Approval needed — Fix auth · t3pane");
     expect(
       formatSurfacePaneTitle({
         running: false,
@@ -206,7 +206,7 @@ describe("native OSC terminal protocols & $EDITOR helpers", () => {
         doneUnread: true,
         threadTitle: "Fix auth",
       }),
-    ).toBe("✓ Fix auth — t3tui");
+    ).toBe("✓ Fix auth — t3pane");
   });
 
   test("resolves $VISUAL/$EDITOR and builds editor-specific file:line argv", () => {

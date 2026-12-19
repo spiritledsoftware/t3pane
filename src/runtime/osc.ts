@@ -56,7 +56,7 @@ export function buildOscNotification(
   options?: { readonly title?: string; readonly useOsc777?: boolean },
 ): string {
   const safeMsg = stripControlChars(message).slice(0, 200);
-  const safeTitle = stripControlChars(options?.title ?? "t3tui").slice(0, 64);
+  const safeTitle = stripControlChars(options?.title ?? "t3pane").slice(0, 64);
   if (options?.useOsc777) {
     return `\x1b]777;notify;${safeTitle};${safeMsg}\x07`;
   }
@@ -65,7 +65,7 @@ export function buildOscNotification(
 }
 
 /**
- * Format dynamic pane title matching thread status (`⠋ Fix auth — t3tui`, `? Approval needed — t3tui`, `✓ Done — t3tui`).
+ * Format dynamic pane title matching thread status (`⠋ Fix auth — t3pane`, `? Approval needed — t3pane`, `✓ Done — t3pane`).
  */
 export function formatSurfacePaneTitle(options: {
   readonly running: boolean;
@@ -76,18 +76,18 @@ export function formatSurfacePaneTitle(options: {
   readonly threadTitle?: string | null;
   readonly fallbackTitle?: string;
 }): string {
-  const baseTitle = stripControlChars(options.threadTitle || options.fallbackTitle || "t3tui").slice(0, 48);
+  const baseTitle = stripControlChars(options.threadTitle || options.fallbackTitle || "t3pane").slice(0, 48);
   if (options.approvalNeeded) {
-    return `? Approval needed — ${baseTitle} · t3tui`;
+    return `? Approval needed — ${baseTitle} · t3pane`;
   }
   if (options.userInputNeeded) {
-    return `? Input needed — ${baseTitle} · t3tui`;
+    return `? Input needed — ${baseTitle} · t3pane`;
   }
   if (options.running) {
-    return `${options.spinner ?? "⠋"} ${baseTitle} — t3tui`;
+    return `${options.spinner ?? "⠋"} ${baseTitle} — t3pane`;
   }
   if (options.doneUnread) {
-    return `✓ ${baseTitle} — t3tui`;
+    return `✓ ${baseTitle} — t3pane`;
   }
-  return `${baseTitle} — t3tui`;
+  return `${baseTitle} — t3pane`;
 }

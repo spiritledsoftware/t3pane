@@ -31,7 +31,7 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
 
   const envId = () => ui.activeThreadShell()?.environmentId ?? ui.primaryEnvId();
   const threadId = createMemo(
-    () => ui.activeThreadShell()?.thread.id ?? ThreadId.make("t3tui-terminal"),
+    () => ui.activeThreadShell()?.thread.id ?? ThreadId.make("t3pane-terminal"),
   );
   const cwd = createMemo(
     () =>

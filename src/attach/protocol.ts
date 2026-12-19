@@ -1,7 +1,7 @@
 /**
- * Binary length-prefixed framing for the `t3tui` daemon <-> `t3tui attach` Unix socket.
+ * Binary length-prefixed framing for the `t3pane` daemon <-> `t3pane attach` Unix socket.
  *
- * ZERO external dependencies (Node/Bun built-ins only) so `t3tui attach` boots in ~60ms.
+ * ZERO external dependencies (Node/Bun built-ins only) so `t3pane attach` boots in ~60ms.
  *
  * Frame layout:
  *   [type: uint8][length: uint32be][payload: Buffer(length)]

@@ -1,4 +1,4 @@
-# `t3tui` Visual & UX Parity Specification
+# `t3pane` Visual & UX Parity Specification
 
 Derived from direct inspection of `vendor/t3code/apps/web/src`, `@t3tools/shared` (`keybindings.ts`, `themePalettes.ts`, `sidebarRowLayout.ts`), `@t3tools/client-runtime`, and live accessibility-tree bounds captured from `T3 Code (Nightly)` (`2038×1110`) via `agent-desktop`.
 
@@ -21,7 +21,7 @@ Stock T3 Code presents a 3-region desktop workspace:
 | Diffs, Files, PRs, Issues, Extra Thread, Subagent, Workflows, Usage, Settings, Connections, Scheduled Tasks | Opens as an **on-demand native split pane** (or focuses if already open); closing detaches only that surface | Opens inside Right Panel / main route overlay with `Esc` or `Ctrl+W` close |
 | Terminal Drawer | Local env: spawns a **real native multiplexer shell pane** in the thread's worktree `cwd`. Remote/linked env: T3 server-backed PTY surface pane | T3 server-backed PTY drawer (`Ctrl+J`) |
 | Command Palette, File Picker, Content Search, Model/Effort Picker, `@`-mention/Skill/Branch Pickers, Approvals/Questions/Secrets/Confirmations | **Native floating pane** on Rex, zellij, tmux >= 3.7; graceful **in-pane modal overlay** on herdr, herdr-app, tmux < 3.7 | In-pane centered modal overlay |
-| Session Lifecycle | Closing secondary pane detaches only that surface. `Ctrl+Q` / Command Palette `Quit` closes all panes of this `t3tui` session. `Detach` closes client panes while leaving daemon warm for instant `t3tui attach`. | `Ctrl+Q` exits cleanly; `Detach` optional when daemonized |
+| Session Lifecycle | Closing secondary pane detaches only that surface. `Ctrl+Q` / Command Palette `Quit` closes all panes of this `t3pane` session. `Detach` closes client panes while leaving daemon warm for instant `t3pane attach`. | `Ctrl+Q` exits cleanly; `Detach` optional when daemonized |
 
 ---
 
@@ -117,9 +117,9 @@ Stock T3 Code presents a 3-region desktop workspace:
 
 ## 4. Terminal-Safe Keybinding Map
 
-T3 Code uses `Mod` (`Cmd` on macOS, `Ctrl` on Linux/Windows). Terminals either forward Kitty keyboard protocol modifiers OR standard `Ctrl`/`Alt` sequences. `t3tui` supports **both** (matching Kitty `super` when forwarded, plus terminal-safe `Ctrl`/`Alt` bindings everywhere, customizable in `~/.config/t3tui/keybindings.json` merged with server keybindings):
+T3 Code uses `Mod` (`Cmd` on macOS, `Ctrl` on Linux/Windows). Terminals either forward Kitty keyboard protocol modifiers OR standard `Ctrl`/`Alt` sequences. `t3pane` supports **both** (matching Kitty `super` when forwarded, plus terminal-safe `Ctrl`/`Alt` bindings everywhere, customizable in `~/.config/t3pane/keybindings.json` merged with server keybindings):
 
-| Action | Stock T3 Code | `t3tui` Terminal Binding |
+| Action | Stock T3 Code | `t3pane` Terminal Binding |
 |---|---|---|
 | Command Palette | `Mod+K` | `Ctrl+K` (and `Super+K` under Kitty) |
 | Go to File | `Mod+P` | `Ctrl+P` |

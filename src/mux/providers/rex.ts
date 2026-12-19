@@ -116,7 +116,7 @@ export class RexMuxProvider implements MuxProvider {
       layout: {
         block: {
           flavor: "com.superlogical.terminal.shell",
-          label: opts.title ?? "t3tui",
+          label: opts.title ?? "t3pane",
           options: {
             shell: "none",
             command: [...argv],

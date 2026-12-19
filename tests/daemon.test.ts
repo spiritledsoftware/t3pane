@@ -61,7 +61,7 @@ function makeStubRuntime(): T3ClientRuntime {
 
 describe("daemon Unix-socket server & multi-surface attach", () => {
   test("renders live SidebarSurface and ThreadSurface over concurrent Unix sockets", async () => {
-    const sockPath = path.join(os.tmpdir(), `t3tui-test-${process.pid}-${Date.now()}.sock`);
+    const sockPath = path.join(os.tmpdir(), `t3pane-test-${process.pid}-${Date.now()}.sock`);
     const appState = createAppState();
     const mux = new NoneMuxProvider();
 

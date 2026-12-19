@@ -15,8 +15,8 @@ import type { ThemeDefinition } from "@t3tools/shared/themePalettes";
 import { AsyncResult } from "effect/reactivity";
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from "solid-js";
 import {
-  getT3TuiConfigDir,
-  getT3TuiStateDir,
+  getT3PaneConfigDir,
+  getT3PaneStateDir,
   getTuiSettingsPath,
   getUserKeybindingsPath,
   getUserPreferencesPath,
@@ -55,7 +55,7 @@ const SECTIONS: ReadonlyArray<SettingsSectionDef> = [
   { id: "connections", label: "Connections & Access", group: "System", icon: "link" },
   { id: "source-control", label: "Source Control", group: "System", icon: "branch" },
   { id: "diagnostics", label: "Diagnostics", group: "System", icon: "workflow" },
-  { id: "about", label: "About t3tui", group: "System", icon: "info" },
+  { id: "about", label: "About t3pane", group: "System", icon: "info" },
 ];
 
 const RUNTIME_MODES: ReadonlyArray<RuntimeMode> = [
@@ -919,7 +919,7 @@ export function SettingsSurface(props: {
                 />
                 <text fg={c().textMuted}>{`TUI Settings: ${getTuiSettingsPath()}`}</text>
                 <text fg={c().textMuted}>{`Preferences:  ${getUserPreferencesPath()}`}</text>
-                <text fg={c().textMuted}>{`State:        ${getT3TuiStateDir()}`}</text>
+                <text fg={c().textMuted}>{`State:        ${getT3PaneStateDir()}`}</text>
               </Match>
 
               {/* APPEARANCE & THEMES */}
@@ -1676,8 +1676,8 @@ export function SettingsSurface(props: {
                     </box>
                   )}
                 </Show>
-                <text fg={c().textMuted}>{`Config Dir: ${getT3TuiConfigDir()}`}</text>
-                <text fg={c().textMuted}>{`State Dir:  ${getT3TuiStateDir()}`}</text>
+                <text fg={c().textMuted}>{`Config Dir: ${getT3PaneConfigDir()}`}</text>
+                <text fg={c().textMuted}>{`State Dir:  ${getT3PaneStateDir()}`}</text>
                 <text fg={c().textMuted}>
                   {`Mux Provider: ${ui.mux.name} (splits: ${ui.mux.capabilities.nativeSplits}, floats: ${ui.mux.capabilities.nativeFloats})`}
                 </text>
@@ -1686,7 +1686,7 @@ export function SettingsSurface(props: {
               {/* ABOUT */}
               <Match when={section() === "about"}>
                 <text fg={c().text}>
-                  <strong>t3tui — Full-Parity Terminal UI for T3 Code</strong>
+                  <strong>t3pane — Full-Parity Terminal UI for T3 Code</strong>
                 </text>
                 <text fg={c().textMuted}>{`Server URL:     ${ui.runtime.discovered?.httpBaseUrl ?? "disconnected"}`}</text>
                 <text fg={c().textMuted}>{`Server Version: ${ui.activeServerConfig()?.environment.serverVersion ?? "unknown"}`}</text>

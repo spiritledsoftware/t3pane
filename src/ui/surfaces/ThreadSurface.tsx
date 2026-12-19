@@ -96,7 +96,7 @@ const SLASH_SUGGESTIONS = [
   { cmd: "/workflows", desc: "Open Workflows" },
   { cmd: "/settings", desc: "Open Settings" },
   { cmd: "/detach", desc: "Detach session (keep daemon warm)" },
-  { cmd: "/quit", desc: "Quit t3tui session" },
+  { cmd: "/quit", desc: "Quit t3pane session" },
 ] as const;
 
 export function ThreadSurface(props: {

@@ -20,7 +20,7 @@ import { createTuiStorage } from "../src/runtime/storage.ts";
 
 describe("SQLite TUI storage adapter", () => {
   test("persists connection catalog and cached queries across restarts", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3tui-storage-"));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-storage-"));
     const dbPath = path.join(tmpDir, "cache.sqlite");
     const envId = EnvironmentId.make("env-test-1");
 

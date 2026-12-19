@@ -514,7 +514,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
         { id: "act:focus", group: "Session", label: "Focus Next Pane", shortcut: "F6", onSelect: () => ui.dispatchCommand("workspace.focusNext") },
         { id: "act:reopen", group: "Session", label: "Reopen Closed View", shortcut: "Alt+Shift+T", onSelect: () => ui.dispatchCommand("view.reopenClosed") },
         { id: "act:detach", group: "Session", label: "Detach Session (keep daemon warm)", shortcut: "Ctrl+Shift+Q", onSelect: () => ui.dispatchCommand("session.detach") },
-        { id: "act:quit", group: "Session", label: "Quit t3tui Session (close all panes)", shortcut: "Ctrl+Q", onSelect: () => ui.dispatchCommand("session.quit") },
+        { id: "act:quit", group: "Session", label: "Quit t3pane Session (close all panes)", shortcut: "Ctrl+Q", onSelect: () => ui.dispatchCommand("session.quit") },
       ];
 
       const threads: PickerEntry[] = actionsOnly

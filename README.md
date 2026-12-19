@@ -1,22 +1,24 @@
-# t3tui
+# t3pane
 
-Full-parity terminal UI for [T3 Code](https://github.com/pingdotgg/t3code) built with **Bun**, **Effect-TS**, and **OpenTUI (`@opentui/solid`)**.
+Full-parity, TUI-native terminal UI for [T3 Code](https://github.com/pingdotgg/t3code) built with **Bun**, **Effect-TS**, and **OpenTUI (`@opentui/solid`)**.
 
-`t3tui` connects directly to your existing T3 Code server (local `~/.t3` daemon, remote hosts, and linked peer environments) by reusing upstream `@t3tools/client-runtime`, `@t3tools/contracts`, and `@t3tools/shared` directly via git submodule—with zero reimplemented RPC framing or state projection logic. It runs either as a **single-pane TUI** (`--single` or plain terminal) or with **`neopane`-style native multiplexer panes** across **Rex**, **herdr**, **herdr-app**, **tmux**, and **zellij**.
+> **Note:** `t3pane` is an independent, MIT-licensed community client for T3 Code. It is not officially affiliated with T3 Tools Inc.
+
+`t3pane` connects directly to your existing T3 Code server (local `~/.t3` daemon, remote hosts, and linked peer environments) by reusing upstream `@t3tools/client-runtime`, `@t3tools/contracts`, and `@t3tools/shared` directly—with zero reimplemented RPC framing or state projection logic. It runs either as a **single-pane TUI** (`--single` or plain terminal) or with **`neopane`-style native multiplexer panes** across **Rex**, **herdr**, **herdr-app**, **tmux**, and **zellij**.
 
 ---
 
 ## Features
 
-- **Native Split & Floating Panes:** Inside supported multiplexers, launching `t3tui` immediately materializes `[Sidebar | Active Thread]` as real native panes. Secondary views (`Diffs`, `Files`, `Pull Requests`, `Issues`, `Usage`, `Workflows`, `Scheduled Tasks`, `Connections`, `Settings`, `Preview`, extra threads, and delegated subagents) open on demand as real split panes or floating layers.
-- **Single-Pane Fallback:** Run `t3tui --single` (or launch in any plain terminal) for a full 3-column `[Sidebar | Main View | Right Panel / Details Rail]` workspace with in-pane modal overlays.
-- **Single Daemon, Multi-Renderer Topology:** One warm background daemon holds the single `@t3tools/client-runtime` `AtomRegistry` and mounts one isolated `@opentui/solid` `CliRenderer` per active surface. Each native pane runs a thin `t3tui attach --surface <id>` raw TTY socket client (~70ms cold start, zero `effect`/`opentui` imports on the attach hot path).
+- **Native Split & Floating Panes:** Inside supported multiplexers, launching `t3pane` immediately materializes `[Sidebar | Active Thread]` as real native panes. Secondary views (`Diffs`, `Files`, `Pull Requests`, `Issues`, `Usage`, `Workflows`, `Scheduled Tasks`, `Connections`, `Settings`, `Preview`, extra threads, and delegated subagents) open on demand as real split panes or floating layers.
+- **Single-Pane Fallback:** Run `t3pane --single` (or launch in any plain terminal) for a full 3-column `[Sidebar | Main View | Right Panel / Details Rail]` workspace with in-pane modal overlays.
+- **Single Daemon, Multi-Renderer Topology:** One warm background daemon holds the single `@t3tools/client-runtime` `AtomRegistry` and mounts one isolated `@opentui/solid` `CliRenderer` per active surface. Each native pane runs a thin `t3pane attach --surface <id>` raw TTY socket client (~70ms cold start, zero `effect`/`opentui` imports on the attach hot path).
 - **TUI-Native Aesthetics & Statusline:** Borderless typographic hierarchy with 1-cell left accent rails (`┃`) and hairline dividers (full borders reserved for floating overlays), zero `[Button]` pill chrome, mux-aware compact pane chrome, dynamic auto-growing composer (1–8 lines), compact 1-line tool-call timeline with animated Braille spinners (`⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`) & elapsed timers, unified 1-line Neovim/powerline statusline (`INSERT` / `NORMAL` / `APPROVE`), optional transparent terminal background, ANSI-16 terminal palette mode, and Nerd Font v3 + Devicons support.
 - **Keyboard-First Modal & Leader-Key Ergonomics:** First-class `NORMAL` vs `INSERT` modes with a transcript block cursor (`j`/`k`, `Ctrl+d`/`Ctrl+u`, `gg`/`G`, `[[`/`]]`, `[t`/`]t`, `Enter`/`za`, `zM`/`zR`, `Ctrl+O`, `y`, `r`, `u`, `gf`/`o`), non-blocking Neovim-style `which-key` leader bar (`Space` & `g` chords + `?` full keymap cheat-sheet), and `yazi`/`lazygit`-style single-key sidebar triage (`/`, `j`/`k`, `Enter`, `x`, `p`, `n`, `s`, `a`, `f`, `1`–`9`).
 - **Terminal-Native Superpowers:**
   - **`$EDITOR` Integration:** `Ctrl+G` in the composer opens your draft in `$VISUAL`/`$EDITOR` (sibling mux pane with live sync on save in split mode, or clean TTY suspend/resume in `--single`), and `e` / `gf` opens files at exact `file:line` from Files, Diffs, PR Diff, and Thread blocks.
   - **Telescope-Style 2-Column Pickers:** Fuzzy list + live right-hand preview (`>= 90` cols; auto 1-col fallback when narrow) for Thread Switcher (`Space t`), File Picker (`Ctrl+P` / `Space f`), Project Content Search (`Space /`), Pull Request Picker (`Space r`), and Model Picker (`Space m`).
-  - **Native Terminal Protocols:** OSC 52 clipboard over the active attach TTY (works across SSH & remote multiplexers), OSC 8 clickable hyperlinks (`Cmd+click` on PRs/issues/URLs/files), dynamic OSC 2 pane titles (`⠋ Fix auth — t3tui`, `? Approval needed — t3tui`), and OSC 9 / OSC 777 approval & completion notifications.
+  - **Native Terminal Protocols:** OSC 52 clipboard over the active attach TTY (works across SSH & remote multiplexers), OSC 8 clickable hyperlinks (`Cmd+click` on PRs/issues/URLs/files), dynamic OSC 2 pane titles (`⠋ Fix auth — t3pane`, `? Approval needed — t3pane`), and OSC 9 / OSC 777 approval & completion notifications.
 - **Full Stock T3 Code Workspace Parity:**
   - **Sidebar:** Live multi-environment aggregation across all connected servers (with per-env filter `e` & badges), Inbox shelves (`Working` / `Snoozed` / `Settled`) + project-folder ("Boring Sidebar") toggle, thread groups, pinning, snoozing, settling, inline rename, quick-jump (`1`–`9`), search, and linked PR badges.
   - **Thread View & Composer:** Live streaming Markdown, collapsible reasoning & work-log groups, tool calls, subagent trees with **Open in Split Pane**, checkpoints with revert/undo, proposed plans, inline `@`-mentions & `/` slash commands, active-provider-first model/effort/permission/worktree/base-branch controls, prompt stash, queued message steer/cancel, and interactive approval / `ask_question` / masked secret-request cards.
@@ -37,27 +39,47 @@ Full-parity terminal UI for [T3 Code](https://github.com/pingdotgg/t3code) built
 
 ## Installation & Quickstart
 
-```bash
-git clone --recurse-submodules <repo-url> t3tui
-cd t3tui
-bun install
+### Homebrew (macOS & Linux)
 
-# Optional: link `t3tui` onto your PATH
+```bash
+brew install spiritledsoftware/tap/t3pane
+```
+
+### Quick Install Script (macOS & Linux standalone binary)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/spiritledsoftware/t3pane/main/install.sh | sh
+```
+
+### Bun / npm
+
+```bash
+bunx t3pane
+# or install globally:
+bun add -g t3pane
+```
+
+### From Source
+
+```bash
+git clone --recurse-submodules https://github.com/spiritledsoftware/t3pane.git
+cd t3pane
+bun install
 bun link
 ```
 
-Launch `t3tui`:
+Launch `t3pane`:
 
 ```bash
 # Auto-detects Rex / herdr / tmux / zellij and materializes [Sidebar | Active Thread]
-t3tui
+t3pane
 
 # Force single-pane mode in any terminal
-t3tui --single
+t3pane --single
 
 # Connect to a specific server or pair with a one-time token
-t3tui --url http://127.0.0.1:3773
-t3tui --url https://my-box.ts.net:3773 --pair <pairing-token>
+t3pane --url http://127.0.0.1:3773
+t3pane --url https://my-box.ts.net:3773 --pair <pairing-token>
 ```
 
 Without `bun link`, run directly with `bun src/cli.ts ...`.
@@ -82,17 +104,17 @@ Override detection with `--mux <auto|rex|herdr|herdr-app|tmux|zellij|none>`.
 ## CLI Subcommands & Session Lifecycle
 
 ```bash
-t3tui [options]                     # Launch (or reattach to warm daemon for --session)
-t3tui --single [options]            # Single-pane mode
-t3tui attach --surface <id>         # Attach raw TTY client to a daemon surface
-t3tui open <surface> [--float]      # Open or focus a surface in the active session
-t3tui status [--session <name>]     # Print daemon status, mux capabilities, & surfaces JSON
-t3tui detach [--session <name>]     # Detach panes while keeping daemon & runtime warm
-t3tui quit [--session <name>]       # Close all session panes and shut down daemon
+t3pane [options]                     # Launch (or reattach to warm daemon for --session)
+t3pane --single [options]            # Single-pane mode
+t3pane attach --surface <id>         # Attach raw TTY client to a daemon surface
+t3pane open <surface> [--float]      # Open or focus a surface in the active session
+t3pane status [--session <name>]     # Print daemon status, mux capabilities, & surfaces JSON
+t3pane detach [--session <name>]     # Detach panes while keeping daemon & runtime warm
+t3pane quit [--session <name>]       # Close all session panes and shut down daemon
 ```
 
-- **Quitting (`Ctrl+Q` / `t3tui quit`):** Closes every pane opened for the session and stops the daemon cleanly.
-- **Detaching (`Ctrl+Shift+Q` / `t3tui detach`):** Detaches panes while keeping the daemon warm in the background so the next `t3tui` invocation reattaches immediately with zero reconnect delay.
+- **Quitting (`Ctrl+Q` / `t3pane quit`):** Closes every pane opened for the session and stops the daemon cleanly.
+- **Detaching (`Ctrl+Shift+Q` / `t3pane detach`):** Detaches panes while keeping the daemon warm in the background so the next `t3pane` invocation reattaches immediately with zero reconnect delay.
 - **Secondary panes:** Closing any secondary split or floating pane detaches only that surface.
 
 ---
@@ -165,7 +187,7 @@ Mirrors stock T3 Code with terminal-safe `Ctrl`/`Alt` chords (plus Kitty keyboar
 | `Alt+Shift+W` / `Ctrl+U` | Open Workflows / Usage & Quotas |
 | `Alt+Shift+C` / `Alt+,` | Open Connections & Peer Links / Settings |
 | `Alt+Shift+A` | Cycle Dark / Light Appearance |
-| `Ctrl+Shift+Q` / `Ctrl+Q` | Detach Session / Quit `t3tui` |
+| `Ctrl+Shift+Q` / `Ctrl+Q` | Detach Session / Quit `t3pane` |
 
 ### User Configuration
 
@@ -178,15 +200,15 @@ Mirrors stock T3 Code with terminal-safe `Ctrl`/`Alt` chords (plus Kitty keyboar
     "ansiColors": false
   }
   ```
-- **UI Preferences & Theme:** `~/.config/t3tui/preferences.json`
-- **Custom Keybindings:** `~/.config/t3tui/keybindings.json` (array of `{ "key": "alt+k", "command": "commandPalette.toggle" }` overrides)
-- **Runtime Cache & DPoP Key:** `~/.local/state/t3tui/`
+- **UI Preferences & Theme:** `~/.config/t3pane/preferences.json`
+- **Custom Keybindings:** `~/.config/t3pane/keybindings.json` (array of `{ "key": "alt+k", "command": "commandPalette.toggle" }` overrides)
+- **Runtime Cache & DPoP Key:** `~/.local/state/t3pane/`
 
 ---
 
 ## Authentication & Discovery
 
-1. **Local Auto-Discovery:** `t3tui` automatically inspects `~/.t3/userdata/server-runtime.json` (or `$T3_HOME`) to discover your running local T3 Code server and issues/caches a local session token via `t3 auth session issue --json`.
+1. **Local Auto-Discovery:** `t3pane` automatically inspects `~/.t3/userdata/server-runtime.json` (or `$T3_HOME`) to discover your running local T3 Code server and issues/caches a local session token via `t3 auth session issue --json`.
 2. **Remote Servers & Peer Links:** Open **Connections & Peer Links** (`Alt+Shift+C`) to pair remote T3 Code servers (`URL` + one-time pairing code), manage linked peer environments, generate one-time pairing codes, or revoke client sessions.
 
 ---

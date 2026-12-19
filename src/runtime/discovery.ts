@@ -129,7 +129,7 @@ function issueLocalBearerSession(origin: string, t3Home = getT3HomeDir()): Store
   const cli = findT3CliBinary(t3Home);
   if (!cli) return null;
   const proc = Bun.spawnSync(
-    [cli, "auth", "session", "issue", "--json", "--ttl", "30d", "--label", "t3tui"],
+    [cli, "auth", "session", "issue", "--json", "--ttl", "30d", "--label", "t3pane"],
     { stdout: "pipe", stderr: "pipe" },
   );
   if (proc.exitCode !== 0) return null;
@@ -160,7 +160,7 @@ async function exchangePairingToken(httpBaseUrl: string, pairingToken: string): 
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         credential: pairingToken,
-        clientMetadata: { label: "t3tui", deviceType: "desktop", os: process.platform },
+        clientMetadata: { label: "t3pane", deviceType: "desktop", os: process.platform },
       }),
       signal: AbortSignal.timeout(5000),
     });
@@ -182,7 +182,7 @@ async function exchangePairingToken(httpBaseUrl: string, pairingToken: string): 
  * Resolve a valid bearer token for the discovered primary T3 Code server:
  *   1. Explicit `--token` or `T3_AUTH_TOKEN`
  *   2. Explicit `--pair` one-time pairing token
- *   3. Cached valid session in `~/.local/state/t3tui/local-session.json`
+ *   3. Cached valid session in `~/.local/state/t3pane/local-session.json`
  *   4. Auto-issued local session via `t3 auth session issue` (only for local-runtime servers)
  */
 export async function resolvePrimaryBearerToken(

@@ -171,7 +171,7 @@ export function ConnectionsSurface(props: {
         ui.runtime.atoms.auth.createPairingCredential,
         {
           environmentId: e,
-          input: { label: "t3tui-paired-client" },
+          input: { label: "t3pane-paired-client" },
         },
       );
       if (res._tag === "Success") {

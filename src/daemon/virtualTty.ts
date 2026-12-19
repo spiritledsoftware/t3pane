@@ -25,7 +25,7 @@ export interface VirtualTtyConnection {
 }
 
 /**
- * Wraps a remote `t3tui attach` Unix socket as a virtual TTY pair and creates
+ * Wraps a remote `t3pane attach` Unix socket as a virtual TTY pair and creates
  * an isolated OpenTUI `CliRenderer` (`remote: true`) dedicated to that single surface.
  */
 export async function createSocketRenderer(

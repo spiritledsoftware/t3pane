@@ -5,7 +5,7 @@
 
 ## Context
 
-`t3tui` is a full-parity terminal UI for T3 Code that connects directly to the existing `t3code` server (`t3 serve` local daemon, remote hosts, and linked environments) and supports both single-pane rendering (`--single` / plain terminal) and `neopane`-style native multiplexer panes (Rex, herdr, herdr-app, tmux, zellij).
+`t3pane` is a full-parity terminal UI for T3 Code that connects directly to the existing `t3code` server (`t3 serve` local daemon, remote hosts, and linked environments) and supports both single-pane rendering (`--single` / plain terminal) and `neopane`-style native multiplexer panes (Rex, herdr, herdr-app, tmux, zellij).
 
 Before building the application, we needed to validate two critical architectural hypotheses:
 1. Whether `@opentui/core@0.9.19` + `@opentui/solid@0.9.19` can safely host multiple concurrent renderers in a single Bun daemon process (one renderer per native multiplexer surface) with zero cross-bleed in ANSI output, keyboard input, focus/blur, resize, focused `<input>` controls, and dynamic teardown/remount.
@@ -37,13 +37,13 @@ Validated in Bun 1.5.0 against the live local T3 Code server (`0.1.18-nightly.20
 - Using TypeScript 7.1.2 (`tsc --noEmit`) with `mdast-util-math` type augmentation yields zero errors across our code and imported `vendor/t3code` sources in <1s.
 
 ### 3. Fast Attach Hot Path
-- Moving `@opentui/solid/preload` to `[test]` only in `bunfig.toml` keeps `t3tui attach` cold startup at ~60ms (vs ~234ms when preloading Babel globally). The daemon dynamically imports `@opentui/solid/preload` right before importing TSX surfaces.
+- Moving `@opentui/solid/preload` to `[test]` only in `bunfig.toml` keeps `t3pane attach` cold startup at ~60ms (vs ~234ms when preloading Babel globally). The daemon dynamically imports `@opentui/solid/preload` right before importing TSX surfaces.
 
 ## Decision
 
 **Adopt Option A (Single Daemon, Multi-Renderer):**
-1. One `t3tui` daemon process owns the single `@t3tools/client-runtime` `AtomRegistry`, TUI platform persistence/discovery/auth layer, multiplexer pane-provider orchestration, and one `@opentui/solid` `CliRenderer` per active surface.
-2. Each native multiplexer pane executes `t3tui attach --surface <id>` — a zero-dependency raw TTY <-> Unix domain socket client (~60ms spawn, tiny RSS).
+1. One `t3pane` daemon process owns the single `@t3tools/client-runtime` `AtomRegistry`, TUI platform persistence/discovery/auth layer, multiplexer pane-provider orchestration, and one `@opentui/solid` `CliRenderer` per active surface.
+2. Each native multiplexer pane executes `t3pane attach --surface <id>` — a zero-dependency raw TTY <-> Unix domain socket client (~60ms spawn, tiny RSS).
 3. All UI surfaces are written as composable SolidJS components that can mount either as standalone remote renderers (native split-pane mode) or inside `SinglePaneShell` (`--single` / plain terminal mode).
 
 ## Consequences

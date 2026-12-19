@@ -9,20 +9,20 @@ export function ensureDir(dirPath: string, mode = 0o700): string {
   return dirPath;
 }
 
-export function getT3TuiConfigDir(): string {
+export function getT3PaneConfigDir(): string {
   const xdg = process.env.XDG_CONFIG_HOME;
-  return ensureDir(xdg ? path.join(xdg, "t3tui") : path.join(os.homedir(), ".config", "t3tui"));
+  return ensureDir(xdg ? path.join(xdg, "t3pane") : path.join(os.homedir(), ".config", "t3pane"));
 }
 
-export function getT3TuiStateDir(): string {
+export function getT3PaneStateDir(): string {
   const xdg = process.env.XDG_STATE_HOME;
   return ensureDir(
-    xdg ? path.join(xdg, "t3tui") : path.join(os.homedir(), ".local", "state", "t3tui"),
+    xdg ? path.join(xdg, "t3pane") : path.join(os.homedir(), ".local", "state", "t3pane"),
   );
 }
 
-export function getT3TuiSessionsDir(): string {
-  return ensureDir(path.join(getT3TuiStateDir(), "sessions"));
+export function getT3PaneSessionsDir(): string {
+  return ensureDir(path.join(getT3PaneStateDir(), "sessions"));
 }
 
 export function getT3HomeDir(): string {
@@ -40,32 +40,32 @@ export function getTuiSettingsPath(): string {
 export function getDefaultSocketPath(sessionName = "default"): string {
   const safe = sessionName.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 48) || "default";
   const uid = typeof process.getuid === "function" ? process.getuid() : 0;
-  return path.join(os.tmpdir(), `t3tui-${uid}-${safe}.sock`);
+  return path.join(os.tmpdir(), `t3pane-${uid}-${safe}.sock`);
 }
 
 export function getSessionRecordPath(sessionName = "default"): string {
   const safe = sessionName.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 48) || "default";
-  return path.join(getT3TuiSessionsDir(), `${safe}.json`);
+  return path.join(getT3PaneSessionsDir(), `${safe}.json`);
 }
 
 export function getStorageDbPath(): string {
-  return path.join(getT3TuiStateDir(), "runtime-cache.sqlite");
+  return path.join(getT3PaneStateDir(), "runtime-cache.sqlite");
 }
 
 export function getLocalSessionAuthPath(): string {
-  return path.join(getT3TuiStateDir(), "local-session.json");
+  return path.join(getT3PaneStateDir(), "local-session.json");
 }
 
 export function getDpopKeyPath(): string {
-  return path.join(getT3TuiStateDir(), "dpop-key.json");
+  return path.join(getT3PaneStateDir(), "dpop-key.json");
 }
 
 export function getUserPreferencesPath(): string {
-  return path.join(getT3TuiConfigDir(), "preferences.json");
+  return path.join(getT3PaneConfigDir(), "preferences.json");
 }
 
 export function getUserKeybindingsPath(): string {
-  return path.join(getT3TuiConfigDir(), "keybindings.json");
+  return path.join(getT3PaneConfigDir(), "keybindings.json");
 }
 
 export function writeFileAtomicSecure(filePath: string, content: string, mode = 0o600): void {
@@ -73,4 +73,20 @@ export function writeFileAtomicSecure(filePath: string, content: string, mode = 
   const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`;
   fs.writeFileSync(tmp, content, { mode, encoding: "utf8" });
   fs.renameSync(tmp, filePath);
+}
+
+/**
+ * Build argv for spawning another `t3pane` subcommand (`__daemon`, `attach`):
+ * - In compiled standalone binaries (`bun build --compile`), `process.execPath` IS `t3pane`,
+ *   so we execute `[process.execPath, ...args]` directly.
+ * - Under `bun run src/cli.ts` or `bunx t3pane`, we execute `[process.execPath, cliEntryPath, ...args]`.
+ */
+export function buildSelfArgv(cliEntryPath: string, args: ReadonlyArray<string>): string[] {
+  const isCompiledBinary =
+    cliEntryPath.startsWith("/$bunfs/") ||
+    cliEntryPath.startsWith("B:/~BUN/") ||
+    !/^bun(?:\.exe)?$/i.test(path.basename(process.execPath));
+  return isCompiledBinary
+    ? [process.execPath, ...args]
+    : [process.execPath, cliEntryPath, ...args];
 }

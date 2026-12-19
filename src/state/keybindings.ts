@@ -105,7 +105,7 @@ export const DEFAULT_TUI_KEYBINDINGS: ReadonlyArray<KeyBindingRule> = [
   { key: "alt+shift+c", command: "connections.open", description: "Open Connections & Peer Links", allowInEditor: true },
   { key: "alt+shift+a", command: "appearance.cycle", description: "Cycle Light / Dark Appearance", allowInEditor: true },
   { key: "ctrl+shift+q", command: "session.detach", description: "Detach Session (Keep Daemon Warm)", allowInEditor: true },
-  { key: "ctrl+q", command: "session.quit", description: "Quit t3tui Session", allowInEditor: true },
+  { key: "ctrl+q", command: "session.quit", description: "Quit t3pane Session", allowInEditor: true },
 ];
 
 export function formatKeyEventChord(key: KeyEvent): string {

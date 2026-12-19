@@ -7,7 +7,7 @@ import { resolveMuxProvider } from "../mux/detect.ts";
 import type { MuxProviderName } from "../mux/types.ts";
 import { createT3ClientRuntime } from "../runtime/clientRuntime.ts";
 import { isProcessAlive } from "../runtime/discovery.ts";
-import { getDefaultSocketPath, getSessionRecordPath } from "../runtime/paths.ts";
+import { buildSelfArgv, getDefaultSocketPath, getSessionRecordPath } from "../runtime/paths.ts";
 import { ensureTuiSettingsFile } from "../runtime/tuiSettings.ts";
 import { createAppState } from "../state/appState.ts";
 import { mountSurface } from "../ui/mountSurface.tsx";
@@ -52,11 +52,11 @@ async function waitForDaemonReady(socketPath: string, timeoutMs = 8000): Promise
     }
     await Bun.sleep(50);
   }
-  throw new Error(`Timed out waiting for t3tui daemon at ${socketPath}`);
+  throw new Error(`Timed out waiting for t3pane daemon at ${socketPath}`);
 }
 
 /**
- * Runs inside the background daemon process (`t3tui __daemon ...`).
+ * Runs inside the background daemon process (`t3pane __daemon ...`).
  */
 export async function runDaemonProcess(options: LaunchOptions): Promise<void> {
   const socketPath = options.socketPath ?? getDefaultSocketPath(options.sessionName);
@@ -105,7 +105,7 @@ export async function runDaemonProcess(options: LaunchOptions): Promise<void> {
 /**
  * Direct single-pane interactive runner (`--single` or plain terminal without multiplexer).
  * Renders directly onto `process.stdin`/`process.stdout` with zero socket overhead,
- * while also exposing the control socket so `t3tui status` / `t3tui open` / `t3tui quit` work.
+ * while also exposing the control socket so `t3pane status` / `t3pane open` / `t3pane quit` work.
  */
 async function runDirectSinglePane(options: LaunchOptions): Promise<number> {
   const socketPath = options.socketPath ?? getDefaultSocketPath(options.sessionName);
@@ -177,14 +177,14 @@ async function runDirectSinglePane(options: LaunchOptions): Promise<number> {
 }
 
 /**
- * Primary user entry point for `t3tui`.
+ * Primary user entry point for `t3pane`.
  * - In `--single` or plain terminal: runs direct single-pane mode.
  * - Inside Rex / herdr / herdr-app / tmux / zellij:
  *   1. Reattaches immediately if a warm daemon already exists for this session.
  *   2. Otherwise spawns a background daemon, which materializes `[Sidebar | Active Thread]`
  *      natively, and attaches this terminal directly to `main-thread`!
  */
-export async function launchT3Tui(options: LaunchOptions): Promise<number> {
+export async function launchT3Pane(options: LaunchOptions): Promise<number> {
   if (options.daemonMode) {
     await runDaemonProcess(options);
     return 0;
@@ -218,9 +218,7 @@ export async function launchT3Tui(options: LaunchOptions): Promise<number> {
   }
 
   // Spawn background daemon detached so `Detach` keeps `@t3tools/client-runtime` warm in RAM
-  const daemonArgs: string[] = [
-    process.execPath,
-    CLI_ENTRY_PATH,
+  const subArgs: string[] = [
     "__daemon",
     "--session",
     options.sessionName,
@@ -229,10 +227,11 @@ export async function launchT3Tui(options: LaunchOptions): Promise<number> {
     "--mux",
     mux.name,
   ];
-  if (originPaneId) daemonArgs.push("--origin-pane", originPaneId);
-  if (options.url) daemonArgs.push("--url", options.url);
-  if (options.token) daemonArgs.push("--token", options.token);
-  if (options.pairingToken) daemonArgs.push("--pair", options.pairingToken);
+  if (originPaneId) subArgs.push("--origin-pane", originPaneId);
+  if (options.url) subArgs.push("--url", options.url);
+  if (options.token) subArgs.push("--token", options.token);
+  if (options.pairingToken) subArgs.push("--pair", options.pairingToken);
+  const daemonArgs = buildSelfArgv(CLI_ENTRY_PATH, subArgs);
 
   const daemonProc = Bun.spawn(daemonArgs, {
     stdin: "ignore",

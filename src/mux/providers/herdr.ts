@@ -73,7 +73,7 @@ export class HerdrMuxProvider implements MuxProvider {
     params: Record<string, unknown>,
     timeoutMs = 3000,
   ): Promise<T> {
-    const id = `t3tui-${this.reqSeq++}`;
+    const id = `t3pane-${this.reqSeq++}`;
     const reply = await sendUnixJsonRpc<HerdrResponse<T>>(
       this.socketPath,
       { id, method, params },

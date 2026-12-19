@@ -7,6 +7,7 @@ import { FrameType, encodeJsonFrame, type HelloPayload } from "../attach/protoco
 import { MuxUnsupportedError, type MuxProvider, type SplitDirection } from "../mux/types.ts";
 import type { T3ClientRuntime } from "../runtime/clientRuntime.ts";
 import { buildEditorArgv, resolveEditorCommand } from "../runtime/editor.ts";
+import { buildSelfArgv } from "../runtime/paths.ts";
 import type { AppState, OverlayMode, SurfaceKind } from "../state/appState.ts";
 import { createSocketRenderer, type VirtualTtyConnection } from "./virtualTty.ts";
 
@@ -85,7 +86,13 @@ export class SurfaceManager {
   }
 
   private buildAttachArgv(surfaceId: string): string[] {
-    return [process.execPath, this.cliEntryPath, "attach", "--socket", this.socketPath, "--surface", surfaceId];
+    return buildSelfArgv(this.cliEntryPath, [
+      "attach",
+      "--socket",
+      this.socketPath,
+      "--surface",
+      surfaceId,
+    ]);
   }
 
   registerSurface(options: {
@@ -452,7 +459,7 @@ export class SurfaceManager {
     readonly cwd?: string;
     readonly onSync: (nextText: string) => void;
   }): Promise<void> {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3tui-draft-"));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-draft-"));
     const draftFile = path.join(tmpDir, "prompt.md");
     fs.writeFileSync(draftFile, options.initialText, "utf8");
 
@@ -577,7 +584,7 @@ export class SurfaceManager {
   }
 
   /**
-   * Attach a newly connected `t3tui attach` socket to a registered surface (creating its isolated OpenTUI renderer).
+   * Attach a newly connected `t3pane attach` socket to a registered surface (creating its isolated OpenTUI renderer).
    */
   async attachClient(socket: net.Socket, hello: HelloPayload): Promise<SurfaceRecord> {
     let surface = this.surfaces.get(hello.surfaceId);
@@ -732,7 +739,7 @@ export class SurfaceManager {
     }
   }
 
-  /** Quit the entire `t3tui` session: close all tracked panes and shut down the daemon cleanly. */
+  /** Quit the entire `t3pane` session: close all tracked panes and shut down the daemon cleanly. */
   async quitAll(): Promise<void> {
     const panesToClose = new Set<string>();
     for (const surface of this.surfaces.values()) {

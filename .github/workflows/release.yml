@@ -1,0 +1,158 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (e.g. v0.1.0)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: darwin-arm64
+            runner: macos-15
+            bun_target: bun-darwin-arm64
+          - label: darwin-x64
+            runner: macos-15
+            bun_target: bun-darwin-x64
+          - label: linux-x64
+            runner: ubuntu-24.04
+            bun_target: bun-linux-x64
+          - label: linux-arm64
+            runner: ubuntu-24.04-arm
+            bun_target: bun-linux-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+      - name: Verify tag matches package.json version
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          VERSION=$(node -p "require('./package.json').version")
+          if [ "$TAG" != "v$VERSION" ]; then
+            echo "::error::Tag $TAG does not match package.json version v$VERSION"
+            exit 1
+          fi
+      - name: Compile standalone binary
+        run: bun run scripts/build.ts --compile --target "${{ matrix.bun_target }}" --outfile "stage/t3pane"
+      - name: Package archive & smoke test
+        run: |
+          mkdir -p dist
+          cp LICENSE README.md stage/
+          archive="t3pane-${{ matrix.label }}.tar.gz"
+          COPYFILE_DISABLE=1 tar -czf "dist/$archive" -C stage t3pane LICENSE README.md
+          (cd dist && shasum -a 256 "$archive" > "$archive.sha256")
+          cat "dist/$archive.sha256"
+
+          # Smoke-test native host arch binary via install.sh
+          host_arch=$(uname -m)
+          if { [ "${{ matrix.label }}" = "darwin-arm64" ] && [ "$host_arch" = "arm64" ]; } || \
+             { [ "${{ matrix.label }}" = "linux-x64" ] && [ "$host_arch" = "x86_64" ]; } || \
+             { [ "${{ matrix.label }}" = "linux-arm64" ] && [ "$host_arch" = "aarch64" ]; }; then
+            T3PANE_BASE_URL="file://$PWD/dist" T3PANE_INSTALL_DIR="$RUNNER_TEMP/bin" sh install.sh
+            "$RUNNER_TEMP/bin/t3pane" --version
+            "$RUNNER_TEMP/bin/t3pane" --help >/dev/null
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: t3pane-${{ matrix.label }}
+          path: dist/
+          retention-days: 1
+          if-no-files-found: error
+
+  publish-release:
+    needs: [build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: t3pane-*
+          path: dist
+          merge-multiple: true
+      - name: Generate SHA256SUMS, check Homebrew formula, & publish GitHub Release
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          cp install.sh dist/
+          (cd dist && cat t3pane-*.tar.gz.sha256 > SHA256SUMS)
+          scripts/homebrew-formula.sh "${TAG#v}" dist/SHA256SUMS > "$RUNNER_TEMP/t3pane.rb"
+          ruby -c "$RUNNER_TEMP/t3pane.rb"
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$TAG" --draft=false --latest --title "t3pane $TAG" --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" dist/* --title "t3pane $TAG" --generate-notes --latest --repo "$GITHUB_REPOSITORY"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  homebrew:
+    needs: [publish-release]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/homebrew.yml
+    with:
+      tag: ${{ inputs.tag || github.ref_name }}
+    secrets:
+      RELEASE_APP_CLIENT_ID: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+  npm:
+    needs: [publish-release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+      - run: bun run build:npm
+      - name: Publish to npm
+        working-directory: dist/npm
+        run: |
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "::notice::NPM_TOKEN not configured; skipping npm publish (dist/npm verified)"
+            exit 0
+          fi
+          npm publish --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

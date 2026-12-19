@@ -1,0 +1,115 @@
+name: Homebrew
+
+# release.yml calls this once a release is published: it renders Formula/t3pane.rb
+# via scripts/homebrew-formula.sh from SHA256SUMS and merges it into spiritledsoftware/homebrew-tap.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: The release's tag, such as v0.1.0
+        required: true
+        type: string
+    secrets:
+      RELEASE_APP_CLIENT_ID:
+        required: true
+      RELEASE_APP_PRIVATE_KEY:
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The tag of a published release, such as v0.1.0
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: homebrew
+  cancel-in-progress: false
+
+jobs:
+  formula:
+    if: github.repository_owner == 'spiritledsoftware'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ inputs.tag }}
+      TAP: spiritledsoftware/homebrew-tap
+    steps:
+      - uses: actions/create-github-app-token@v2
+        id: app-token
+        with:
+          client-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: homebrew-tap
+          permission-contents: write
+          permission-pull-requests: write
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/homebrew-formula.sh
+          sparse-checkout-cone-mode: false
+      - uses: actions/checkout@v4
+        with:
+          repository: spiritledsoftware/homebrew-tap
+          token: ${{ steps.app-token.outputs.token }}
+          path: tap
+      - name: Render the formula
+        id: render
+        run: |
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft --repo "$GITHUB_REPOSITORY")" != false ]; then
+            echo "::error::release $TAG isn't published"
+            exit 1
+          fi
+          version=${TAG#v}
+          current=""
+          if [ -f tap/Formula/t3pane.rb ]; then
+            current=$(sed -n 's|.*/releases/download/v\([^/]*\)/.*|\1|p' tap/Formula/t3pane.rb | head -n1)
+          fi
+          if [ -n "$current" ] && [ "$(printf '%s\n%s\n' "$current" "$version" | sort -V | tail -n1)" != "$version" ]; then
+            echo "::notice::the tap has t3pane $current, newer than $version: left alone"
+            exit 0
+          fi
+          gh release download "$TAG" --pattern SHA256SUMS --dir "$RUNNER_TEMP" --clobber --repo "$GITHUB_REPOSITORY"
+          scripts/homebrew-formula.sh "$version" "$RUNNER_TEMP/SHA256SUMS" > tap/Formula/t3pane.rb
+          ruby -c tap/Formula/t3pane.rb
+          if git -C tap diff --quiet -- Formula/t3pane.rb && [ -z "$(git -C tap status --porcelain Formula/t3pane.rb)" ]; then
+            echo "::notice::the tap already has t3pane $version"
+            exit 0
+          fi
+          git -C tap diff
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Land it in the tap
+        if: steps.render.outputs.version != ''
+        working-directory: tap
+        run: |
+          branch="t3pane-$VERSION"
+          bot="${APP_SLUG}[bot]"
+          user_id=$(gh api "/users/${APP_SLUG}%5Bbot%5D" --jq .id)
+          git config user.name "$bot"
+          git config user.email "$user_id+$bot@users.noreply.github.com"
+          git switch -C "$branch"
+          git add Formula/t3pane.rb
+          git commit -m "t3pane $VERSION"
+          git push --force origin "$branch"
+          pr_state=$(gh pr view "$branch" --repo "$TAP" --json state --jq .state 2>/dev/null || true)
+          if [ "$pr_state" != OPEN ]; then
+            gh pr create --repo "$TAP" --head "$branch" --title "t3pane $VERSION" --body "$(cat <<EOF
+          Bumps t3pane to [v$VERSION]($SERVER/$GITHUB_REPOSITORY/releases/tag/v$VERSION).
+
+          Rendered by \`scripts/homebrew-formula.sh\` from the release's \`SHA256SUMS\`, in [this run]($SERVER/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID).
+          EOF
+          )"
+          fi
+          gh pr merge "$branch" --repo "$TAP" --squash --delete-branch
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          VERSION: ${{ steps.render.outputs.version }}
+          SERVER: ${{ github.server_url }}

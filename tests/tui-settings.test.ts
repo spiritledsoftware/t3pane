@@ -32,7 +32,7 @@ describe("~/.t3/userdata/tui-settings.json loader & Nerd Font icons", () => {
   });
 
   test("loads defaults when file is absent and persists nerdFontIcons while preserving extra keys", () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3tui-settings-"));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-settings-"));
     const settingsFile = path.join(tmpDir, "tui-settings.json");
     try {
       expect(loadTuiSettings(settingsFile)).toEqual(DEFAULT_TUI_SETTINGS);
@@ -120,7 +120,7 @@ describe("~/.t3/userdata/tui-settings.json loader & Nerd Font icons", () => {
   });
 
   test("ensureTuiSettingsFile seeds defaults once and watchTuiSettings reloads live edits", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3tui-watch-"));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-watch-"));
     const settingsFile = path.join(tmpDir, "tui-settings.json");
     try {
       const seeded = ensureTuiSettingsFile(settingsFile);
@@ -159,7 +159,7 @@ describe("~/.t3/userdata/tui-settings.json loader & Nerd Font icons", () => {
   });
 
   test("renders Nerd Font glyphs in OpenTUI SidebarSurface and switches reactively when toggled", async () => {
-    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "t3tui-home-"));
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-home-"));
     const prevT3Home = process.env.T3_HOME;
     process.env.T3_HOME = tmpHome;
 

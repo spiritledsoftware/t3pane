@@ -1,8 +1,10 @@
 node_modules/
 dist/
+stage/
 .bun/
 *.log
 .DS_Store
 .t3tui-spike*
+.t3pane-*
 .worktrees/
 coverage/

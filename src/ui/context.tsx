@@ -474,7 +474,7 @@ export const T3UiProvider: ParentComponent<{
     const tty = props.surface.tty;
     if (!tty) return;
     if (props.surface.kind !== "single-shell" && props.surface.kind !== "thread") {
-      const staticTitle = `${props.surface.title} — t3tui`;
+      const staticTitle = `${props.surface.title} — t3pane`;
       if (staticTitle !== lastEmittedTitle) {
         lastEmittedTitle = staticTitle;
         tty.writeRaw(buildOscTitle(staticTitle));
@@ -517,13 +517,13 @@ export const T3UiProvider: ParentComponent<{
       tty.writeRaw(
         buildOscNotification(
           `${approvalNeeded ? "Approval" : "Input"} needed: ${t?.title ?? "thread"}`,
-          { title: "t3tui", useOsc777 },
+          { title: "t3pane", useOsc777 },
         ),
       );
     } else if (lastNotifiedRunning && !running && t) {
       tty.writeRaw(
         buildOscNotification(`Turn completed: ${t.title}`, {
-          title: "t3tui",
+          title: "t3pane",
           useOsc777,
         }),
       );

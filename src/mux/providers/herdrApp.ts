@@ -163,7 +163,7 @@ export class HerdrAppMuxProvider implements MuxProvider {
       throw new Error(`Unexpected herdr-app pane.split output: ${out.trim()}`);
     }
 
-    // Do not respawn a shell when `t3tui attach` exits
+    // Do not respawn a shell when `t3pane attach` exits
     await this.hcRpc("terminal.keep", { terminal: newTerminal, keep: false }).catch(() => {});
 
     const newPane = await this.resolveBlockPaneForTerminal(newTerminal, 1000);

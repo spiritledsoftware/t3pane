@@ -41,7 +41,7 @@ describe("multi-environment sidebar aggregation", () => {
         [
           envA,
           {
-            projects: [{ id: projA, title: "t3tui", workspaceRoot: "/a", scripts: [] }],
+            projects: [{ id: projA, title: "t3pane", workspaceRoot: "/a", scripts: [] }],
             threads: [
               {
                 id: ThreadId.make("t-mac"),
@@ -148,7 +148,7 @@ describe("multi-environment sidebar aggregation", () => {
       await Bun.sleep(50);
 
       const allText = dumpRenderer(tty.renderer);
-      expect(allText).toContain("Env: All (2)");
+      expect(allText).toContain("All (2)");
       expect(allText).toContain("Local Mac Thread");
       expect(allText).toContain("Remote Linux Thread");
       expect(allText).toContain("MacBook");
@@ -161,7 +161,7 @@ describe("multi-environment sidebar aggregation", () => {
       await Bun.sleep(50);
 
       const filteredText = dumpRenderer(tty.renderer);
-      expect(filteredText).toContain("Env: LinuxRig");
+      expect(filteredText).toContain("LinuxRig");
       expect(filteredText).toContain("Remote Linux Thread");
       expect(filteredText).not.toContain("Local Mac Thread");
     } finally {

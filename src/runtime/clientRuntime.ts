@@ -231,7 +231,7 @@ export async function createT3ClientRuntime(options: CreateT3RuntimeOptions = {}
   const layerCapabilities = Layer.mergeAll(
     Layer.succeed(ClientCapabilities.ClientPresentation, {
       metadata: {
-        label: "t3tui",
+        label: "t3pane",
         deviceType: "desktop",
         os: process.platform,
       },
@@ -241,7 +241,7 @@ export async function createT3ClientRuntime(options: CreateT3RuntimeOptions = {}
       clerkToken: Effect.fail(
         new ConnectionBlockedError({
           reason: "authentication",
-          detail: "T3 Connect cloud session not configured in t3tui.",
+          detail: "T3 Connect cloud session not configured in t3pane.",
         }),
       ),
     }),
@@ -277,7 +277,7 @@ export async function createT3ClientRuntime(options: CreateT3RuntimeOptions = {}
         Effect.fail(
           new ConnectionBlockedError({
             reason: "unsupported",
-            detail: "SSH tunneling is handled by external SSH tunnels in t3tui.",
+            detail: "SSH tunneling is handled by external SSH tunnels in t3pane.",
           }),
         ),
       disconnect: () => Effect.void,
@@ -429,7 +429,7 @@ export async function createT3ClientRuntime(options: CreateT3RuntimeOptions = {}
       if (snap) out.set(envId, snap);
     }
     return out;
-  }).pipe(Atom.withLabel("t3tui:all-shell-snapshots"));
+  }).pipe(Atom.withLabel("t3pane:all-shell-snapshots"));
 
   const allServerConfigsAtom = Atom.make((get) => {
     const cat = get(catalog.catalogValueAtom);
@@ -440,7 +440,7 @@ export async function createT3ClientRuntime(options: CreateT3RuntimeOptions = {}
       if (cfg) out.set(envId, cfg);
     }
     return out;
-  }).pipe(Atom.withLabel("t3tui:all-server-configs"));
+  }).pipe(Atom.withLabel("t3pane:all-server-configs"));
 
   return {
     discovered,
