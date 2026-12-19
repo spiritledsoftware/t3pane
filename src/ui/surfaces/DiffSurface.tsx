@@ -1,35 +1,47 @@
 import { pathToFiletype } from "@opentui/core";
 import { useKeyboard } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { GitRefName } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { truncateText, useGlobalShortcuts, useT3Ui } from "../context.tsx";
 import { KeyHintsBar, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
+import { parseUnifiedPatch } from "../diff/patchParser.ts";
 
-interface DiffFileEntry {
+interface WorktreeItem {
   readonly path: string;
-  readonly insertions: number;
-  readonly deletions: number;
-  readonly patch: string;
+  readonly branch: string;
+  readonly head: string;
+  readonly isMain: boolean;
 }
 
-function splitUnifiedDiffByFile(rawDiff: string): DiffFileEntry[] {
-  if (!rawDiff || !rawDiff.trim()) return [];
-  const chunks = rawDiff.split(/^diff --git /m).filter((s) => s.trim().length > 0);
-  return chunks.map((chunk) => {
-    const full = `diff --git ${chunk}`;
-    const header = chunk.split("\n")[0] ?? "";
-    const match = header.match(/a\/(.+?)\s+b\/(.+)$/);
-    const filePath = match?.[2] ?? header.trim();
-    let insertions = 0;
-    let deletions = 0;
-    for (const line of full.split("\n")) {
-      if (line.startsWith("+") && !line.startsWith("+++")) insertions++;
-      else if (line.startsWith("-") && !line.startsWith("---")) deletions++;
-    }
-    return { path: filePath, insertions, deletions, patch: full };
+function listGitWorktrees(dir: string): WorktreeItem[] {
+  const proc = Bun.spawnSync(["git", "-C", dir, "worktree", "list", "--porcelain"], {
+    stdout: "pipe",
+    stderr: "pipe",
   });
+  if (proc.exitCode !== 0) return [];
+  const raw = proc.stdout.toString("utf8");
+  const blocks = raw.split(/\n\n+/).filter((b) => b.trim().length > 0);
+  const out: WorktreeItem[] = [];
+  for (let i = 0; i < blocks.length; i++) {
+    const lines = blocks[i]!.split("\n");
+    let wtPath = "";
+    let head = "";
+    let branch = "(detached)";
+    for (const line of lines) {
+      if (line.startsWith("worktree ")) wtPath = line.slice("worktree ".length).trim();
+      else if (line.startsWith("HEAD ")) head = line.slice("HEAD ".length).trim().slice(0, 7);
+      else if (line.startsWith("branch ")) {
+        branch = line.slice("branch ".length).trim().replace(/^refs\/heads\//, "");
+      }
+    }
+    if (wtPath) {
+      out.push({ path: wtPath, branch, head, isMain: i === 0 });
+    }
+  }
+  return out;
 }
 
 export function DiffSurface(props: { readonly focused?: boolean; readonly standalone?: boolean }) {
@@ -44,10 +56,17 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
   const [commitMessage, setCommitMessage] = createSignal("");
   const [commentOpen, setCommentOpen] = createSignal(false);
   const [commentText, setCommentText] = createSignal("");
+  const [worktreeDrawerOpen, setWorktreeDrawerOpen] = createSignal(false);
+  const [worktrees, setWorktrees] = createSignal<ReadonlyArray<WorktreeItem>>([]);
+  const [selectedWtIdx, setSelectedWtIdx] = createSignal(0);
+  const [newBranchOpen, setNewBranchOpen] = createSignal<"none" | "branch" | "worktree">("none");
+  const [newBranchName, setNewBranchName] = createSignal("");
   const [refreshTick, setRefreshTick] = createSignal(0);
 
   if (props.standalone) {
-    useGlobalShortcuts({ inEditor: () => commitOpen() || commentOpen() });
+    useGlobalShortcuts({
+      inEditor: () => commitOpen() || commentOpen() || newBranchOpen() !== "none",
+    });
   }
 
   const thread = () => ui.activeThreadShell();
@@ -57,6 +76,9 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
       thread()?.thread.worktreePath ??
       ui.activeProject()?.project.workspaceRoot ??
       null,
+  );
+  const repoRoot = createMemo(
+    () => ui.activeProject()?.project.workspaceRoot ?? cwd(),
   );
 
   const vcsStatusRes = useDynamicAtom(
@@ -86,7 +108,6 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
     [],
   );
 
-  // Also query server-side fullThreadDiff when scope === "latest"
   const fullThreadDiffRes = useDynamicAtom(
     ui.runtime.registry,
     () => {
@@ -106,7 +127,19 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
     AsyncResult.initial(),
   );
 
-  // For local checkouts, read real git diff for "branch" or "unstaged" scopes
+  // Refresh worktree list whenever drawer opens or refresh tick fires
+  createEffect(() => {
+    void refreshTick();
+    if (!worktreeDrawerOpen()) return;
+    const root = repoRoot();
+    if (!root) {
+      setWorktrees([]);
+      return;
+    }
+    setWorktrees(listGitWorktrees(root));
+  });
+
+  // Read local git diff for "branch" or "unstaged" scopes
   createEffect(() => {
     const scope = ui.appState.diffScope();
     const dir = cwd();
@@ -141,7 +174,7 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
     return localDiffText();
   });
 
-  const files = createMemo(() => splitUnifiedDiffByFile(rawDiff()));
+  const files = createMemo(() => parseUnifiedPatch(rawDiff()));
 
   createEffect(() => {
     const len = files().length;
@@ -172,12 +205,101 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
         });
       }
     } else {
-      ui.appState.pushToast(`git failed: ${proc.stderr.toString("utf8").trim().slice(0, 80)}`, "error");
+      ui.appState.pushToast(
+        `git failed: ${proc.stderr.toString("utf8").trim().slice(0, 80)}`,
+        "error",
+      );
     }
+  };
+
+  const submitNewBranchOrWorktree = async () => {
+    const mode = newBranchOpen();
+    const name = newBranchName().trim();
+    const e = envId();
+    const dir = repoRoot();
+    setNewBranchOpen("none");
+    setNewBranchName("");
+    if (!e || !dir || !name) return;
+
+    try {
+      const refName = GitRefName.make(name);
+      if (mode === "branch") {
+        const res = await runAtomCommand(ui.runtime.registry, ui.runtime.atoms.vcs.createRef, {
+          environmentId: e,
+          input: { cwd: dir, refName, switchRef: true },
+        });
+        if (res._tag === "Success") {
+          ui.appState.pushToast(`Created & switched to branch ${name}`, "success");
+          setRefreshTick((t) => t + 1);
+        } else {
+          ui.appState.pushToast(`Could not create branch ${name}`, "error");
+        }
+      } else if (mode === "worktree") {
+        const baseRef = GitRefName.make(thread()?.thread.branch ?? ui.appState.baseBranch() ?? "main");
+        const res = await runAtomCommand(
+          ui.runtime.registry,
+          ui.runtime.atoms.vcs.createWorktree,
+          {
+            environmentId: e,
+            input: { cwd: dir, refName: baseRef, newRefName: refName, path: null },
+          },
+        );
+        if (res._tag === "Success") {
+          ui.appState.pushToast(`Created worktree for ${name}`, "success");
+          setRefreshTick((t) => t + 1);
+        } else {
+          ui.appState.pushToast(`Could not create worktree ${name}`, "error");
+        }
+      }
+    } catch (err) {
+      ui.appState.pushToast(
+        `Invalid branch name: ${err instanceof Error ? err.message : String(err)}`,
+        "error",
+      );
+    }
+  };
+
+  const confirmRemoveWorktree = (wt: WorktreeItem) => {
+    const e = envId();
+    const root = repoRoot();
+    if (!e || !root || wt.isMain) {
+      ui.appState.pushToast("Cannot remove the primary repository worktree", "warning");
+      return;
+    }
+    ui.appState.setOverlay({
+      kind: "confirm",
+      title: "Remove Git Worktree",
+      message: `Remove worktree "${wt.branch}" at ${wt.path}?`,
+      confirmLabel: "Remove Worktree",
+      onConfirm: () => {
+        void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.vcs.removeWorktree, {
+          environmentId: e,
+          input: { cwd: root, path: wt.path },
+        }).then((res) => {
+          if (res._tag === "Success") {
+            ui.appState.pushToast(`Removed worktree ${wt.branch}`, "success");
+            setRefreshTick((t) => t + 1);
+          } else {
+            ui.appState.pushToast("Worktree removal failed (may have uncommitted changes)", "error");
+          }
+        });
+      },
+    });
   };
 
   useKeyboard((key) => {
     if (!isFocused() || ui.appState.overlay().kind !== "none") return;
+
+    if (newBranchOpen() !== "none") {
+      if (key.name === "escape") {
+        key.preventDefault();
+        setNewBranchOpen("none");
+      } else if (key.name === "return") {
+        key.preventDefault();
+        void submitNewBranchOrWorktree();
+      }
+      return;
+    }
 
     if (commitOpen()) {
       if (key.name === "escape") {
@@ -214,12 +336,37 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
       return;
     }
 
+    if (worktreeDrawerOpen()) {
+      const list = worktrees();
+      if (key.name === "escape" || key.name === "b") {
+        key.preventDefault();
+        setWorktreeDrawerOpen(false);
+      } else if (key.name === "down" || key.name === "j") {
+        if (list.length > 0) setSelectedWtIdx((i) => Math.min(list.length - 1, i + 1));
+      } else if (key.name === "up" || key.name === "k") {
+        setSelectedWtIdx((i) => Math.max(0, i - 1));
+      } else if (key.name === "n") {
+        key.preventDefault();
+        setNewBranchOpen("branch");
+      } else if (key.name === "w" && key.shift) {
+        key.preventDefault();
+        setNewBranchOpen("worktree");
+      } else if (key.name === "d" && key.shift && list[selectedWtIdx()]) {
+        key.preventDefault();
+        confirmRemoveWorktree(list[selectedWtIdx()]!);
+      }
+      return;
+    }
+
     if (key.name === "down" || key.name === "j") {
       key.preventDefault();
       if (files().length > 0) setSelectedFileIdx((i) => Math.min(files().length - 1, i + 1));
     } else if (key.name === "up" || key.name === "k") {
       key.preventDefault();
       setSelectedFileIdx((i) => Math.max(0, i - 1));
+    } else if (key.name === "b") {
+      key.preventDefault();
+      setWorktreeDrawerOpen((v) => !v);
     } else if (key.name === "v") {
       key.preventDefault();
       const next = ui.appState.preferences().diffLayout === "unified" ? "split" : "unified";
@@ -318,51 +465,161 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
         overflow="hidden"
       >
         <box flexDirection="row" gap={1} flexShrink={1} overflow="hidden">
-          <text fg={c().textMuted} flexShrink={1} wrapMode="none">
+          <text
+            fg={worktreeDrawerOpen() ? c().accent : c().textMuted}
+            flexShrink={0}
+            wrapMode="none"
+            onMouseDown={() => setWorktreeDrawerOpen((v) => !v)}
+          >
             {truncateText(
               `⎇ ${thread()?.thread.branch ?? (vcsStatusRes()._tag === "Success" ? (vcsStatusRes() as { readonly value: { readonly branchChanges?: { readonly baseRef: string | null } } }).value.branchChanges?.baseRef ?? "working" : "working")}`,
               14,
             )}
           </text>
-          <text fg={c().accent} flexShrink={0} wrapMode="none" onMouseDown={() => void runGitLocal(["add", "-A"], "Staged all")}>
+          <text
+            fg={worktreeDrawerOpen() ? c().accent : c().textMuted}
+            flexShrink={0}
+            wrapMode="none"
+            onMouseDown={() => setWorktreeDrawerOpen((v) => !v)}
+          >
+            [b:Worktrees]
+          </text>
+          <text
+            fg={c().accent}
+            flexShrink={0}
+            wrapMode="none"
+            onMouseDown={() => void runGitLocal(["add", "-A"], "Staged all")}
+          >
             [s:Stage]
-          </text>
-          <text fg={c().textMuted} flexShrink={0} wrapMode="none" onMouseDown={() => void runGitLocal(["reset"], "Unstaged all")}>
-            [u:Unstage]
-          </text>
-          <text fg={c().accent} flexShrink={0} wrapMode="none" onMouseDown={() => setCommitOpen(true)}>
-            [m:Commit]
-          </text>
-          <text fg={c().accent} flexShrink={0} wrapMode="none" onMouseDown={() => void runGitLocal(["push"], "Pushed")}>
-            [p:Push]
           </text>
           <text
             fg={c().textMuted}
             flexShrink={0}
             wrapMode="none"
-            onMouseDown={() => {
-              const e = envId();
-              const dir = cwd();
-              if (!e || !dir) return;
-              void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.vcs.pull, {
-                environmentId: e,
-                input: { cwd: dir },
-              });
-              ui.appState.pushToast("Pulling branch…", "info");
-            }}
+            onMouseDown={() => void runGitLocal(["reset"], "Unstaged all")}
           >
-            [Pull]
+            [u:Unstage]
+          </text>
+          <text
+            fg={c().accent}
+            flexShrink={0}
+            wrapMode="none"
+            onMouseDown={() => setCommitOpen(true)}
+          >
+            [m:Commit]
+          </text>
+          <text
+            fg={c().accent}
+            flexShrink={0}
+            wrapMode="none"
+            onMouseDown={() => void runGitLocal(["push"], "Pushed")}
+          >
+            [p:Push]
           </text>
         </box>
-        <text fg={c().textMuted} flexShrink={0} wrapMode="none" onMouseDown={() => setRefreshTick((t) => t + 1)}>
+        <text
+          fg={c().textMuted}
+          flexShrink={0}
+          wrapMode="none"
+          onMouseDown={() => setRefreshTick((t) => t + 1)}
+        >
           [r:Refresh]
         </text>
       </box>
 
+      {/* New Branch / Worktree Prompt */}
+      <Show when={newBranchOpen() !== "none"}>
+        <box
+          flexDirection="row"
+          gap={1}
+          flexShrink={0}
+          paddingLeft={1}
+          paddingRight={1}
+          backgroundColor={c().surfaceOverlay}
+        >
+          <text fg={c().accent} flexShrink={0}>
+            {newBranchOpen() === "worktree" ? "New Worktree Branch:" : "New Branch:"}
+          </text>
+          <input
+            focused={true}
+            value={newBranchName()}
+            onInput={(v) => setNewBranchName(v)}
+            placeholder="feat/my-feature (Enter to create, Esc to cancel)"
+            width="100%"
+            textColor={c().text}
+            backgroundColor={c().surface}
+          />
+        </box>
+      </Show>
+
+      {/* Worktree & Branch Manager Drawer */}
+      <Show when={worktreeDrawerOpen()}>
+        <box
+          flexDirection="column"
+          flexShrink={0}
+          paddingLeft={1}
+          paddingRight={1}
+          paddingBottom={1}
+          backgroundColor={c().surfaceRaised}
+          border={["bottom"]}
+          borderColor={c().accent}
+        >
+          <box flexDirection="row" justifyContent="space-between">
+            <text fg={c().accent}>
+              <strong>{`Git Worktrees (${worktrees().length})`}</strong>
+            </text>
+            <box flexDirection="row" gap={2}>
+              <text fg={c().accent} onMouseDown={() => setNewBranchOpen("branch")}>
+                [n:New Branch]
+              </text>
+              <text fg={ui.theme().semantic.success} onMouseDown={() => setNewBranchOpen("worktree")}>
+                [W:+ Worktree]
+              </text>
+              <text
+                fg={c().error}
+                onMouseDown={() => {
+                  const wt = worktrees()[selectedWtIdx()];
+                  if (wt) confirmRemoveWorktree(wt);
+                }}
+              >
+                [D:Remove]
+              </text>
+              <text fg={c().textMuted} onMouseDown={() => setWorktreeDrawerOpen(false)}>
+                [Esc]
+              </text>
+            </box>
+          </box>
+          <For each={worktrees()}>
+            {(wt, idx) => (
+              <box
+                flexDirection="row"
+                justifyContent="space-between"
+                backgroundColor={selectedWtIdx() === idx() ? c().sidebarRowActive : undefined}
+                onMouseDown={() => setSelectedWtIdx(idx())}
+              >
+                <text fg={wt.isMain ? c().text : c().accent}>
+                  {`${selectedWtIdx() === idx() ? "▸ " : "  "}${wt.branch}${wt.isMain ? " (main)" : ""}`}
+                </text>
+                <text fg={c().textMuted}>{`${wt.head} · ${truncateText(wt.path, 42)}`}</text>
+              </box>
+            )}
+          </For>
+        </box>
+      </Show>
+
       {/* Inline Commit Prompt */}
       <Show when={commitOpen()}>
-        <box flexDirection="row" gap={1} paddingLeft={1} paddingRight={1} backgroundColor={c().surfaceOverlay}>
-          <text fg={c().accent}>Commit message:</text>
+        <box
+          flexDirection="row"
+          gap={1}
+          flexShrink={0}
+          paddingLeft={1}
+          paddingRight={1}
+          backgroundColor={c().surfaceOverlay}
+        >
+          <text fg={c().accent} flexShrink={0}>
+            Commit message:
+          </text>
           <input
             focused={true}
             value={commitMessage()}
@@ -377,8 +634,17 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
 
       {/* Inline Review Comment Prompt */}
       <Show when={commentOpen()}>
-        <box flexDirection="row" gap={1} paddingLeft={1} paddingRight={1} backgroundColor={c().surfaceOverlay}>
-          <text fg={c().accent}>{`Comment on ${activeFile()?.path ?? ""}:`}</text>
+        <box
+          flexDirection="row"
+          gap={1}
+          flexShrink={0}
+          paddingLeft={1}
+          paddingRight={1}
+          backgroundColor={c().surfaceOverlay}
+        >
+          <text fg={c().accent} flexShrink={0}>
+            {`Comment on ${activeFile()?.path ?? ""}:`}
+          </text>
           <input
             focused={true}
             value={commentText()}
@@ -401,12 +667,19 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
           borderColor={c().border}
           backgroundColor={c().sidebar}
         >
-          <scrollbox flexGrow={1} width="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }}>
+          <scrollbox
+            flexGrow={1}
+            width="100%"
+            scrollX={false}
+            horizontalScrollbarOptions={{ visible: false }}
+          >
             <Show
               when={files().length > 0}
               fallback={
                 <box padding={1}>
-                  <text fg={c().textMuted}>{diffLoading() ? "Loading diff…" : "Working tree clean."}</text>
+                  <text fg={c().textMuted}>
+                    {diffLoading() ? "Loading diff…" : "Working tree clean."}
+                  </text>
                 </box>
               }
             >
@@ -439,7 +712,13 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
           </scrollbox>
         </box>
 
-        <scrollbox flexGrow={1} height="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }} verticalScrollbarOptions={{ visible: true }}>
+        <scrollbox
+          flexGrow={1}
+          height="100%"
+          scrollX={false}
+          horizontalScrollbarOptions={{ visible: false }}
+          verticalScrollbarOptions={{ visible: true }}
+        >
           <Show
             when={activeFile()}
             fallback={
@@ -451,7 +730,7 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
             {(file) => (
               <box flexDirection="column" width="100%" padding={1}>
                 <diff
-                  diff={file().patch}
+                  diff={file().rawPatch}
                   view={ui.appState.preferences().diffLayout}
                   filetype={activeFiletype()}
                   syntaxStyle={ui.syntaxStyle()}
@@ -470,9 +749,10 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
       <KeyHintsBar
         hints={[
           { key: "j/k", label: "File" },
+          { key: "b", label: "Worktrees" },
           { key: "v", label: "Unified/Split" },
           { key: "w", label: "Whitespace" },
-          { key: "c", label: "Review Comment" },
+          { key: "c", label: "Comment" },
           { key: "Alt+W", label: "Close" },
         ]}
       />
