@@ -1,4 +1,4 @@
-import type { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core";
+import type { KeyBinding, ScrollBoxRenderable, TextareaRenderable } from "@opentui/core";
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { ThreadPendingApproval } from "@t3tools/client-runtime/state/thread-requests";
@@ -875,6 +875,26 @@ export function ThreadSurface(props: {
 
   const composerLines = createMemo(() =>
     computeComposerLines(composerText(), Math.max(20, paneWidth() - 6), 8),
+  );
+
+  // Enter sends & Shift+Enter (plus Alt+Enter / Ctrl+J fallback) inserts newline when sendOnEnter is enabled
+  const composerKeyBindings = createMemo<KeyBinding[]>(() =>
+    ui.appState.preferences().sendOnEnter
+      ? [
+          { name: "return", action: "submit" },
+          { name: "kpenter", action: "submit" },
+          { name: "return", shift: true, action: "newline" },
+          { name: "kpenter", shift: true, action: "newline" },
+          { name: "return", meta: true, action: "newline" },
+          { name: "kpenter", meta: true, action: "newline" },
+          { name: "linefeed", action: "newline" },
+        ]
+      : [
+          { name: "return", action: "newline" },
+          { name: "kpenter", action: "newline" },
+          { name: "return", meta: true, action: "submit" },
+          { name: "kpenter", meta: true, action: "submit" },
+        ],
   );
 
   const hasPendingApproval = () => (pendingRequests()?.approvals.length ?? 0) > 0;
@@ -1851,6 +1871,7 @@ export function ThreadSurface(props: {
             }
             height={composerLines()}
             width="100%"
+            keyBindings={composerKeyBindings()}
             textColor={c().text}
             backgroundColor={c().surface}
             onContentChange={() => {
@@ -1859,9 +1880,7 @@ export function ThreadSurface(props: {
               ui.appState.setDraftText(draftKey(), val);
             }}
             onSubmit={() => {
-              if (ui.appState.preferences().sendOnEnter) {
-                void handleSubmitPrompt();
-              }
+              void handleSubmitPrompt();
             }}
           />
         </box>
