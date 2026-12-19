@@ -1129,7 +1129,15 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
       return;
     }
 
-    if (m.kind === "theme-picker" && (key.option || key.meta) && key.shift && key.name === "a") {
+    if (
+      props.standalone &&
+      m.kind === "theme-picker" &&
+      !key.ctrl &&
+      !key.super &&
+      (key.option || key.meta) &&
+      key.shift &&
+      key.name.toLowerCase() === "a"
+    ) {
       key.preventDefault();
       void ui.dispatchCommand("appearance.cycle");
       return;

@@ -208,9 +208,14 @@ export function ThreadSurface(props: {
 
   const syncScrolledAboveBottom = () => {
     const sb = scrollboxRef;
-    if (!sb) return;
+    if (!sb || sb.isDestroyed) return;
     const maxTop = Math.max(0, sb.scrollHeight - sb.viewport.height);
     setScrolledAboveBottom(maxTop > 1 && sb.scrollTop < maxTop - 1);
+  };
+
+  const scrollTranscriptBy = (delta: number) => {
+    scrollboxRef?.scrollBy(delta);
+    syncScrolledAboveBottom();
   };
 
   const applyComposerText = (next: string) => {
@@ -299,14 +304,20 @@ export function ThreadSurface(props: {
     ui.appState.setThreadMode(composerFocused() ? "insert" : "normal");
   });
 
-  // Sync composer draft per thread key (and reset prompt history browsing state)
+  // Sync composer draft per thread key
   const draftKey = createMemo(
     () => threadRef()?.threadId ?? ui.appState.activeDraft()?.draftId ?? "global",
   );
+  // Reset prompt history browsing and scroll state ONLY when switching threads/drafts
+  createEffect(
+    on(draftKey, () => {
+      setHistoryCursor(null);
+      setHistoryDraftBackup("");
+      setScrolledAboveBottom(false);
+    }),
+  );
   createEffect(() => {
     const key = draftKey();
-    setHistoryCursor(null);
-    setHistoryDraftBackup("");
     const saved = ui.appState.getDraftText(key);
     setComposerText(saved);
     if (textareaRef && textareaRef.plainText !== saved) {
@@ -372,6 +383,7 @@ export function ThreadSurface(props: {
         if (tick === 0 || !isFocused() || composerFocused()) return;
         setBlockCursor(0);
         scrollboxRef?.scrollTo(0);
+        syncScrolledAboveBottom();
       },
     ),
   );
@@ -866,22 +878,22 @@ export function ThreadSurface(props: {
         key.preventDefault();
         if (motion === "]" && key.name === "]") {
           setBlockCursor((cur) => findNextBlockIndex(blocks, cur, 1, "turn"));
-          scrollboxRef?.scrollBy(6);
+          scrollTranscriptBy(6);
           return;
         }
         if (motion === "[" && key.name === "[") {
           setBlockCursor((cur) => findNextBlockIndex(blocks, cur, -1, "turn"));
-          scrollboxRef?.scrollBy(-6);
+          scrollTranscriptBy(-6);
           return;
         }
         if (motion === "]" && key.name === "t") {
           setBlockCursor((cur) => findNextBlockIndex(blocks, cur, 1, "work-group"));
-          scrollboxRef?.scrollBy(4);
+          scrollTranscriptBy(4);
           return;
         }
         if (motion === "[" && key.name === "t") {
           setBlockCursor((cur) => findNextBlockIndex(blocks, cur, -1, "work-group"));
-          scrollboxRef?.scrollBy(-4);
+          scrollTranscriptBy(-4);
           return;
         }
         if (motion === "z" && key.name === "a") {
@@ -919,26 +931,26 @@ export function ThreadSurface(props: {
       if (!key.ctrl && !key.option && (key.name === "j" || key.name === "down")) {
         key.preventDefault();
         if (total > 0) setBlockCursor((i) => Math.min(total - 1, i + 1));
-        scrollboxRef?.scrollBy(3);
+        scrollTranscriptBy(3);
         return;
       }
       if (!key.ctrl && !key.option && (key.name === "k" || key.name === "up")) {
         key.preventDefault();
         setBlockCursor((i) => Math.max(0, i - 1));
-        scrollboxRef?.scrollBy(-3);
+        scrollTranscriptBy(-3);
         return;
       }
       if (key.ctrl && !key.option && key.name === "d") {
         key.preventDefault();
         const half = Math.max(4, Math.floor(dims().height / 2));
-        scrollboxRef?.scrollBy(half);
+        scrollTranscriptBy(half);
         if (total > 0) setBlockCursor((i) => Math.min(total - 1, i + 2));
         return;
       }
       if (key.ctrl && !key.option && key.name === "u") {
         key.preventDefault();
         const half = Math.max(4, Math.floor(dims().height / 2));
-        scrollboxRef?.scrollBy(-half);
+        scrollTranscriptBy(-half);
         setBlockCursor((i) => Math.max(0, i - 2));
         return;
       }
