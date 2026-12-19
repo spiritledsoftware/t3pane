@@ -37,6 +37,7 @@ export const LEADER_BINDINGS: ReadonlyArray<LeaderBinding> = [
   { prefix: "space", key: "b", label: "Branch", command: "composer.branch" },
   { prefix: "space", key: "p", label: "Palette", command: "commandPalette.toggle" },
   { prefix: "space", key: "n", label: "New Thread", command: "chat.new" },
+  { prefix: "space", key: "s", label: "Sidebar", command: "sidebar.toggle" },
   { prefix: "space", key: "z", label: "Zen Chrome", command: "zenMode.toggle" },
   { prefix: "space", key: "t", label: "Threads", overlay: "thread-switcher" },
   { prefix: "space", key: "f", label: "Find File", overlay: "file-picker" },

@@ -85,7 +85,8 @@ export class RexMuxProvider implements MuxProvider {
     const args: string[] = ["split", `--split=${rexDirection(opts.direction)}`, "--shell=none", "--json"];
     const origin = opts.originPaneId ?? this.cachedOriginBlock;
     if (origin) {
-      args.push("-b", origin);
+      this.cachedOriginBlock = origin;
+      args.push("-s", origin, "-b", origin);
     } else if (this.cachedSessionId) {
       args.push("-s", this.cachedSessionId);
     }
@@ -154,7 +155,8 @@ export class RexMuxProvider implements MuxProvider {
     ];
     const origin = opts.originPaneId ?? this.cachedOriginBlock;
     if (origin) {
-      args.push("-b", origin);
+      this.cachedOriginBlock = origin;
+      args.push("-s", origin, "-b", origin);
     } else if (this.cachedSessionId) {
       args.push("-s", this.cachedSessionId);
     }

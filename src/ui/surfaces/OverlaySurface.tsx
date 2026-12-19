@@ -483,6 +483,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
         { id: "act:content-search", group: "Pickers", label: "Search Project Contents (Telescope)…", shortcut: "SPC /", onSelect: () => ui.surfaceManager.openOverlay({ kind: "content-search" }) },
         { id: "act:pr-picker", group: "Pickers", label: "Pick Pull Request (Telescope)…", shortcut: "SPC r", onSelect: () => ui.surfaceManager.openOverlay({ kind: "pr-picker" }) },
         { id: "act:new", group: "Actions", label: "New thread", shortcut: "SPC n", onSelect: () => ui.dispatchCommand("chat.new") },
+        { id: "act:sidebar", group: "Actions", label: "Toggle / Open Sidebar", shortcut: "Ctrl+B", onSelect: () => ui.dispatchCommand("sidebar.toggle") },
         { id: "act:diff", group: "Actions", label: "Toggle Diffs pane", shortcut: "g d", onSelect: () => ui.dispatchCommand("diff.toggle") },
         { id: "act:files", group: "Actions", label: "Toggle Files explorer", shortcut: "g f", onSelect: () => ui.dispatchCommand("files.toggle") },
         { id: "act:term", group: "Actions", label: "Open Terminal", shortcut: "g t", onSelect: () => ui.dispatchCommand("terminal.toggle") },
