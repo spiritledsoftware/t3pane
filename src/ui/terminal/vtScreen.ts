@@ -2,6 +2,7 @@ import {
   StyledText,
   createTextAttributes,
   parseColor,
+  type ColorInput,
   type KeyEvent,
   type RGBA,
   type TextChunk,
@@ -48,11 +49,12 @@ const ANSI_16_LIGHT: ReadonlyArray<string> = [
 
 const colorCache = new Map<string, RGBA>();
 
-function getRgba(hex: string): RGBA {
-  let cached = colorCache.get(hex);
+function getRgba(color: ColorInput): RGBA {
+  if (typeof color !== "string") return color;
+  let cached = colorCache.get(color);
   if (!cached) {
-    cached = parseColor(hex);
-    colorCache.set(hex, cached);
+    cached = parseColor(color);
+    colorCache.set(color, cached);
   }
   return cached;
 }
@@ -86,10 +88,10 @@ export function rgbIntToHex(rgb: number): string {
 }
 
 export interface VtRenderPalette {
-  readonly defaultFg: string;
-  readonly defaultBg: string;
-  readonly cursorFg: string;
-  readonly cursorBg: string;
+  readonly defaultFg: ColorInput;
+  readonly defaultBg: ColorInput;
+  readonly cursorFg: ColorInput;
+  readonly cursorBg: ColorInput;
   readonly light?: boolean;
   readonly showCursor?: boolean;
 }

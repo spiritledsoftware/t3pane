@@ -37,28 +37,61 @@ describe("~/.t3/userdata/tui-settings.json loader & Nerd Font icons", () => {
     try {
       expect(loadTuiSettings(settingsFile)).toEqual(DEFAULT_TUI_SETTINGS);
 
-      // Write file with an extra future setting + snake_case alias
+      // Write file with extra future setting + snake_case aliases
       fs.writeFileSync(
         settingsFile,
-        JSON.stringify({ nerd_font_icons: true, customFutureFlag: 42 }, null, 2),
+        JSON.stringify(
+          {
+            nerd_font_icons: true,
+            transparent_background: true,
+            compact_chrome: "always",
+            ansi_colors: true,
+            customFutureFlag: 42,
+          },
+          null,
+          2,
+        ),
         "utf8",
       );
-      expect(loadTuiSettings(settingsFile)).toEqual({ nerdFontIcons: true });
+      expect(loadTuiSettings(settingsFile)).toEqual({
+        nerdFontIcons: true,
+        transparentBackground: true,
+        compactChrome: "always",
+        ansiColors: true,
+      });
 
-      // Save toggle off -> writes canonical camelCase and preserves customFutureFlag
-      const saved = saveTuiSettings({ nerdFontIcons: false }, settingsFile);
-      expect(saved).toEqual({ nerdFontIcons: false });
+      // Save partial patch -> writes canonical camelCase and preserves customFutureFlag
+      const saved = saveTuiSettings(
+        { nerdFontIcons: false, compactChrome: "auto", ansiColors: false },
+        settingsFile,
+      );
+      expect(saved).toEqual({
+        nerdFontIcons: false,
+        transparentBackground: true,
+        compactChrome: "auto",
+        ansiColors: false,
+      });
 
       const raw = JSON.parse(fs.readFileSync(settingsFile, "utf8")) as Record<string, unknown>;
       expect(raw.nerdFontIcons).toBe(false);
+      expect(raw.transparentBackground).toBe(true);
+      expect(raw.compactChrome).toBe("auto");
+      expect(raw.ansiColors).toBe(false);
       expect(raw.customFutureFlag).toBe(42);
       expect(raw.nerd_font_icons).toBeUndefined();
+      expect(raw.transparent_background).toBeUndefined();
+      expect(raw.compact_chrome).toBeUndefined();
+      expect(raw.ansi_colors).toBeUndefined();
 
       // Toggle back on
-      expect(saveTuiSettings({ nerdFontIcons: true }, settingsFile)).toEqual({
+      expect(saveTuiSettings({ nerdFontIcons: true, transparentBackground: false }, settingsFile)).toEqual({
+        ...DEFAULT_TUI_SETTINGS,
         nerdFontIcons: true,
       });
-      expect(loadTuiSettings(settingsFile)).toEqual({ nerdFontIcons: true });
+      expect(loadTuiSettings(settingsFile)).toEqual({
+        ...DEFAULT_TUI_SETTINGS,
+        nerdFontIcons: true,
+      });
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -91,7 +124,7 @@ describe("~/.t3/userdata/tui-settings.json loader & Nerd Font icons", () => {
     const settingsFile = path.join(tmpDir, "tui-settings.json");
     try {
       const seeded = ensureTuiSettingsFile(settingsFile);
-      expect(seeded).toEqual({ nerdFontIcons: false });
+      expect(seeded).toEqual(DEFAULT_TUI_SETTINGS);
       expect(fs.existsSync(settingsFile)).toBe(true);
 
       const seen: Array<boolean> = [];
@@ -116,7 +149,10 @@ describe("~/.t3/userdata/tui-settings.json loader & Nerd Font icons", () => {
 
       // Calling ensureTuiSettingsFile again preserves valid existing config
       saveTuiSettings({ nerdFontIcons: true }, settingsFile);
-      expect(ensureTuiSettingsFile(settingsFile)).toEqual({ nerdFontIcons: true });
+      expect(ensureTuiSettingsFile(settingsFile)).toEqual({
+        ...DEFAULT_TUI_SETTINGS,
+        nerdFontIcons: true,
+      });
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -218,7 +254,7 @@ describe("~/.t3/userdata/tui-settings.json loader & Nerd Font icons", () => {
         await Bun.sleep(25);
       }
       expect(out.includes(UNICODE_ICONS.settings)).toBe(true);
-      expect(loadTuiSettings(settingsFile)).toEqual({ nerdFontIcons: false });
+      expect(loadTuiSettings(settingsFile)).toEqual(DEFAULT_TUI_SETTINGS);
 
       sock.end();
     } finally {

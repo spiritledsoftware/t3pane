@@ -1,4 +1,4 @@
-import type { TextareaRenderable } from "@opentui/core";
+import type { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core";
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { ThreadPendingApproval } from "@t3tools/client-runtime/state/thread-requests";
@@ -6,12 +6,12 @@ import {
   EnvironmentId,
   ThreadId,
   type OrchestrationV2ThreadProjection,
-  type OrchestrationV2TurnItem,
   type ProviderApprovalDecision,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import path from "node:path";
+import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import {
   formatDuration,
@@ -22,118 +22,23 @@ import {
   useGlobalShortcuts,
   useT3Ui,
 } from "../context.tsx";
-import { KeyHintsBar, ToastStack } from "../components/Primitives.tsx";
-import type { TuiIcons } from "../theme/icons.ts";
-
-type ProjectedVisibleItem = OrchestrationV2ThreadProjection["visibleTurnItems"][number];
-
-type TimelineBlock =
-  | { readonly kind: "item"; readonly key: string; readonly entry: ProjectedVisibleItem }
-  | {
-      readonly kind: "work-group";
-      readonly key: string;
-      readonly items: ReadonlyArray<ProjectedVisibleItem>;
-    };
-
-const WORK_ITEM_TYPES = new Set<OrchestrationV2TurnItem["type"]>([
-  "reasoning",
-  "command_execution",
-  "file_change",
-  "file_search",
-  "web_search",
-  "dynamic_tool",
-  "todo_list",
-]);
-
-function groupTimelineItems(items: ReadonlyArray<ProjectedVisibleItem>): TimelineBlock[] {
-  const blocks: TimelineBlock[] = [];
-  let workBuf: ProjectedVisibleItem[] = [];
-
-  const flushWork = () => {
-    if (workBuf.length === 0) return;
-    blocks.push({
-      kind: "work-group",
-      key: `wg:${workBuf[0]!.item.id}`,
-      items: workBuf,
-    });
-    workBuf = [];
-  };
-
-  for (const entry of items) {
-    if (WORK_ITEM_TYPES.has(entry.item.type)) {
-      workBuf.push(entry);
-    } else {
-      flushWork();
-      blocks.push({ kind: "item", key: entry.item.id, entry });
-    }
-  }
-  flushWork();
-  return blocks;
-}
-
-function summarizeWorkItem(
-  item: OrchestrationV2TurnItem,
-  icons: TuiIcons,
-): { icon: string; title: string; detail?: string } {
-  switch (item.type) {
-    case "reasoning":
-      return {
-        icon: icons.toolReasoning,
-        title: "Thinking",
-        detail: item.text ? truncateText(item.text.replace(/\s+/g, " ").trim(), 120) : undefined,
-      };
-    case "command_execution":
-      return {
-        icon:
-          item.status === "failed"
-            ? icons.error
-            : item.status === "completed"
-              ? icons.done
-              : icons.toolCommand,
-        title: `${icons.toolCommand} ${truncateText(item.input || item.description || "command", 90)}`,
-        detail: item.output ? truncateText(item.output.trim(), 160) : undefined,
-      };
-    case "file_change":
-      return {
-        icon: icons.toolFileEdit,
-        title: `Edited ${item.fileName}${item.additions || item.deletions ? ` (+${item.additions ?? 0} -${item.deletions ?? 0})` : ""}`,
-        detail:
-          (item.changes ?? [])
-            .slice(0, 4)
-            .map((ch) => ch.path)
-            .join(", ") || undefined,
-      };
-    case "file_search":
-      return {
-        icon: icons.toolSearch,
-        title: `Search: ${truncateText(item.pattern ?? "", 80)}`,
-      };
-    case "web_search":
-      return {
-        icon: icons.toolWeb,
-        title: `Web: ${truncateText((item.patterns ?? []).join(", "), 80)}`,
-      };
-    case "dynamic_tool":
-      return {
-        icon: item.status === "failed" ? icons.error : icons.toolMcp,
-        title: item.toolName ?? "tool",
-        detail:
-          item.input !== undefined
-            ? truncateText(
-                typeof item.input === "string" ? item.input : JSON.stringify(item.input),
-                100,
-              )
-            : undefined,
-      };
-    case "todo_list":
-      return {
-        icon: icons.toolTodo,
-        title: `Checklist (${item.steps?.length ?? 0} steps)`,
-      };
-    default:
-      return { icon: icons.idle, title: item.type };
-  }
-}
+import {
+  QuietAction,
+  RailBlock,
+  ToastStack,
+  useElapsedClock,
+  useSpinnerFrame,
+} from "../components/Primitives.tsx";
+import {
+  computeComposerLines,
+  extractBlockFileRef,
+  extractBlockYankText,
+  findNextBlockIndex,
+  groupTimelineItems,
+  summarizeWorkGroupDigest,
+  summarizeWorkItem,
+  type TimelineBlock,
+} from "../thread/timeline.ts";
 
 function StreamingAssistantMarkdown(props: {
   readonly threadRef: ScopedThreadRef;
@@ -274,6 +179,8 @@ export function ThreadSurface(props: {
 
   const [composerFocused, setComposerFocused] = createSignal(true);
   const [composerText, setComposerText] = createSignal("");
+  const [blockCursor, setBlockCursor] = createSignal(0);
+  const [pendingMotion, setPendingMotion] = createSignal<"[" | "]" | "z" | null>(null);
   const [expandedWorkGroups, setExpandedWorkGroups] = createSignal<ReadonlySet<string>>(new Set());
   const [expandedPlans, setExpandedPlans] = createSignal<ReadonlySet<string>>(new Set());
   const [userInputStep, setUserInputStep] = createSignal(0);
@@ -282,6 +189,12 @@ export function ThreadSurface(props: {
   const [secretInputText, setSecretInputText] = createSignal("");
   const [revealSecret, setRevealSecret] = createSignal(false);
   let textareaRef: TextareaRenderable | undefined;
+  let scrollboxRef: ScrollBoxRenderable | undefined;
+
+  // Keep shared modal mode in sync so SinglePaneShell & global leader chords know INSERT vs NORMAL
+  createEffect(() => {
+    ui.appState.setThreadMode(composerFocused() ? "insert" : "normal");
+  });
 
   // Sync composer draft per thread key
   const draftKey = createMemo(
@@ -305,15 +218,6 @@ export function ThreadSurface(props: {
     }
   });
 
-  if (props.standalone) {
-    useGlobalShortcuts({
-      inEditor: () =>
-        composerFocused() ||
-        ui.appState.threadFindQuery() !== null ||
-        ui.appState.overlay().kind !== "none",
-    });
-  }
-
   const timelineBlocks = createMemo(() => {
     const items = visibleItems();
     const q = ui.appState.threadFindQuery()?.trim().toLowerCase();
@@ -334,8 +238,95 @@ export function ThreadSurface(props: {
     return groupTimelineItems(filtered);
   });
 
+  // Clamp block cursor cleanly when timeline grows/changes
+  createEffect(() => {
+    const len = timelineBlocks().length;
+    if (len === 0) {
+      setBlockCursor(0);
+    } else if (blockCursor() >= len) {
+      setBlockCursor(len - 1);
+    }
+  });
+
+  // Jump cursor to latest block when entering NORMAL mode or switching threads
+  createEffect(
+    on(
+      () => threadRef()?.threadId,
+      () => {
+        const len = timelineBlocks().length;
+        setBlockCursor(Math.max(0, len - 1));
+      },
+    ),
+  );
+
+  // React to global `gg` (scroll top) leader chord
+  createEffect(
+    on(
+      () => ui.appState.scrollTopTick(),
+      (tick) => {
+        if (tick === 0 || !isFocused() || composerFocused()) return;
+        setBlockCursor(0);
+        scrollboxRef?.scrollTo(0);
+      },
+    ),
+  );
+
+  const openFocusedBlockFile = (): boolean => {
+    const block = timelineBlocks()[blockCursor()];
+    if (!block) return false;
+    const ref = extractBlockFileRef(block);
+    if (!ref) return false;
+    const root =
+      scopedShell()?.thread.worktreePath ?? ui.activeProject()?.project.workspaceRoot ?? null;
+    const rel =
+      root && path.isAbsolute(ref.path) && ref.path.startsWith(root)
+        ? path.relative(root, ref.path)
+        : ref.path;
+    ui.appState.setSelectedFilePath(rel);
+    void ui.openFileInEditor(ref.path, ref.line);
+    ui.appState.pushToast(
+      `Opening ${rel}${ref.line ? `:${ref.line}` : ""} in $EDITOR`,
+      "info",
+    );
+    return true;
+  };
+
+  // React to global `gf` in single-pane NORMAL mode
+  createEffect(
+    on(
+      () => ui.appState.goFileTick(),
+      (tick) => {
+        if (tick === 0 || !isFocused() || composerFocused()) return;
+        if (!openFocusedBlockFile()) {
+          void ui.dispatchCommand("files.toggle");
+        }
+      },
+    ),
+  );
+
+  if (props.standalone) {
+    useGlobalShortcuts({
+      inEditor: () =>
+        composerFocused() ||
+        ui.appState.threadFindQuery() !== null ||
+        ui.appState.overlay().kind !== "none",
+      allowHalfPageScroll: () =>
+        !composerFocused() &&
+        ui.appState.threadFindQuery() === null &&
+        ui.appState.overlay().kind === "none",
+      onGoFile: () => {
+        if (composerFocused()) return false;
+        return openFocusedBlockFile();
+      },
+    });
+  }
+
   // Inline `@` / `/` trigger completions
-  const activeTrigger = createMemo<{ kind: "/" | "@"; query: string; items: Array<{ label: string; insert: string; desc?: string }> } | null>(() => {
+  const activeTrigger = createMemo<{
+    kind: "/" | "@";
+    query: string;
+    items: Array<{ label: string; insert: string; desc?: string }>;
+  } | null>(() => {
     const text = composerText();
     if (text.startsWith("/") && !text.includes("\n") && !text.includes(" ")) {
       const q = text.toLowerCase();
@@ -403,7 +394,10 @@ export function ThreadSurface(props: {
         decision,
       },
     });
-    ui.appState.pushToast(`Approval: ${decision}`, decision === "decline" || decision === "cancel" ? "warning" : "success");
+    ui.appState.pushToast(
+      `Approval: ${decision}`,
+      decision === "decline" || decision === "cancel" ? "warning" : "success",
+    );
   };
 
   const handleSubmitUserInput = async () => {
@@ -441,8 +435,24 @@ export function ThreadSurface(props: {
 
   const isRunning = () => {
     const sh = scopedShell();
-    return Boolean(sh?.thread.activeRunId || sh?.thread.status === "running");
+    return Boolean(
+      sh?.thread.activeRunId ||
+        sh?.thread.status === "running" ||
+        sh?.thread.status === "starting" ||
+        sh?.thread.status === "preparing",
+    );
   };
+
+  const spinner = useSpinnerFrame(isRunning);
+  const nowClock = useElapsedClock(isRunning);
+
+  const elapsedLabel = createMemo(() => {
+    if (!isRunning()) return "";
+    const started = scopedShell()?.thread.activityRunStartedAt;
+    if (!started) return "running";
+    const diff = Math.max(0, nowClock() - DateTime.toEpochMillis(started));
+    return formatDuration(diff);
+  });
 
   const activeModelLabel = createMemo(() => {
     const picked = ui.appState.selectedModel();
@@ -450,7 +460,7 @@ export function ThreadSurface(props: {
     const sh = scopedShell();
     if (sh?.thread.modelSelection?.model) return sh.thread.modelSelection.model;
     const cfg = ui.activeServerConfig();
-    return cfg?.providers.find((p) => p.enabled)?.models[0]?.slug ?? "default model";
+    return cfg?.providers.find((p) => p.enabled)?.models[0]?.slug ?? "default";
   });
 
   const activeEffortLabel = createMemo(() => {
@@ -459,11 +469,77 @@ export function ThreadSurface(props: {
     const opts = scopedShell()?.thread.modelSelection?.options;
     const eff = opts?.find((o) => o.id === "effort");
     if (eff && typeof eff.value === "string") return eff.value;
-    return "default";
+    return "";
   });
+
+  const toggleAllWorkGroups = (force?: "expand" | "collapse") => {
+    const allKeys = timelineBlocks()
+      .filter((b): b is Extract<TimelineBlock, { kind: "work-group" }> => b.kind === "work-group")
+      .map((b) => b.key);
+    setExpandedWorkGroups((prev) => {
+      if (force === "collapse") return new Set<string>();
+      if (force === "expand") return new Set<string>(allKeys);
+      return prev.size > 0 ? new Set<string>() : new Set<string>(allKeys);
+    });
+  };
+
+  const toggleBlockFold = (block: TimelineBlock | undefined) => {
+    if (!block) return;
+    if (block.kind === "work-group") {
+      setExpandedWorkGroups((prev) => {
+        const next = new Set(prev);
+        if (next.has(block.key)) next.delete(block.key);
+        else next.add(block.key);
+        return next;
+      });
+      return;
+    }
+    const item = block.entry.item;
+    if (item.type === "proposed_plan") {
+      setExpandedPlans((prev) => {
+        const next = new Set(prev);
+        if (next.has(item.id)) next.delete(item.id);
+        else next.add(item.id);
+        return next;
+      });
+      return;
+    }
+    if (item.type === "subagent" && item.childThreadId) {
+      const ref = threadRef();
+      if (!ref) return;
+      void ui.surfaceManager.openSurface("thread", {
+        id: `subagent-${item.childThreadId}`,
+        params: { environmentId: ref.environmentId, threadId: item.childThreadId },
+        title: `Subagent (${item.driver})`,
+      });
+    }
+  };
 
   useKeyboard((key) => {
     if (!isFocused() || ui.appState.overlay().kind !== "none") return;
+    if (ui.appState.leaderPrefix() !== null) return;
+
+    // Ctrl+O toggles all work groups in either INSERT or NORMAL mode
+    if (key.ctrl && !key.option && !key.shift && key.name === "o") {
+      key.preventDefault();
+      toggleAllWorkGroups();
+      return;
+    }
+
+    // Ctrl+G in composer opens current draft in $VISUAL / $EDITOR
+    if (key.ctrl && !key.option && !key.shift && key.name === "g") {
+      key.preventDefault();
+      const curText = textareaRef ? textareaRef.plainText : composerText();
+      const keyForDraft = draftKey();
+      void ui.editDraftInExternalEditor(curText, (nextText) => {
+        setComposerText(nextText);
+        ui.appState.setDraftText(keyForDraft, nextText);
+        if (textareaRef && textareaRef.plainText !== nextText) {
+          textareaRef.setText(nextText);
+        }
+      });
+      return;
+    }
 
     // Handle active Find-in-Thread bar
     if (ui.appState.threadFindQuery() !== null && key.name === "escape") {
@@ -472,7 +548,7 @@ export function ThreadSurface(props: {
       return;
     }
 
-    // Handle pending approvals with single-key shortcuts when composer is empty or unfocused
+    // Pending approvals single-key shortcuts when in NORMAL mode or composer empty
     const firstApproval = pendingRequests()?.approvals[0];
     if (firstApproval && (!composerFocused() || composerText().trim().length === 0)) {
       if (key.name === "y" && !key.ctrl && !key.option) {
@@ -497,7 +573,7 @@ export function ThreadSurface(props: {
       }
     }
 
-    // Handle pending user input (`ask_question`) 1..9 quick option selection
+    // Pending user input (`ask_question`) 1..9 quick option selection
     const firstUserInput = pendingRequests()?.userInputs[0];
     if (firstUserInput && (!composerFocused() || (key.option && /^[1-9]$/.test(key.name)))) {
       const q = firstUserInput.questions[userInputStep()];
@@ -544,7 +620,9 @@ export function ThreadSurface(props: {
           const replaced =
             trig.kind === "/"
               ? `${chosen.insert} `
-              : cur.replace(/(?:^|\s)@[^\s]*$/, (m) => (m.startsWith(" ") ? ` ${chosen.insert} ` : `${chosen.insert} `));
+              : cur.replace(/(?:^|\s)@[^\s]*$/, (m) =>
+                  m.startsWith(" ") ? ` ${chosen.insert} ` : `${chosen.insert} `,
+                );
           setComposerText(replaced);
           ui.appState.setDraftText(draftKey(), replaced);
           textareaRef?.setText(replaced);
@@ -553,13 +631,18 @@ export function ThreadSurface(props: {
       }
     }
 
-    // Esc: stop active run if composer empty or unfocused, otherwise toggle composer focus
+    // Esc: clear pending motion, enter NORMAL mode from INSERT, or stop run when running in NORMAL
     if (key.name === "escape") {
       key.preventDefault();
-      if (isRunning() && (!composerFocused() || composerText().trim().length === 0)) {
+      if (pendingMotion() !== null) {
+        setPendingMotion(null);
+        return;
+      }
+      if (composerFocused()) {
+        setComposerFocused(false);
+        setBlockCursor(Math.max(0, timelineBlocks().length - 1));
+      } else if (isRunning()) {
         void ui.dispatchCommand("thread.stop");
-      } else {
-        setComposerFocused((f) => !f);
       }
       return;
     }
@@ -571,19 +654,194 @@ export function ThreadSurface(props: {
       return;
     }
 
-    // When browsing transcript (composer unfocused): `i` focuses composer, `w` toggles all work logs
+    // ─── NORMAL MODE (Transcript Block Cursor & Vim Navigation) ───
     if (!composerFocused()) {
-      if (key.name === "i" && !key.ctrl && !key.option) {
+      const blocks = timelineBlocks();
+      const total = blocks.length;
+      const motion = pendingMotion();
+
+      // Complete 2-key motions: `[[`, `]]`, `[t`, `]t`, `za`, `zM`, `zR`
+      if (motion !== null) {
+        setPendingMotion(null);
+        key.preventDefault();
+        if (motion === "]" && key.name === "]") {
+          setBlockCursor((cur) => findNextBlockIndex(blocks, cur, 1, "turn"));
+          scrollboxRef?.scrollBy(6);
+          return;
+        }
+        if (motion === "[" && key.name === "[") {
+          setBlockCursor((cur) => findNextBlockIndex(blocks, cur, -1, "turn"));
+          scrollboxRef?.scrollBy(-6);
+          return;
+        }
+        if (motion === "]" && key.name === "t") {
+          setBlockCursor((cur) => findNextBlockIndex(blocks, cur, 1, "work-group"));
+          scrollboxRef?.scrollBy(4);
+          return;
+        }
+        if (motion === "[" && key.name === "t") {
+          setBlockCursor((cur) => findNextBlockIndex(blocks, cur, -1, "work-group"));
+          scrollboxRef?.scrollBy(-4);
+          return;
+        }
+        if (motion === "z" && key.name === "a") {
+          toggleBlockFold(blocks[blockCursor()]);
+          return;
+        }
+        if (motion === "z" && key.name === "m" && key.shift) {
+          toggleAllWorkGroups("collapse");
+          ui.appState.pushToast("Folded all work logs", "info");
+          return;
+        }
+        if (motion === "z" && key.name === "r" && key.shift) {
+          toggleAllWorkGroups("expand");
+          ui.appState.pushToast("Unfolded all work logs", "info");
+          return;
+        }
+        return;
+      }
+
+      // Return to INSERT mode
+      if (!key.ctrl && !key.option && (key.name === "i" || key.name === "a")) {
         key.preventDefault();
         setComposerFocused(true);
         return;
       }
-      if (key.name === "w" && !key.ctrl && !key.option) {
+
+      // Start 2-key Vim motions
+      if (!key.ctrl && !key.option && (key.name === "[" || key.name === "]" || key.name === "z")) {
         key.preventDefault();
-        const allKeys = timelineBlocks()
-          .filter((b): b is Extract<TimelineBlock, { kind: "work-group" }> => b.kind === "work-group")
-          .map((b) => b.key);
-        setExpandedWorkGroups((prev) => (prev.size > 0 ? new Set<string>() : new Set<string>(allKeys)));
+        setPendingMotion(key.name);
+        return;
+      }
+
+      // Stepping & scrolling: j/k, Down/Up, Ctrl+d/Ctrl+u, G
+      if (!key.ctrl && !key.option && (key.name === "j" || key.name === "down")) {
+        key.preventDefault();
+        if (total > 0) setBlockCursor((i) => Math.min(total - 1, i + 1));
+        scrollboxRef?.scrollBy(3);
+        return;
+      }
+      if (!key.ctrl && !key.option && (key.name === "k" || key.name === "up")) {
+        key.preventDefault();
+        setBlockCursor((i) => Math.max(0, i - 1));
+        scrollboxRef?.scrollBy(-3);
+        return;
+      }
+      if (key.ctrl && !key.option && key.name === "d") {
+        key.preventDefault();
+        const half = Math.max(4, Math.floor(dims().height / 2));
+        scrollboxRef?.scrollBy(half);
+        if (total > 0) setBlockCursor((i) => Math.min(total - 1, i + 2));
+        return;
+      }
+      if (key.ctrl && !key.option && key.name === "u") {
+        key.preventDefault();
+        const half = Math.max(4, Math.floor(dims().height / 2));
+        scrollboxRef?.scrollBy(-half);
+        setBlockCursor((i) => Math.max(0, i - 2));
+        return;
+      }
+      if (!key.ctrl && !key.option && key.name === "g" && key.shift) {
+        key.preventDefault();
+        if (total > 0) setBlockCursor(total - 1);
+        scrollboxRef?.scrollTo(1_000_000);
+        return;
+      }
+
+      // Enter toggles fold on focused work-group/plan or opens subagent
+      if (key.name === "return" && !key.ctrl && !key.option) {
+        key.preventDefault();
+        toggleBlockFold(blocks[blockCursor()]);
+        return;
+      }
+
+      // `w` quick toggle all work logs
+      if (!key.ctrl && !key.option && key.name === "w") {
+        key.preventDefault();
+        toggleAllWorkGroups();
+        return;
+      }
+
+      // Contextual block actions: y (yank), r (reply/quote), u (undo/revert), o (open file)
+      const focusedBlock = blocks[blockCursor()];
+      if (!key.ctrl && !key.option && key.name === "y" && focusedBlock) {
+        key.preventDefault();
+        const yanked = extractBlockYankText(focusedBlock);
+        if (yanked) {
+          ui.copyToClipboard(yanked.text, yanked.label);
+        } else {
+          ui.appState.pushToast("Nothing yankable in focused block", "info");
+        }
+        return;
+      }
+      if (!key.ctrl && !key.option && key.name === "r" && focusedBlock) {
+        key.preventDefault();
+        if (focusedBlock.kind === "item") {
+          const it = focusedBlock.entry.item;
+          const raw =
+            it.type === "assistant_message" || it.type === "user_message"
+              ? it.text
+              : it.type === "proposed_plan"
+                ? (it.markdown ?? "")
+                : "";
+          if (raw) {
+            ui.appState.setReplyQuote(truncateText(raw.replace(/\s+/g, " "), 120));
+            setComposerFocused(true);
+            ui.appState.pushToast("Quoted focused turn", "info");
+          }
+        }
+        return;
+      }
+      if (!key.ctrl && !key.option && key.name === "u") {
+        key.preventDefault();
+        const ref = threadRef();
+        if (
+          focusedBlock?.kind === "item" &&
+          focusedBlock.entry.item.type === "checkpoint" &&
+          ref
+        ) {
+          const cp = focusedBlock.entry.item;
+          void ui.surfaceManager.openOverlay({
+            kind: "confirm",
+            title: "Revert Checkpoint",
+            message: `Revert workspace back to checkpoint ${cp.checkpointId}?`,
+            confirmLabel: "Revert",
+            onConfirm: () => {
+              void runAtomCommand(
+                ui.runtime.registry,
+                ui.runtime.atoms.threadCommands.revertCheckpoint,
+                {
+                  environmentId: ref.environmentId,
+                  input: {
+                    threadId: ref.threadId,
+                    checkpointId: cp.checkpointId,
+                    scopeId: cp.scopeId,
+                  },
+                },
+              );
+              ui.appState.pushToast("Reverted checkpoint", "success");
+            },
+          });
+        } else {
+          void ui.dispatchCommand("thread.undo");
+        }
+        return;
+      }
+      if (!key.ctrl && !key.option && key.name === "o") {
+        key.preventDefault();
+        if (!openFocusedBlockFile()) {
+          // Fall back to opening focused subagent or entering INSERT
+          if (
+            focusedBlock?.kind === "item" &&
+            focusedBlock.entry.item.type === "subagent" &&
+            focusedBlock.entry.item.childThreadId
+          ) {
+            toggleBlockFold(focusedBlock);
+          } else {
+            setComposerFocused(true);
+          }
+        }
         return;
       }
     }
@@ -593,8 +851,7 @@ export function ThreadSurface(props: {
     scopedShell()?.project?.title ?? ui.activeProject()?.project.title ?? "T3 Code";
   const headerThreadTitle = () =>
     scopedShell()?.thread.title ?? (ui.appState.activeDraft() ? "New thread" : "Select a thread");
-  const branchBadge = () =>
-    scopedShell()?.thread.branch ?? ui.appState.baseBranch() ?? null;
+  const branchBadge = () => scopedShell()?.thread.branch ?? ui.appState.baseBranch() ?? null;
   const isSettled = () => {
     const t = scopedShell()?.thread;
     return Boolean(t && (t.settledAt || t.settledOverride === "settled"));
@@ -604,8 +861,8 @@ export function ThreadSurface(props: {
     return t ? resolveThreadStatusBadge(t, ui.icons()) : null;
   });
 
-  const approxHeaderBudget = () => {
-    if (props.standalone) return Math.max(16, dims().width - 44);
+  const paneWidth = createMemo(() => {
+    if (props.standalone) return Math.max(30, dims().width);
     const sidebarW = ui.appState.sidebarVisible() ? (dims().width < 90 ? 24 : 30) : 0;
     const rightW =
       ui.appState.singleRightSurface() !== null
@@ -613,8 +870,33 @@ export function ThreadSurface(props: {
         : ui.appState.preferences().detailsRailOpen && dims().width >= 132
           ? 32
           : 0;
-    return Math.max(10, dims().width - sidebarW - rightW - 44);
+    return Math.max(28, dims().width - sidebarW - rightW);
+  });
+
+  const composerLines = createMemo(() =>
+    computeComposerLines(composerText(), Math.max(20, paneWidth() - 6), 8),
+  );
+
+  const hasPendingApproval = () => (pendingRequests()?.approvals.length ?? 0) > 0;
+  const modePillLabel = () => {
+    if (hasPendingApproval()) return " APPROVE ";
+    if (composerFocused()) return " INSERT ";
+    const m = pendingMotion();
+    return m ? ` NORMAL ${m} ` : " NORMAL ";
   };
+  const modePillBg = () => {
+    if (hasPendingApproval()) return c().warning;
+    if (composerFocused()) return ui.theme().semantic.success;
+    return ui.theme().semantic.info;
+  };
+  const modePillFg = () => c().accentSurfaceForeground;
+
+  const envLabel = () => {
+    const id = threadRef()?.environmentId ?? ui.primaryEnvId();
+    return id ? (ui.environmentLabels().get(id) ?? id) : "";
+  };
+
+  const compactHeader = () => ui.compactChrome() || dims().height < 20;
 
   return (
     <box
@@ -624,67 +906,76 @@ export function ThreadSurface(props: {
       height="100%"
       backgroundColor={c().canvas}
     >
-      {/* Thread Breadcrumb Header */}
-      <box
-        flexDirection="row"
-        justifyContent="space-between"
-        alignItems="center"
-        width="100%"
-        height={2}
-        flexShrink={0}
-        paddingLeft={1}
-        paddingRight={1}
-        backgroundColor={c().toolbar}
-        border={["bottom"]}
-        borderColor={c().toolbarBorder}
-        overflow="hidden"
-      >
-        <box flexDirection="row" gap={1} flexShrink={1} overflow="hidden">
-          <Show when={approxHeaderBudget() >= 22}>
-            <text
-              fg={c().textMuted}
-              flexShrink={0}
-              wrapMode="none"
-              onMouseDown={() => void ui.dispatchCommand("chat.new")}
-            >
-              {truncateText(headerProjectTitle(), 14)}
-            </text>
-            <text fg={c().border} flexShrink={0} wrapMode="none">
-              /
-            </text>
-          </Show>
-          <Show when={statusBadge()}>
-            {(b) => (
-              <text fg={toneColor(ui.theme(), b().tone)} flexShrink={0} wrapMode="none">
-                {b().icon}
+      {/* Slim Borderless Thread Header (collapses cleanly in compact/short panes) */}
+      <Show when={!(ui.compactChrome() && dims().height < 12)}>
+        <box
+          flexDirection="row"
+          justifyContent="space-between"
+          alignItems="center"
+          width="100%"
+          height={1}
+          flexShrink={0}
+          paddingLeft={1}
+          paddingRight={1}
+          backgroundColor={compactHeader() ? c().canvas : c().toolbar}
+          overflow="hidden"
+        >
+          <box flexDirection="row" gap={1} flexShrink={1} overflow="hidden">
+            <Show when={paneWidth() >= 68}>
+              <text
+                fg={c().textMuted}
+                flexShrink={0}
+                wrapMode="none"
+                onMouseDown={() => void ui.dispatchCommand("chat.new")}
+              >
+                {truncateText(headerProjectTitle(), 14)}
               </text>
-            )}
-          </Show>
-          <text fg={c().toolbarForeground} flexShrink={1} wrapMode="none">
-            <strong>{truncateText(headerThreadTitle(), Math.max(10, approxHeaderBudget() - (approxHeaderBudget() >= 22 ? 18 : 2)))}</strong>
-          </text>
-          <Show when={branchBadge() && approxHeaderBudget() >= 36}>
-            <text fg={c().textMuted} flexShrink={0} wrapMode="none">
-              {`${ui.icons().branch} ${truncateText(branchBadge()!, 14)}`}
+              <text fg={c().border} flexShrink={0} wrapMode="none">
+                /
+              </text>
+            </Show>
+            <Show when={statusBadge()}>
+              {(b) => (
+                <text fg={toneColor(ui.theme(), b().tone)} flexShrink={0} wrapMode="none">
+                  {isRunning() ? spinner() : b().icon}
+                </text>
+              )}
+            </Show>
+            <text fg={c().toolbarForeground} flexShrink={1} wrapMode="none">
+              <strong>
+                {truncateText(
+                  headerThreadTitle(),
+                  Math.max(10, paneWidth() - (paneWidth() >= 96 ? 44 : 18)),
+                )}
+              </strong>
             </text>
+          </box>
+
+          {/* Quiet typographic nav tabs — no `[Bracket]` pills, hidden on narrow panes */}
+          <Show when={paneWidth() >= 76}>
+            <box flexDirection="row" gap={2} flexShrink={0}>
+              <QuietAction
+                label={`${ui.icons().diff} Diff`}
+                onPress={() => void ui.dispatchCommand("diff.toggle")}
+              />
+              <QuietAction
+                label={`${ui.icons().files} Files`}
+                onPress={() => void ui.dispatchCommand("files.toggle")}
+              />
+              <QuietAction
+                label={`${ui.icons().terminal} Term`}
+                onPress={() => void ui.dispatchCommand("terminal.toggle")}
+              />
+              <Show when={paneWidth() >= 96}>
+                <QuietAction
+                  label={`${ui.icons().info} Info`}
+                  onPress={() => void ui.dispatchCommand("threadPanel.toggle")}
+                />
+              </Show>
+            </box>
           </Show>
         </box>
-
-        <box flexDirection="row" gap={1} flexShrink={0}>
-          <text fg={c().textMuted} onMouseDown={() => void ui.dispatchCommand("diff.toggle")}>
-            {`[${ui.icons().diff} Diff]`}
-          </text>
-          <text fg={c().textMuted} onMouseDown={() => void ui.dispatchCommand("files.toggle")}>
-            {`[${ui.icons().files} Files]`}
-          </text>
-          <text fg={c().textMuted} onMouseDown={() => void ui.dispatchCommand("terminal.toggle")}>
-            {`[${ui.icons().terminal} Term]`}
-          </text>
-          <text fg={c().textMuted} onMouseDown={() => void ui.dispatchCommand("threadPanel.toggle")}>
-            {`[${ui.icons().info} Info]`}
-          </text>
-        </box>
-      </box>
+      </Show>
 
       {/* Find-in-Thread Bar (Ctrl+F) */}
       <Show when={ui.appState.threadFindQuery() !== null}>
@@ -692,55 +983,67 @@ export function ThreadSurface(props: {
           flexDirection="row"
           justifyContent="space-between"
           alignItems="center"
-          height={2}
+          height={1}
           flexShrink={0}
           paddingLeft={1}
           paddingRight={1}
           backgroundColor={c().surfaceRaised}
-          border={["bottom"]}
-          borderColor={c().border}
         >
           <box flexDirection="row" gap={1} flexGrow={1}>
-            <text fg={c().accent}>Find:</text>
+            <text fg={c().accent}>{`${ui.icons().search}`}</text>
             <input
               focused={true}
               value={ui.appState.threadFindQuery() ?? ""}
               onInput={(v) => ui.appState.setThreadFindQuery(v)}
-              width={40}
+              width={Math.min(40, Math.max(16, paneWidth() - 22))}
               textColor={c().text}
               backgroundColor={c().surfaceRaised}
             />
           </box>
-          <text fg={c().textMuted}>{`${timelineBlocks().length} block(s) · Esc close`}</text>
+          <text fg={c().textMuted} flexShrink={0}>
+            {`${timelineBlocks().length} · Esc`}
+          </text>
         </box>
       </Show>
 
       {/* Transcript Scroll Area */}
       <scrollbox
+        ref={(el) => {
+          scrollboxRef = el;
+        }}
         flexGrow={1}
         width="100%"
-        stickyScroll={true}
+        stickyScroll={composerFocused()}
         stickyStart="bottom"
         scrollX={false}
         horizontalScrollbarOptions={{ visible: false }}
         verticalScrollbarOptions={{ visible: true }}
         onMouseDown={() => setComposerFocused(false)}
       >
-        <box flexDirection="column" width="100%" paddingLeft={2} paddingRight={2} paddingTop={1} gap={1}>
+        <box
+          flexDirection="column"
+          width="100%"
+          paddingLeft={paneWidth() < 60 ? 1 : 2}
+          paddingRight={paneWidth() < 60 ? 1 : 2}
+          paddingTop={1}
+          gap={1}
+        >
           <Show
             when={threadRef() !== null}
             fallback={
               <box flexDirection="column" paddingTop={2} gap={1}>
                 <text fg={c().text}>
-                  <strong>{ui.appState.activeDraft() ? "Start a new thread" : "Welcome to T3 Code"}</strong>
+                  <strong>
+                    {ui.appState.activeDraft() ? "New thread" : "T3 Code"}
+                  </strong>
                 </text>
                 <text fg={c().textMuted}>
                   {ui.appState.activeDraft()
-                    ? `Project: ${headerProjectTitle()} · Mode: ${ui.appState.workspaceMode()} · Model: ${activeModelLabel()}`
-                    : "Select a thread in the sidebar or type below to start a new conversation."}
+                    ? `${headerProjectTitle()} · ${ui.appState.workspaceMode()} · ${activeModelLabel()}`
+                    : "Select a thread or start typing below."}
                 </text>
                 <text fg={c().textMuted}>
-                  {"Press Ctrl+K for Command Palette · Ctrl+P Go to File · Alt+M Model · Alt+D Diffs"}
+                  {"Esc normal · Space leader · g goto · Ctrl+K palette · ? keymap"}
                 </text>
               </box>
             }
@@ -750,62 +1053,107 @@ export function ThreadSurface(props: {
               fallback={
                 <box paddingTop={1}>
                   <text fg={c().textMuted}>
-                    {threadDetail() ? "Empty thread — send a prompt below to get started." : "Loading thread transcript…"}
+                    {threadDetail()
+                      ? "Empty thread — write a prompt below to begin."
+                      : "Loading transcript…"}
                   </text>
                 </box>
               }
             >
               <For each={timelineBlocks()}>
-                {(block) => {
+                {(block, idx) => {
+                  const isBlockSelected = () =>
+                    !composerFocused() && isFocused() && blockCursor() === idx();
+
+                  // 0. Compact 1-Line Collapsible Work Group
                   if (block.kind === "work-group") {
-                    const expanded = () =>
-                      expandedWorkGroups().has(block.key) ||
-                      block.items.some((e) => e.item.status === "running" || e.item.status === "pending");
                     const isActiveWork = () =>
-                      block.items.some((e) => e.item.status === "running" || e.item.status === "pending");
+                      block.items.some(
+                        (e) => e.item.status === "running" || e.item.status === "pending",
+                      );
+                    const expanded = () =>
+                      expandedWorkGroups().has(block.key) || isActiveWork();
                     const firstTime = DateTime.toEpochMillis(block.items[0]!.item.updatedAt);
                     const lastTime = DateTime.toEpochMillis(
                       block.items[block.items.length - 1]!.item.updatedAt,
                     );
                     const dur = Math.max(0, lastTime - firstTime);
+                    const digest = () => summarizeWorkGroupDigest(block.items);
 
                     return (
-                      <box flexDirection="column" width="100%" paddingLeft={1} border={["left"]} borderColor={c().border}>
+                      <RailBlock
+                        railColor={
+                          isBlockSelected()
+                            ? c().accent
+                            : isActiveWork()
+                              ? ui.theme().semantic.info
+                              : c().border
+                        }
+                        bg={isBlockSelected() ? c().surfaceRaised : undefined}
+                        onMouseDown={() => {
+                          setBlockCursor(idx());
+                          setComposerFocused(false);
+                        }}
+                      >
                         <box
                           flexDirection="row"
-                          gap={1}
-                          onMouseDown={() => {
-                            setExpandedWorkGroups((prev) => {
-                              const next = new Set(prev);
-                              if (next.has(block.key)) next.delete(block.key);
-                              else next.add(block.key);
-                              return next;
-                            });
-                          }}
+                          justifyContent="space-between"
+                          width="100%"
+                          onMouseDown={() => toggleBlockFold(block)}
                         >
-                          <text fg={isActiveWork() ? ui.theme().semantic.info : c().textMuted}>
+                          <text
+                            fg={
+                              isActiveWork()
+                                ? ui.theme().semantic.info
+                                : isBlockSelected()
+                                  ? c().text
+                                  : c().textMuted
+                            }
+                            wrapMode="none"
+                          >
                             {`${expanded() ? ui.icons().chevronDown : ui.icons().chevronRight} ${
                               isActiveWork()
-                                ? `Working (${block.items.length} step${block.items.length === 1 ? "" : "s"})…`
-                                : `Worked for ${formatDuration(dur)} (${block.items.length} step${block.items.length === 1 ? "" : "s"})`
-                            }`}
+                                ? `${spinner()} Working (${block.items.length})`
+                                : `${ui.icons().done} ${block.items.length} step${block.items.length === 1 ? "" : "s"} (${formatDuration(dur)})`
+                            }${digest() ? ` · ${digest()}` : ""}`}
                           </text>
+                          <Show when={isBlockSelected()}>
+                            <text fg={c().textMuted} flexShrink={0}>
+                              za fold · y yank
+                            </text>
+                          </Show>
                         </box>
                         <Show when={expanded()}>
-                          <box flexDirection="column" paddingLeft={2} gap={0}>
+                          <box flexDirection="column" paddingLeft={1} gap={0}>
                             <For each={block.items}>
                               {(workEntry) => {
-                                const summary = () => summarizeWorkItem(workEntry.item, ui.icons());
+                                const summary = () =>
+                                  summarizeWorkItem(
+                                    workEntry.item,
+                                    ui.icons(),
+                                    isActiveWork() ? spinner() : undefined,
+                                  );
                                 return (
                                   <box flexDirection="column">
-                                    <text fg={workEntry.item.status === "failed" ? c().error : c().textMuted}>
-                                      {`${summary().icon} ${summary().title}`}
+                                    <text
+                                      fg={
+                                        summary().isFailed
+                                          ? c().error
+                                          : summary().isRunning
+                                            ? ui.theme().semantic.info
+                                            : c().textMuted
+                                      }
+                                      wrapMode="none"
+                                    >
+                                      {`${summary().icon} ${truncateText(summary().title, Math.max(24, paneWidth() - 10))}`}
                                     </text>
                                     <Show
                                       when={workEntry.item.type === "reasoning" && threadRef()}
                                       fallback={
                                         <Show when={summary().detail}>
-                                          <text fg={c().textMuted}>{`   ${summary().detail}`}</text>
+                                          <text fg={c().textMuted}>
+                                            {`  ${truncateText(summary().detail!, Math.max(20, paneWidth() - 12))}`}
+                                          </text>
                                         </Show>
                                       }
                                     >
@@ -814,7 +1162,9 @@ export function ThreadSurface(props: {
                                           threadRef={threadRef()!}
                                           itemId={workEntry.item.id}
                                           fallbackText={
-                                            workEntry.item.type === "reasoning" ? workEntry.item.text : ""
+                                            workEntry.item.type === "reasoning"
+                                              ? workEntry.item.text
+                                              : ""
                                           }
                                         />
                                       </box>
@@ -825,97 +1175,110 @@ export function ThreadSurface(props: {
                             </For>
                           </box>
                         </Show>
-                      </box>
+                      </RailBlock>
                     );
                   }
 
                   const item = block.entry.item;
                   const ref = threadRef()!;
 
-                  // 1. User message card
+                  // 1. User message — borderless left accent rail + quiet tint
                   if (item.type === "user_message") {
                     return (
-                      <box
-                        flexDirection="column"
-                        width="100%"
-                        paddingLeft={1}
-                        paddingRight={1}
-                        backgroundColor={c().messageSurface}
-                        border={["left"]}
-                        borderColor={c().accent}
+                      <RailBlock
+                        railColor={isBlockSelected() ? ui.theme().semantic.info : c().accent}
+                        bg={isBlockSelected() ? c().surfaceRaised : c().messageSurface}
+                        onMouseDown={() => {
+                          setBlockCursor(idx());
+                          setComposerFocused(false);
+                        }}
                       >
                         <box flexDirection="row" justifyContent="space-between" width="100%">
                           <text fg={c().accent}>
                             <strong>You</strong>
                           </text>
                           <box flexDirection="row" gap={2}>
-                            <text
-                              fg={c().textMuted}
-                              onMouseDown={() => ui.copyToClipboard(item.text, "Copied message")}
-                            >
-                              [Copy]
-                            </text>
+                            <Show when={isBlockSelected()}>
+                              <QuietAction
+                                label="yank"
+                                keyHint="y"
+                                onPress={() => ui.copyToClipboard(item.text, "Yanked message")}
+                              />
+                            </Show>
                             <text fg={c().textMuted}>{formatRelativeTime(item.updatedAt)}</text>
                           </box>
                         </box>
                         <text fg={c().messageForeground}>{item.text}</text>
-                      </box>
+                      </RailBlock>
                     );
                   }
 
-                  // 2. Assistant Markdown response
+                  // 2. Assistant Markdown — clean borderless prose (left rail appears only on NORMAL cursor focus)
                   if (item.type === "assistant_message") {
                     return (
-                      <box flexDirection="column" width="100%" gap={0}>
+                      <box
+                        flexDirection="column"
+                        width="100%"
+                        border={isBlockSelected() ? ["left"] : false}
+                        borderColor={c().accent}
+                        paddingLeft={isBlockSelected() ? 1 : 0}
+                        gap={0}
+                        onMouseDown={() => {
+                          setBlockCursor(idx());
+                          setComposerFocused(false);
+                        }}
+                      >
                         <box flexDirection="row" justifyContent="space-between" width="100%">
                           <text fg={c().textMuted}>
-                            <strong>T3 Code</strong>
-                            {item.status === "running" ? " · streaming…" : ""}
+                            <strong>T3</strong>
+                            {item.status === "running" ? ` ${spinner()}` : ""}
                           </text>
                           <box flexDirection="row" gap={2}>
-                            <text
-                              fg={c().textMuted}
-                              onMouseDown={() => ui.copyToClipboard(item.text, "Copied response")}
-                            >
-                              [Copy]
-                            </text>
-                            <text
-                              fg={c().textMuted}
-                              onMouseDown={() => {
-                                ui.appState.setReplyQuote(truncateText(item.text.replace(/\s+/g, " "), 120));
-                                setComposerFocused(true);
-                                ui.appState.pushToast("Replying to response", "info");
-                              }}
-                            >
-                              [Reply]
-                            </text>
-                            <Show when={item.runId}>
-                              <text
-                                fg={c().textMuted}
-                                onMouseDown={() => {
-                                  if (!item.runId) return;
-                                  const newId = ThreadId.make(crypto.randomUUID());
-                                  void runAtomCommand(
-                                    ui.runtime.registry,
-                                    ui.runtime.atoms.threadCommands.forkFromRun,
-                                    {
-                                      environmentId: ref.environmentId,
-                                      input: {
-                                        sourceThreadId: ref.threadId,
-                                        targetThreadId: newId,
-                                        runId: item.runId,
-                                      },
-                                    },
-                                  ).then((res) => {
-                                    if (res._tag === "Success") {
-                                      ui.appState.selectThread(ref.environmentId, newId);
-                                      ui.appState.pushToast("Forked thread", "success");
-                                    }
-                                  });
+                            <Show when={isBlockSelected()}>
+                              <QuietAction
+                                label="yank"
+                                keyHint="y"
+                                onPress={() => {
+                                  const y = extractBlockYankText(block);
+                                  if (y) ui.copyToClipboard(y.text, y.label);
                                 }}
-                              >
-                                [Fork]
-                              </text>
+                              />
+                              <QuietAction
+                                label="reply"
+                                keyHint="r"
+                                onPress={() => {
+                                  ui.appState.setReplyQuote(
+                                    truncateText(item.text.replace(/\s+/g, " "), 120),
+                                  );
+                                  setComposerFocused(true);
+                                }}
+                              />
+                              <Show when={item.runId}>
+                                <QuietAction
+                                  label="fork"
+                                  onPress={() => {
+                                    if (!item.runId) return;
+                                    const newId = ThreadId.make(crypto.randomUUID());
+                                    void runAtomCommand(
+                                      ui.runtime.registry,
+                                      ui.runtime.atoms.threadCommands.forkFromRun,
+                                      {
+                                        environmentId: ref.environmentId,
+                                        input: {
+                                          sourceThreadId: ref.threadId,
+                                          targetThreadId: newId,
+                                          runId: item.runId,
+                                        },
+                                      },
+                                    ).then((res) => {
+                                      if (res._tag === "Success") {
+                                        ui.appState.selectThread(ref.environmentId, newId);
+                                        ui.appState.pushToast("Forked thread", "success");
+                                      }
+                                    });
+                                  }}
+                                />
+                              </Show>
                             </Show>
                             <text fg={c().textMuted}>{formatRelativeTime(item.updatedAt)}</text>
                           </box>
@@ -930,120 +1293,120 @@ export function ThreadSurface(props: {
                     );
                   }
 
-                  // 3. Proposed Plan Card
+                  // 3. Proposed Plan — left indigo rail (no box-in-box rounded border)
                   if (item.type === "proposed_plan") {
-                    const isOpen = () => expandedPlans().has(item.id) || (item.markdown?.length ?? 0) < 600;
+                    const isOpen = () =>
+                      expandedPlans().has(item.id) || (item.markdown?.length ?? 0) < 600;
                     return (
-                      <box
-                        flexDirection="column"
-                        border={true}
-                        borderStyle="rounded"
-                        borderColor={ui.theme().semantic.indigo}
-                        backgroundColor={c().surfaceRaised}
-                        paddingLeft={1}
-                        paddingRight={1}
+                      <RailBlock
+                        railColor={isBlockSelected() ? c().accent : ui.theme().semantic.indigo}
+                        bg={c().surfaceRaised}
+                        onMouseDown={() => {
+                          setBlockCursor(idx());
+                          setComposerFocused(false);
+                        }}
                       >
-                        <box flexDirection="row" justifyContent="space-between">
+                        <box flexDirection="row" justifyContent="space-between" width="100%">
                           <text fg={ui.theme().semantic.indigo}>
                             <strong>{`${ui.icons().plan} Proposed Plan`}</strong>
                           </text>
                           <box flexDirection="row" gap={2}>
-                            <text
-                              fg={c().textMuted}
-                              onMouseDown={() => ui.copyToClipboard(item.markdown ?? "", "Copied plan")}
-                            >
-                              [Copy]
-                            </text>
-                            <text
-                              fg={c().textMuted}
-                              onMouseDown={() =>
-                                setExpandedPlans((prev) => {
-                                  const next = new Set(prev);
-                                  if (next.has(item.id)) next.delete(item.id);
-                                  else next.add(item.id);
-                                  return next;
-                                })
-                              }
-                            >
-                              {isOpen() ? "[Collapse]" : "[Expand]"}
-                            </text>
+                            <QuietAction
+                              label="yank"
+                              keyHint="y"
+                              onPress={() => ui.copyToClipboard(item.markdown ?? "", "Copied plan")}
+                            />
+                            <QuietAction
+                              label={isOpen() ? "fold" : "expand"}
+                              keyHint="za"
+                              onPress={() => toggleBlockFold(block)}
+                            />
                           </box>
                         </box>
                         <Show when={isOpen()}>
-                          <markdown content={item.markdown ?? ""} syntaxStyle={ui.syntaxStyle()} conceal={false} />
+                          <markdown
+                            content={item.markdown ?? ""}
+                            syntaxStyle={ui.syntaxStyle()}
+                            conceal={false}
+                          />
                         </Show>
-                      </box>
+                      </RailBlock>
                     );
                   }
 
-                  // 4. Subagent / Delegated Child Thread Card (with Open in Split Pane!)
+                  // 4. Subagent / Delegated Child Thread — clean left rail
                   if (item.type === "subagent") {
-                    const statusIcon =
+                    const sIcon =
                       item.status === "completed"
                         ? ui.icons().done
                         : item.status === "failed"
                           ? ui.icons().error
-                          : ui.icons().running;
-                    const statusColor =
+                          : spinner();
+                    const sColor =
                       item.status === "completed"
                         ? ui.theme().semantic.success
                         : item.status === "failed"
                           ? c().error
                           : ui.theme().semantic.info;
                     return (
-                      <box
-                        flexDirection="column"
-                        border={true}
-                        borderStyle="rounded"
-                        borderColor={c().border}
-                        backgroundColor={c().surfaceRaised}
-                        paddingLeft={1}
-                        paddingRight={1}
+                      <RailBlock
+                        railColor={isBlockSelected() ? c().accent : sColor}
+                        bg={c().surfaceRaised}
+                        onMouseDown={() => {
+                          setBlockCursor(idx());
+                          setComposerFocused(false);
+                        }}
                       >
-                        <box flexDirection="row" justifyContent="space-between">
-                          <text fg={statusColor}>
-                            <strong>{`${statusIcon} Subagent (${item.driver}) · ${item.status}`}</strong>
+                        <box flexDirection="row" justifyContent="space-between" width="100%">
+                          <text fg={sColor}>
+                            <strong>{`${sIcon} Subagent (${item.driver}) · ${item.status}`}</strong>
                           </text>
                           <Show when={item.childThreadId}>
-                            <text
-                              fg={c().accent}
-                              onMouseDown={() => {
-                                if (!item.childThreadId) return;
-                                void ui.surfaceManager.openSurface("thread", {
-                                  id: `subagent-${item.childThreadId}`,
-                                  params: {
-                                    environmentId: ref.environmentId,
-                                    threadId: item.childThreadId,
-                                  },
-                                  title: `Subagent (${item.driver})`,
-                                });
-                              }}
-                            >
-                              <strong>[Open in Split Pane]</strong>
-                            </text>
+                            <QuietAction
+                              label="open split"
+                              keyHint="Enter"
+                              color={c().accent}
+                              bold={true}
+                              onPress={() => toggleBlockFold(block)}
+                            />
                           </Show>
                         </box>
                         <Show when={item.prompt}>
-                          <text fg={c().textMuted}>{truncateText(item.prompt.replace(/\s+/g, " "), 140)}</text>
+                          <text fg={c().textMuted}>
+                            {truncateText(item.prompt.replace(/\s+/g, " "), 140)}
+                          </text>
                         </Show>
                         <Show when={item.result}>
-                          <text fg={c().text}>{truncateText(item.result!.replace(/\s+/g, " "), 180)}</text>
+                          <text fg={c().text}>
+                            {truncateText(item.result!.replace(/\s+/g, " "), 180)}
+                          </text>
                         </Show>
-                      </box>
+                      </RailBlock>
                     );
                   }
 
-                  // 5. Checkpoint Divider
+                  // 5. Checkpoint Hairline Divider
                   if (item.type === "checkpoint") {
                     const fileCount = item.filesTotal?.count ?? item.files.length;
                     return (
-                      <box flexDirection="row" justifyContent="space-between" width="100%">
-                        <text fg={c().textMuted}>
-                          {`─── ${ui.icons().checkpoint} Checkpoint · ${fileCount} file(s) ───`}
+                      <box
+                        flexDirection="row"
+                        justifyContent="space-between"
+                        width="100%"
+                        backgroundColor={isBlockSelected() ? c().surfaceRaised : undefined}
+                        onMouseDown={() => {
+                          setBlockCursor(idx());
+                          setComposerFocused(false);
+                        }}
+                      >
+                        <text fg={isBlockSelected() ? c().accent : c().textMuted}>
+                          {`── ${ui.icons().checkpoint} checkpoint · ${fileCount} file${fileCount === 1 ? "" : "s"}`}
                         </text>
-                        <text
-                          fg={c().warning}
-                          onMouseDown={() => {
+                        <QuietAction
+                          label="revert"
+                          keyHint="u"
+                          color={c().warning}
+                          onPress={() => {
                             void ui.surfaceManager.openOverlay({
                               kind: "confirm",
                               title: "Revert Checkpoint",
@@ -1066,29 +1429,18 @@ export function ThreadSurface(props: {
                               },
                             });
                           }}
-                        >
-                          [Revert]
-                        </text>
+                        />
                       </box>
                     );
                   }
 
-                  // 6. Secret Request Card (masked input!)
+                  // 6. Secret Request Rail
                   if (item.type === "secret_request") {
                     const resolved = item.status === "completed" || item.status === "cancelled";
                     return (
-                      <box
-                        flexDirection="column"
-                        border={true}
-                        borderStyle="rounded"
-                        borderColor={c().warning}
-                        backgroundColor={c().warningSurface}
-                        paddingLeft={1}
-                        paddingRight={1}
-                        gap={0}
-                      >
+                      <RailBlock railColor={c().warning} bg={c().warningSurface}>
                         <text fg={c().warning}>
-                          <strong>{`${ui.icons().key} Secret Request: ${item.label}`}</strong>
+                          <strong>{`${ui.icons().key} Secret Request · ${item.label}`}</strong>
                         </text>
                         <Show when={item.reason}>
                           <text fg={c().textMuted}>{item.reason}</text>
@@ -1097,25 +1449,29 @@ export function ThreadSurface(props: {
                           when={!resolved}
                           fallback={<text fg={c().textMuted}>{`Status: ${item.status}`}</text>}
                         >
-                          <box flexDirection="row" gap={1} alignItems="center">
-                            <text fg={c().text}>Value:</text>
+                          <box flexDirection="row" gap={2} alignItems="center">
+                            <text fg={c().text}>Value</text>
                             <input
                               value={secretInputText()}
                               onInput={(v) => setSecretInputText(v)}
                               placeholder="Enter secret…"
                               width={32}
                               textColor={revealSecret() ? c().text : c().warning}
-                              backgroundColor={c().surface}
+                              backgroundColor={c().surfaceRaised}
                             />
-                            <text
-                              fg={c().textMuted}
-                              onMouseDown={() => setRevealSecret((r) => !r)}
-                            >
-                              {revealSecret() ? "[Hide]" : `[${"•".repeat(Math.min(8, secretInputText().length || 4))}]`}
-                            </text>
-                            <text
-                              fg={c().accent}
-                              onMouseDown={() => {
+                            <QuietAction
+                              label={
+                                revealSecret()
+                                  ? "hide"
+                                  : "•".repeat(Math.min(8, secretInputText().length || 4))
+                              }
+                              onPress={() => setRevealSecret((r) => !r)}
+                            />
+                            <QuietAction
+                              label="save"
+                              color={c().accent}
+                              bold={true}
+                              onPress={() => {
                                 if (!secretInputText()) return;
                                 setSecretInputText("");
                                 ui.appState.pushToast(
@@ -1123,80 +1479,64 @@ export function ThreadSurface(props: {
                                   "info",
                                 );
                               }}
-                            >
-                              [Save]
-                            </text>
+                            />
                           </box>
                         </Show>
-                      </box>
+                      </RailBlock>
                     );
                   }
 
-                  // 7. Handoff / Link / Feedback / Error / System notices
+                  // 7. Handoff / Error / Compaction / Notices
                   if (item.type === "handoff_request") {
                     return (
-                      <box
-                        flexDirection="row"
-                        justifyContent="space-between"
-                        border={true}
-                        borderStyle="rounded"
-                        borderColor={ui.theme().semantic.info}
-                        paddingLeft={1}
-                        paddingRight={1}
-                      >
-                        <text fg={ui.theme().semantic.info}>
-                          {`${ui.icons().link} Handoff requested${item.label ? `: ${item.label}` : ""}`}
-                        </text>
-                        <text
-                          fg={c().accent}
-                          onMouseDown={() =>
-                            void ui.surfaceManager.openOverlay({
-                              kind: "handoff",
-                              environmentId: ref.environmentId,
-                              threadId: ref.threadId,
-                            })
-                          }
-                        >
-                          [Review Handoff]
-                        </text>
-                      </box>
+                      <RailBlock railColor={ui.theme().semantic.info} bg={c().surfaceRaised}>
+                        <box flexDirection="row" justifyContent="space-between" width="100%">
+                          <text fg={ui.theme().semantic.info}>
+                            {`${ui.icons().link} Handoff requested${item.label ? ` · ${item.label}` : ""}`}
+                          </text>
+                          <QuietAction
+                            label="review handoff"
+                            color={c().accent}
+                            bold={true}
+                            onPress={() =>
+                              void ui.surfaceManager.openOverlay({
+                                kind: "handoff",
+                                environmentId: ref.environmentId,
+                                threadId: ref.threadId,
+                              })
+                            }
+                          />
+                        </box>
+                      </RailBlock>
                     );
                   }
 
                   if (item.type === "error") {
                     return (
-                      <box
-                        flexDirection="column"
-                        border={true}
-                        borderStyle="rounded"
-                        borderColor={c().error}
-                        backgroundColor={c().errorSurface}
-                        paddingLeft={1}
-                        paddingRight={1}
-                      >
+                      <RailBlock railColor={c().error} bg={c().errorSurface}>
                         <text fg={c().error}>
-                          <strong>{`${ui.icons().error} Error: ${item.failure.message}`}</strong>
+                          <strong>{`${ui.icons().error} ${item.failure.message}`}</strong>
                         </text>
-                      </box>
+                      </RailBlock>
                     );
                   }
 
                   if (item.type === "compaction") {
                     return (
                       <text fg={c().textMuted}>
-                        {`─── ${ui.icons().toolCompact} Context compacted (${item.status}) ───`}
+                        {`── ${ui.icons().toolCompact} context compacted (${item.status})`}
                       </text>
                     );
                   }
 
                   if (item.type === "run_interrupt_result") {
-                    return <text fg={c().warning}>─── Run interrupted ───</text>;
+                    return <text fg={c().warning}>── run interrupted</text>;
                   }
 
                   if (item.type === "fork") {
                     return (
                       <text fg={c().textMuted}>
-                        {`─── Forked conversation (${item.targetThreadId}) ───`}
+                        {`── forked conversation (${item.targetThreadId})`}
                       </text>
                     );
                   }
@@ -1210,69 +1550,63 @@ export function ThreadSurface(props: {
               </For>
             </Show>
 
-            {/* Settled Banner at end of transcript */}
+            {/* Settled Banner */}
             <Show when={isSettled()}>
               <box flexDirection="row" justifyContent="center" gap={2} paddingTop={1} paddingBottom={1}>
                 <text fg={c().textMuted}>{`${ui.icons().done} Thread settled`}</text>
-                <text fg={c().accent} onMouseDown={() => void ui.dispatchCommand("thread.settle")}>
-                  [Un-settle]
-                </text>
+                <QuietAction
+                  label="reopen"
+                  color={c().accent}
+                  onPress={() => void ui.dispatchCommand("thread.settle")}
+                />
               </box>
             </Show>
           </Show>
         </box>
       </scrollbox>
 
-      {/* Interactive Interrupt Dock 1: Pending Approvals */}
+      {/* Interactive Interrupt Dock 1: Pending Approvals (left warning rail) */}
       <Show when={(pendingRequests()?.approvals.length ?? 0) > 0}>
         <For each={pendingRequests()!.approvals.slice(0, 1)}>
           {(approval) => (
-            <box
-              flexDirection="column"
-              border={true}
-              borderStyle="rounded"
-              borderColor={c().warning}
-              backgroundColor={c().warningSurface}
-              marginLeft={1}
-              marginRight={1}
-              paddingLeft={1}
-              paddingRight={1}
-            >
-              <text fg={c().warning}>
-                <strong>{`${ui.icons().warning} Approval Required (${approval.requestKind})`}</strong>
-              </text>
-              <Show when={approval.detail}>
-                <text fg={c().text}>{truncateText(approval.detail!, 200)}</text>
-              </Show>
-              <Show when={approval.reason}>
-                <text fg={c().textMuted}>{truncateText(approval.reason!, 160)}</text>
-              </Show>
-              <box flexDirection="row" gap={2} paddingTop={0}>
-                <text
-                  fg={ui.theme().semantic.success}
-                  onMouseDown={() => void handleApproval(approval, "accept")}
-                >
-                  <strong>[y] Approve</strong>
+            <box paddingLeft={1} paddingRight={1} flexShrink={0}>
+              <RailBlock railColor={c().warning} bg={c().warningSurface}>
+                <text fg={c().warning}>
+                  <strong>{`${ui.icons().warning} Approval Required · ${approval.requestKind}`}</strong>
                 </text>
-                <text
-                  fg={ui.theme().semantic.info}
-                  onMouseDown={() => void handleApproval(approval, "acceptForSession")}
-                >
-                  [a] Allow Session
-                </text>
-                <text
-                  fg={c().error}
-                  onMouseDown={() => void handleApproval(approval, "decline")}
-                >
-                  [n] Decline
-                </text>
-                <text
-                  fg={c().textMuted}
-                  onMouseDown={() => void handleApproval(approval, "cancel")}
-                >
-                  [c] Cancel
-                </text>
-              </box>
+                <Show when={approval.detail}>
+                  <text fg={c().text}>{truncateText(approval.detail!, 200)}</text>
+                </Show>
+                <Show when={approval.reason}>
+                  <text fg={c().textMuted}>{truncateText(approval.reason!, 160)}</text>
+                </Show>
+                <box flexDirection="row" gap={3}>
+                  <QuietAction
+                    keyHint="y"
+                    label="Approve"
+                    color={ui.theme().semantic.success}
+                    bold={true}
+                    onPress={() => void handleApproval(approval, "accept")}
+                  />
+                  <QuietAction
+                    keyHint="a"
+                    label="Allow Session"
+                    color={ui.theme().semantic.info}
+                    onPress={() => void handleApproval(approval, "acceptForSession")}
+                  />
+                  <QuietAction
+                    keyHint="n"
+                    label="Decline"
+                    color={c().error}
+                    onPress={() => void handleApproval(approval, "decline")}
+                  />
+                  <QuietAction
+                    keyHint="c"
+                    label="Cancel"
+                    onPress={() => void handleApproval(approval, "cancel")}
+                  />
+                </box>
+              </RailBlock>
             </box>
           )}
         </For>
@@ -1286,84 +1620,81 @@ export function ThreadSurface(props: {
           return (
             <Show when={q()}>
               {(question) => (
-                <box
-                  flexDirection="column"
-                  border={true}
-                  borderStyle="rounded"
-                  borderColor={ui.theme().semantic.indigo}
-                  backgroundColor={c().surfaceOverlay}
-                  marginLeft={1}
-                  marginRight={1}
-                  paddingLeft={1}
-                  paddingRight={1}
-                >
-                  <box flexDirection="row" justifyContent="space-between">
-                    <text fg={ui.theme().semantic.indigo}>
-                      <strong>
-                        {`${ui.icons().question} Question (${userInputStep() + 1}/${req().questions.length}): ${question().header}`}
-                      </strong>
-                    </text>
-                    <text fg={c().textMuted} onMouseDown={() => void handleDismissUserInput()}>
-                      [Dismiss]
-                    </text>
-                  </box>
-                  <text fg={c().text}>{question().question}</text>
-                  <For each={question().options}>
-                    {(opt, idx) => {
-                      const ans = () => userInputAnswers()[question().id];
-                      const chosen = () =>
-                        Array.isArray(ans()) ? (ans() as string[]).includes(opt.label) : ans() === opt.label;
-                      return (
-                        <box
-                          flexDirection="row"
-                          gap={1}
-                          onMouseDown={() => {
-                            setUserInputAnswers((prev) => {
-                              if (question().multiSelect) {
-                                const cur = Array.isArray(prev[question().id])
-                                  ? (prev[question().id] as string[])
-                                  : [];
-                                return {
-                                  ...prev,
-                                  [question().id]: cur.includes(opt.label)
-                                    ? cur.filter((x) => x !== opt.label)
-                                    : [...cur, opt.label],
-                                };
-                              }
-                              return { ...prev, [question().id]: opt.label };
-                            });
-                          }}
-                        >
-                          <text fg={chosen() ? c().accent : c().textMuted}>
-                            {`[${idx() + 1}] ${chosen() ? "●" : "○"} ${opt.label}`}
-                          </text>
-                          <Show when={opt.description}>
-                            <text fg={c().textMuted}>{`— ${truncateText(opt.description, 60)}`}</text>
-                          </Show>
-                        </box>
-                      );
-                    }}
-                  </For>
-                  <box flexDirection="row" justifyContent="space-between" paddingTop={0}>
-                    <box flexDirection="row" gap={2}>
-                      <Show when={userInputStep() > 0}>
-                        <text fg={c().textMuted} onMouseDown={() => setUserInputStep((s) => Math.max(0, s - 1))}>
-                          [← Prev]
-                        </text>
-                      </Show>
-                      <Show when={userInputStep() + 1 < req().questions.length}>
-                        <text
-                          fg={c().accent}
-                          onMouseDown={() => setUserInputStep((s) => s + 1)}
-                        >
-                          [Next →]
-                        </text>
-                      </Show>
+                <box paddingLeft={1} paddingRight={1} flexShrink={0}>
+                  <RailBlock railColor={ui.theme().semantic.indigo} bg={c().surfaceOverlay}>
+                    <box flexDirection="row" justifyContent="space-between" width="100%">
+                      <text fg={ui.theme().semantic.indigo}>
+                        <strong>
+                          {`${ui.icons().question} Question ${userInputStep() + 1}/${req().questions.length} · ${question().header}`}
+                        </strong>
+                      </text>
+                      <QuietAction label="dismiss" onPress={() => void handleDismissUserInput()} />
                     </box>
-                    <text fg={ui.theme().semantic.success} onMouseDown={() => void handleSubmitUserInput()}>
-                      <strong>[Submit Answers]</strong>
-                    </text>
-                  </box>
+                    <text fg={c().text}>{question().question}</text>
+                    <For each={question().options}>
+                      {(opt, idx) => {
+                        const ans = () => userInputAnswers()[question().id];
+                        const chosen = () =>
+                          Array.isArray(ans())
+                            ? (ans() as string[]).includes(opt.label)
+                            : ans() === opt.label;
+                        return (
+                          <box
+                            flexDirection="row"
+                            gap={1}
+                            onMouseDown={() => {
+                              setUserInputAnswers((prev) => {
+                                if (question().multiSelect) {
+                                  const cur = Array.isArray(prev[question().id])
+                                    ? (prev[question().id] as string[])
+                                    : [];
+                                  return {
+                                    ...prev,
+                                    [question().id]: cur.includes(opt.label)
+                                      ? cur.filter((x) => x !== opt.label)
+                                      : [...cur, opt.label],
+                                  };
+                                }
+                                return { ...prev, [question().id]: opt.label };
+                              });
+                            }}
+                          >
+                            <text fg={chosen() ? c().accent : c().textMuted}>
+                              {`${idx() + 1} ${chosen() ? "●" : "○"} ${opt.label}`}
+                            </text>
+                            <Show when={opt.description}>
+                              <text fg={c().textMuted}>
+                                {`— ${truncateText(opt.description, 60)}`}
+                              </text>
+                            </Show>
+                          </box>
+                        );
+                      }}
+                    </For>
+                    <box flexDirection="row" justifyContent="space-between" width="100%">
+                      <box flexDirection="row" gap={2}>
+                        <Show when={userInputStep() > 0}>
+                          <QuietAction
+                            label="← prev"
+                            onPress={() => setUserInputStep((s) => Math.max(0, s - 1))}
+                          />
+                        </Show>
+                        <Show when={userInputStep() + 1 < req().questions.length}>
+                          <QuietAction
+                            label="next →"
+                            color={c().accent}
+                            onPress={() => setUserInputStep((s) => s + 1)}
+                          />
+                        </Show>
+                      </box>
+                      <QuietAction
+                        label="submit"
+                        color={ui.theme().semantic.success}
+                        bold={true}
+                        onPress={() => void handleSubmitUserInput()}
+                      />
+                    </box>
+                  </RailBlock>
                 </box>
               )}
             </Show>
@@ -1375,24 +1706,24 @@ export function ThreadSurface(props: {
       <Show when={(queueWorkflow()?.queuedRuns.length ?? 0) > 0}>
         <box
           flexDirection="column"
-          marginLeft={1}
-          marginRight={1}
+          flexShrink={0}
           paddingLeft={1}
           paddingRight={1}
-          backgroundColor={c().surfaceRaised}
-          border={["top", "left", "right"]}
+          border={["top"]}
           borderColor={c().border}
+          backgroundColor={c().surfaceRaised}
         >
           <For each={queueWorkflow()!.queuedRuns.slice(0, 3)}>
             {(queued) => (
-              <box flexDirection="row" justifyContent="space-between">
+              <box flexDirection="row" justifyContent="space-between" width="100%">
                 <text fg={c().textMuted}>
-                  {`${ui.icons().queued} Queued: ${truncateText(queued.message?.text ?? "message", 60)}`}
+                  {`${ui.icons().queued} Queued · ${truncateText(queued.message?.text ?? "message", Math.max(20, paneWidth() - 26))}`}
                 </text>
                 <box flexDirection="row" gap={2}>
-                  <text
-                    fg={c().accent}
-                    onMouseDown={() => {
+                  <QuietAction
+                    label="steer"
+                    color={c().accent}
+                    onPress={() => {
                       const ref = threadRef();
                       const activeRun = queueWorkflow()?.activeRun;
                       if (!ref || !activeRun) return;
@@ -1409,12 +1740,11 @@ export function ThreadSurface(props: {
                         },
                       );
                     }}
-                  >
-                    [Steer Now]
-                  </text>
-                  <text
-                    fg={c().error}
-                    onMouseDown={() => {
+                  />
+                  <QuietAction
+                    label={ui.icons().close}
+                    color={c().error}
+                    onPress={() => {
                       const ref = threadRef();
                       if (!ref) return;
                       void runAtomCommand(
@@ -1426,9 +1756,7 @@ export function ThreadSurface(props: {
                         },
                       );
                     }}
-                  >
-                    {`[${ui.icons().close}]`}
-                  </text>
+                  />
                 </box>
               </box>
             )}
@@ -1436,7 +1764,7 @@ export function ThreadSurface(props: {
         </box>
       </Show>
 
-      {/* Inline @ / / Trigger Popover */}
+      {/* Inline @ / / Trigger Floating Popover */}
       <Show when={composerFocused() ? activeTrigger() : null}>
         {(trig) => (
           <box
@@ -1455,7 +1783,9 @@ export function ThreadSurface(props: {
                 <box
                   flexDirection="row"
                   justifyContent="space-between"
-                  backgroundColor={idx() === triggerIndex() % trig().items.length ? c().sidebarRowActive : undefined}
+                  backgroundColor={
+                    idx() === triggerIndex() % trig().items.length ? c().sidebarRowActive : undefined
+                  }
                 >
                   <text fg={c().text}>{item.label}</text>
                   <Show when={item.desc}>
@@ -1468,148 +1798,204 @@ export function ThreadSurface(props: {
         )}
       </Show>
 
-      {/* Reply Quote / Attachments Chip Strip */}
+      {/* Reply Quote / Attachments Context Strip */}
       <Show when={ui.appState.replyQuote() || ui.appState.composerAttachments().length > 0}>
-        <box flexDirection="row" gap={2} paddingLeft={2} paddingRight={2}>
+        <box flexDirection="row" gap={2} paddingLeft={2} paddingRight={2} flexShrink={0}>
           <Show when={ui.appState.replyQuote()}>
             <text fg={ui.theme().semantic.info} onMouseDown={() => ui.appState.setReplyQuote(null)}>
-              {`${ui.icons().reply} Replying: "${truncateText(ui.appState.replyQuote()!, 40)}" [${ui.icons().close}]`}
+              {`${ui.icons().reply} "${truncateText(ui.appState.replyQuote()!, 42)}" ${ui.icons().close}`}
             </text>
           </Show>
           <Show when={ui.appState.composerAttachments().length > 0}>
-            <text fg={c().accent} onMouseDown={() => ui.appState.setComposerAttachments([])}>
-              {`${ui.icons().attachment} ${ui.appState.composerAttachments().length} file(s) [${ui.icons().close}]`}
+            <text
+              fg={c().accent}
+              onMouseDown={() => ui.appState.setComposerAttachments([])}
+            >
+              {`${ui.icons().attachment} ${ui.appState.composerAttachments().length} file${ui.appState.composerAttachments().length === 1 ? "" : "s"} ${ui.icons().close}`}
             </text>
           </Show>
         </box>
       </Show>
 
-      {/* Composer Box (matching stock T3 Code Desktop composer dock) */}
+      {/* Borderless Auto-Growing Composer Dock (1–8 lines, hairline top + left rail) */}
       <box
         flexDirection="column"
         flexShrink={0}
-        height={5}
-        marginLeft={1}
-        marginRight={1}
-        border={true}
-        borderStyle="rounded"
+        width="100%"
+        border={["top"]}
         borderColor={composerFocused() && isFocused() ? c().accent : c().border}
         backgroundColor={c().surface}
         paddingLeft={1}
         paddingRight={1}
         onMouseDown={() => setComposerFocused(true)}
       >
-        <textarea
-          ref={(el) => {
-            textareaRef = el;
-          }}
-          focused={composerFocused() && isFocused() && ui.appState.overlay().kind === "none"}
-          initialValue={composerText()}
-          placeholder={
-            isRunning()
-              ? "Queue follow-up or Ctrl+Enter to steer… (@ files, / commands)"
-              : "Ask anything… (@ files/threads, / commands, Enter send)"
-          }
-          height={2}
-          textColor={c().text}
-          backgroundColor={c().surface}
-          onContentChange={() => {
-            const val = textareaRef?.plainText ?? "";
-            setComposerText(val);
-            ui.appState.setDraftText(draftKey(), val);
-          }}
-          onSubmit={() => {
-            if (ui.appState.preferences().sendOnEnter) {
-              void handleSubmitPrompt();
-            }
-          }}
-        />
-
-        {/* Composer Footer Controls Bar */}
         <box
           flexDirection="row"
-          justifyContent="space-between"
-          alignItems="center"
           width="100%"
-          height={1}
-          flexShrink={0}
-          overflow="hidden"
+          border={["left"]}
+          borderColor={composerFocused() && isFocused() ? c().accent : c().border}
+          paddingLeft={1}
         >
-          <box flexDirection="row" gap={2} flexShrink={1} overflow="hidden">
-            <text
-              fg={c().accent}
-              flexShrink={0}
-              onMouseDown={() => void ui.dispatchCommand("modelPicker.toggle")}
-            >
-              {`${ui.icons().model} ${truncateText(activeModelLabel(), 22)}`}
+          <textarea
+            ref={(el) => {
+              textareaRef = el;
+            }}
+            focused={composerFocused() && isFocused() && ui.appState.overlay().kind === "none"}
+            initialValue={composerText()}
+            placeholder={
+              isRunning()
+                ? "Queue follow-up or Ctrl+Enter to steer…"
+                : composerFocused()
+                  ? "Ask anything… (@ files, / cmds, Ctrl+G $EDITOR, Esc normal)"
+                  : "Press i to compose · j/k navigate · Space leader · ? keymap"
+            }
+            height={composerLines()}
+            width="100%"
+            textColor={c().text}
+            backgroundColor={c().surface}
+            onContentChange={() => {
+              const val = textareaRef?.plainText ?? "";
+              setComposerText(val);
+              ui.appState.setDraftText(draftKey(), val);
+            }}
+            onSubmit={() => {
+              if (ui.appState.preferences().sendOnEnter) {
+                void handleSubmitPrompt();
+              }
+            }}
+          />
+        </box>
+      </box>
+
+      {/* Unified 1-Line Powerline / Neovim-Style Statusline */}
+      <box
+        flexDirection="row"
+        justifyContent="space-between"
+        alignItems="center"
+        width="100%"
+        height={1}
+        flexShrink={0}
+        backgroundColor={ui.compactChrome() ? c().canvas : c().chrome}
+        overflow="hidden"
+      >
+        {/* Left: Mode Pill + Branch/Worktree/Env + Model/Effort/Permission */}
+        <box flexDirection="row" gap={1} flexShrink={1} overflow="hidden">
+          <box
+            backgroundColor={modePillBg()}
+            flexShrink={0}
+            onMouseDown={() => setComposerFocused((f) => !f)}
+          >
+            <text fg={modePillFg()} wrapMode="none">
+              <strong>{modePillLabel()}</strong>
             </text>
+          </box>
+
+          <Show when={branchBadge() && paneWidth() >= 58}>
+            <text
+              fg={ui.appState.workspaceMode() === "worktree" ? c().accent : c().textMuted}
+              flexShrink={0}
+              wrapMode="none"
+              onMouseDown={() => void ui.dispatchCommand("composer.branch")}
+            >
+              {`${ui.appState.workspaceMode() === "worktree" ? ui.icons().worktree : ui.icons().branch} ${truncateText(branchBadge()!, 16)}`}
+            </text>
+          </Show>
+
+          <Show when={ui.environmentIds().length > 1 && envLabel() && paneWidth() >= 96}>
+            <text fg={c().textMuted} flexShrink={0} wrapMode="none">
+              {`${ui.icons().server} ${truncateText(envLabel(), 12)}`}
+            </text>
+          </Show>
+
+          <text
+            fg={c().accent}
+            flexShrink={0}
+            wrapMode="none"
+            onMouseDown={() => void ui.dispatchCommand("modelPicker.toggle")}
+          >
+            {`${ui.icons().model} ${truncateText(activeModelLabel(), paneWidth() < 70 ? 14 : 22)}`}
+          </text>
+
+          <Show when={activeEffortLabel() && paneWidth() >= 66}>
             <text
               fg={c().textMuted}
               flexShrink={0}
+              wrapMode="none"
               onMouseDown={() => void ui.dispatchCommand("composer.effort")}
             >
               {`${ui.icons().effort} ${activeEffortLabel()}`}
             </text>
+          </Show>
+
+          <Show when={paneWidth() >= 84}>
+            <text
+              fg={
+                ui.appState.interactionMode() === "plan"
+                  ? ui.theme().semantic.indigo
+                  : c().textMuted
+              }
+              flexShrink={0}
+              wrapMode="none"
+              onMouseDown={() => void ui.dispatchCommand("composer.mode")}
+            >
+              {ui.appState.interactionMode() === "plan"
+                ? `${ui.icons().plan} plan`
+                : ui.appState.runtimeMode()}
+            </text>
+          </Show>
+        </box>
+
+        {/* Right: Live Braille Spinner + Elapsed Timer / Queue / Stash / Action */}
+        <box flexDirection="row" gap={1} flexShrink={0} paddingRight={1}>
+          <Show when={ui.appState.stashes().length > 0}>
             <text
               fg={c().textMuted}
               flexShrink={0}
-              onMouseDown={() => void ui.dispatchCommand("composer.mode")}
+              wrapMode="none"
+              onMouseDown={() => void ui.surfaceManager.openOverlay({ kind: "stash-picker" })}
             >
-              {`${ui.icons().shield} ${ui.appState.runtimeMode()}`}
+              {`${ui.icons().stash}${ui.appState.stashes().length}`}
             </text>
+          </Show>
+          <Show when={(queueWorkflow()?.queuedRuns.length ?? 0) > 0}>
+            <text fg={c().warning} flexShrink={0} wrapMode="none">
+              {`${ui.icons().queued}${queueWorkflow()!.queuedRuns.length}`}
+            </text>
+          </Show>
+          <Show when={checkpoints().length > 0 && paneWidth() >= 88}>
             <text
-              fg={ui.appState.interactionMode() === "plan" ? ui.theme().semantic.indigo : c().textMuted}
+              fg={c().textMuted}
               flexShrink={0}
-              onMouseDown={() => {
-                const next = ui.appState.interactionMode() === "plan" ? "default" : "plan";
-                ui.appState.setInteractionMode(next);
-                const ref = threadRef();
-                if (ref) {
-                  void runAtomCommand(
-                    ui.runtime.registry,
-                    ui.runtime.atoms.threadCommands.setInteractionMode,
-                    { environmentId: ref.environmentId, input: { threadId: ref.threadId, interactionMode: next } },
-                  );
-                }
-              }}
+              wrapMode="none"
+              onMouseDown={() => void ui.dispatchCommand("thread.undo")}
             >
-              {ui.appState.interactionMode() === "plan" ? `[${ui.icons().plan} Plan]` : "[Default]"}
+              {`${ui.icons().checkpoint}${checkpoints().length}`}
             </text>
-            <Show when={ui.appState.stashes().length > 0}>
+          </Show>
+          <Show
+            when={isRunning()}
+            fallback={
               <text
                 fg={c().textMuted}
                 flexShrink={0}
-                onMouseDown={() => void ui.surfaceManager.openOverlay({ kind: "stash-picker" })}
+                wrapMode="none"
+                onMouseDown={() => void ui.dispatchCommand("keymap.open")}
               >
-                {`${ui.icons().stash} ${ui.appState.stashes().length}`}
+                {paneWidth() >= 72 ? "Space leader · ? help" : "? help"}
               </text>
-            </Show>
-          </box>
-
-          <box flexDirection="row" gap={2} flexShrink={0}>
-            <Show when={isRunning()}>
-              <text fg={c().error} onMouseDown={() => void ui.dispatchCommand("thread.stop")}>
-                <strong>{`${ui.icons().stop} Stop`}</strong>
-              </text>
-            </Show>
-            <text fg={c().accent} onMouseDown={() => void handleSubmitPrompt()}>
-              <strong>{isRunning() ? `${ui.icons().queued} Queue` : `${ui.icons().send} Send`}</strong>
+            }
+          >
+            <text
+              fg={ui.theme().semantic.info}
+              flexShrink={0}
+              wrapMode="none"
+              onMouseDown={() => void ui.dispatchCommand("thread.stop")}
+            >
+              <strong>{`${spinner()} ${elapsedLabel()}`}</strong>
             </text>
-          </box>
+          </Show>
         </box>
       </box>
-
-      {/* Bottom Workspace Context Strip (Environment · Local/Worktree · Branch · Hints) */}
-      <KeyHintsBar
-        hints={[
-          { key: "Ctrl+K", label: "Palette" },
-          { key: "Alt+M", label: "Model" },
-          { key: "Alt+X", label: ui.appState.workspaceMode() },
-          { key: "Alt+G", label: branchBadge() ? truncateText(branchBadge()!, 16) : "Branch" },
-          ...(checkpoints().length > 0 ? [{ key: "Alt+Z", label: `Undo (${checkpoints().length})` }] : []),
-        ]}
-        statusRight={`${ui.environmentLabels().get(ui.primaryEnvId()!) ?? "offline"} · mux:${ui.mux.name}`}
-      />
 
       <Show when={props.standalone}>
         <ToastStack />

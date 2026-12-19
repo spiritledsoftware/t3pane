@@ -1,12 +1,12 @@
 import { pathToFiletype } from "@opentui/core";
-import { useKeyboard } from "@opentui/solid";
+import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { GitRefName } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { truncateText, useGlobalShortcuts, useT3Ui } from "../context.tsx";
-import { KeyHintsBar, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
+import { KeyHintsBar, QuietAction, SurfaceHeader, TabStrip, ToastStack } from "../components/Primitives.tsx";
 import { parseUnifiedPatch } from "../diff/patchParser.ts";
 
 interface WorktreeItem {
@@ -46,6 +46,7 @@ function listGitWorktrees(dir: string): WorktreeItem[] {
 
 export function DiffSurface(props: { readonly focused?: boolean; readonly standalone?: boolean }) {
   const ui = useT3Ui();
+  const dims = useTerminalDimensions();
   const c = () => ui.theme().colors;
   const isFocused = () => props.standalone || props.focused === true;
 
@@ -289,6 +290,7 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
 
   useKeyboard((key) => {
     if (!isFocused() || ui.appState.overlay().kind !== "none") return;
+    if (ui.appState.leaderPrefix() !== null) return;
 
     if (newBranchOpen() !== "none") {
       if (key.name === "escape") {
@@ -392,6 +394,12 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
     } else if (key.name === "c" && activeFile()) {
       key.preventDefault();
       setCommentOpen(true);
+    } else if (key.name === "e" && activeFile()) {
+      key.preventDefault();
+      const f = activeFile()!;
+      const firstLine =
+        f.lines.find((l) => l.kind === "added" || l.kind === "deleted")?.newLine ?? undefined;
+      void ui.openFileInEditor(f.path, firstLine);
     } else if (key.name === "m") {
       key.preventDefault();
       setCommitOpen(true);
@@ -417,54 +425,48 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
         subtitle={`${files().length}f +${totals().add} -${totals().del}`}
         active={isFocused()}
         right={
-          <box flexDirection="row" gap={1} flexShrink={0}>
-            <text
-              fg={ui.appState.diffScope() === "branch" ? c().accent : c().textMuted}
-              onMouseDown={() => ui.appState.setDiffScope("branch")}
-            >
-              [1:Branch]
-            </text>
-            <text
-              fg={ui.appState.diffScope() === "unstaged" ? c().accent : c().textMuted}
-              onMouseDown={() => ui.appState.setDiffScope("unstaged")}
-            >
-              [2:Local]
-            </text>
-            <text
-              fg={ui.appState.diffScope() === "latest" ? c().accent : c().textMuted}
-              onMouseDown={() => ui.appState.setDiffScope("latest")}
-            >
-              [3:Turn]
-            </text>
-            <text
-              fg={c().textMuted}
-              onMouseDown={() =>
+          <box flexDirection="row" gap={2} flexShrink={0}>
+            <TabStrip
+              items={[
+                { id: "branch" as const, label: "Branch", keyHint: "1" },
+                { id: "unstaged" as const, label: "Local", keyHint: "2" },
+                { id: "latest" as const, label: "Turn", keyHint: "3" },
+              ]}
+              active={ui.appState.diffScope()}
+              onSelect={(id) => ui.appState.setDiffScope(id)}
+            />
+            <QuietAction
+              label={
+                dims().width < 96
+                  ? "uni"
+                  : ui.appState.preferences().diffLayout === "unified"
+                    ? "uni"
+                    : "spl"
+              }
+              keyHint="v"
+              onPress={() =>
                 ui.appState.updatePreferences({
                   diffLayout:
                     ui.appState.preferences().diffLayout === "unified" ? "split" : "unified",
                 })
               }
-            >
-              {`[${ui.appState.preferences().diffLayout === "unified" ? "uni" : "spl"}]`}
-            </text>
+            />
           </box>
         }
       />
 
-      {/* Git Actions Toolbar */}
+      {/* Git Actions Toolbar (quiet single-line rail, no `[Bracket]` pills) */}
       <box
         flexDirection="row"
         justifyContent="space-between"
-        height={2}
+        height={1}
         flexShrink={0}
         paddingLeft={1}
         paddingRight={1}
         backgroundColor={c().surfaceRaised}
-        border={["bottom"]}
-        borderColor={c().border}
         overflow="hidden"
       >
-        <box flexDirection="row" gap={1} flexShrink={1} overflow="hidden">
+        <box flexDirection="row" gap={2} flexShrink={1} overflow="hidden">
           <text
             fg={worktreeDrawerOpen() ? c().accent : c().textMuted}
             flexShrink={0}
@@ -476,55 +478,45 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
               14,
             )}
           </text>
-          <text
-            fg={worktreeDrawerOpen() ? c().accent : c().textMuted}
-            flexShrink={0}
-            wrapMode="none"
-            onMouseDown={() => setWorktreeDrawerOpen((v) => !v)}
-          >
-            [b:Worktrees]
-          </text>
-          <text
-            fg={c().accent}
-            flexShrink={0}
-            wrapMode="none"
-            onMouseDown={() => void runGitLocal(["add", "-A"], "Staged all")}
-          >
-            [s:Stage]
-          </text>
-          <text
-            fg={c().textMuted}
-            flexShrink={0}
-            wrapMode="none"
-            onMouseDown={() => void runGitLocal(["reset"], "Unstaged all")}
-          >
-            [u:Unstage]
-          </text>
-          <text
-            fg={c().accent}
-            flexShrink={0}
-            wrapMode="none"
-            onMouseDown={() => setCommitOpen(true)}
-          >
-            [m:Commit]
-          </text>
-          <text
-            fg={c().accent}
-            flexShrink={0}
-            wrapMode="none"
-            onMouseDown={() => void runGitLocal(["push"], "Pushed")}
-          >
-            [p:Push]
-          </text>
+          <QuietAction
+            keyHint="b"
+            label="Worktrees"
+            color={worktreeDrawerOpen() ? c().accent : c().textMuted}
+            onPress={() => setWorktreeDrawerOpen((v) => !v)}
+          />
+          <QuietAction
+            keyHint="s"
+            label="Stage"
+            color={c().accent}
+            onPress={() => void runGitLocal(["add", "-A"], "Staged all")}
+          />
+          <Show when={dims().width >= 76}>
+            <QuietAction
+              keyHint="u"
+              label="Unstage"
+              onPress={() => void runGitLocal(["reset"], "Unstaged all")}
+            />
+          </Show>
+          <QuietAction
+            keyHint="m"
+            label="Commit"
+            color={c().accent}
+            onPress={() => setCommitOpen(true)}
+          />
+          <Show when={dims().width >= 68}>
+            <QuietAction
+              keyHint="p"
+              label="Push"
+              color={c().accent}
+              onPress={() => void runGitLocal(["push"], "Pushed")}
+            />
+          </Show>
         </box>
-        <text
-          fg={c().textMuted}
-          flexShrink={0}
-          wrapMode="none"
-          onMouseDown={() => setRefreshTick((t) => t + 1)}
-        >
-          [r:Refresh]
-        </text>
+        <QuietAction
+          keyHint="r"
+          label="Refresh"
+          onPress={() => setRefreshTick((t) => t + 1)}
+        />
       </box>
 
       {/* New Branch / Worktree Prompt */}
@@ -569,24 +561,18 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
               <strong>{`Git Worktrees (${worktrees().length})`}</strong>
             </text>
             <box flexDirection="row" gap={2}>
-              <text fg={c().accent} onMouseDown={() => setNewBranchOpen("branch")}>
-                [n:New Branch]
-              </text>
-              <text fg={ui.theme().semantic.success} onMouseDown={() => setNewBranchOpen("worktree")}>
-                [W:+ Worktree]
-              </text>
-              <text
-                fg={c().error}
-                onMouseDown={() => {
+              <QuietAction keyHint="n" label="New Branch" color={c().accent} onPress={() => setNewBranchOpen("branch")} />
+              <QuietAction keyHint="W" label="+ Worktree" color={ui.theme().semantic.success} onPress={() => setNewBranchOpen("worktree")} />
+              <QuietAction
+                keyHint="D"
+                label="Remove"
+                color={c().error}
+                onPress={() => {
                   const wt = worktrees()[selectedWtIdx()];
                   if (wt) confirmRemoveWorktree(wt);
                 }}
-              >
-                [D:Remove]
-              </text>
-              <text fg={c().textMuted} onMouseDown={() => setWorktreeDrawerOpen(false)}>
-                [Esc]
-              </text>
+              />
+              <QuietAction label="Esc" onPress={() => setWorktreeDrawerOpen(false)} />
             </box>
           </box>
           <For each={worktrees()}>
@@ -731,7 +717,7 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
               <box flexDirection="column" width="100%" padding={1}>
                 <diff
                   diff={file().rawPatch}
-                  view={ui.appState.preferences().diffLayout}
+                  view={dims().width < 96 ? "unified" : ui.appState.preferences().diffLayout}
                   filetype={activeFiletype()}
                   syntaxStyle={ui.syntaxStyle()}
                   showLineNumbers={true}
@@ -749,11 +735,10 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
       <KeyHintsBar
         hints={[
           { key: "j/k", label: "File" },
+          { key: "e", label: "$EDITOR" },
           { key: "b", label: "Worktrees" },
-          { key: "v", label: "Unified/Split" },
-          { key: "w", label: "Whitespace" },
+          { key: "v", label: "Uni/Split" },
           { key: "c", label: "Comment" },
-          { key: "Alt+W", label: "Close" },
         ]}
       />
 

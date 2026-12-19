@@ -9,7 +9,7 @@ import { AsyncResult } from "effect/reactivity";
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { formatRelativeTime, truncateText, useGlobalShortcuts, useT3Ui } from "../context.tsx";
-import { KeyHintsBar, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
+import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
 
 function formatSchedule(schedule: ScheduledTaskSchedule): string {
   switch (schedule.type) {
@@ -170,6 +170,7 @@ export function ScheduledTasksSurface(props: {
 
   useKeyboard((key) => {
     if (!isFocused() || ui.appState.overlay().kind !== "none") return;
+    if (ui.appState.leaderPrefix() !== null) return;
 
     if (createOpen()) {
       if (key.name === "escape") {
@@ -354,15 +355,24 @@ export function ScheduledTasksSurface(props: {
                     <strong>{task().title}</strong>
                   </text>
                   <box flexDirection="row" gap={2}>
-                    <text fg={c().accent} onMouseDown={() => void toggleEnabled(task())}>
-                      {task().enabled ? "[e:Pause]" : "[e:Enable]"}
-                    </text>
-                    <text fg={ui.theme().semantic.success} onMouseDown={() => void runNow(task())}>
-                      [r:Run Now]
-                    </text>
-                    <text fg={c().error} onMouseDown={() => deleteTask(task())}>
-                      [d:Delete]
-                    </text>
+                    <QuietAction
+                      keyHint="e"
+                      label={task().enabled ? "Pause" : "Enable"}
+                      color={c().accent}
+                      onPress={() => void toggleEnabled(task())}
+                    />
+                    <QuietAction
+                      keyHint="r"
+                      label="Run"
+                      color={ui.theme().semantic.success}
+                      onPress={() => void runNow(task())}
+                    />
+                    <QuietAction
+                      keyHint="d"
+                      label="Delete"
+                      color={c().error}
+                      onPress={() => deleteTask(task())}
+                    />
                   </box>
                 </box>
 
@@ -377,44 +387,33 @@ export function ScheduledTasksSurface(props: {
                 </text>
 
                 <Show when={task().threadId}>
-                  <text
-                    fg={c().accent}
-                    onMouseDown={() => {
+                  <QuietAction
+                    keyHint="t"
+                    label={`Open Bound Thread ${task().threadId!.slice(0, 12)}`}
+                    color={c().accent}
+                    bold={true}
+                    onPress={() => {
                       const e = envId();
                       if (e && task().threadId) {
                         ui.appState.selectThread(e, task().threadId!);
                         void ui.surfaceManager.openSurface("thread");
                       }
                     }}
-                  >
-                    <strong>{`[t: Open Bound Thread ${task().threadId!.slice(0, 12)}]`}</strong>
-                  </text>
+                  />
                 </Show>
 
                 <Show when={task().lastRunError}>
-                  <box
-                    border={true}
-                    borderStyle="rounded"
-                    borderColor={c().error}
-                    paddingLeft={1}
-                    paddingRight={1}
-                  >
+                  <RailBlock railColor={c().error} bg={c().errorSurface}>
                     <text fg={c().error}>{`Last Error: ${task().lastRunError}`}</text>
-                  </box>
+                  </RailBlock>
                 </Show>
 
-                <box
-                  flexDirection="column"
-                  border={true}
-                  borderStyle="rounded"
-                  borderColor={c().border}
-                  padding={1}
-                >
+                <RailBlock railColor={c().border}>
                   <text fg={c().textMuted}>
                     <strong>Prompt</strong>
                   </text>
                   <markdown content={task().prompt} syntaxStyle={ui.syntaxStyle()} conceal={false} />
-                </box>
+                </RailBlock>
               </box>
             )}
           </Show>

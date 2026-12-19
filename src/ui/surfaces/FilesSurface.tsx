@@ -1,15 +1,14 @@
 import { pathToFiletype } from "@opentui/core";
-import { useKeyboard } from "@opentui/solid";
-import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { AsyncResult } from "effect/reactivity";
-import path from "node:path";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { truncateText, useGlobalShortcuts, useT3Ui } from "../context.tsx";
-import { KeyHintsBar, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
+import { KeyHintsBar, QuietAction, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
 
 export function FilesSurface(props: { readonly focused?: boolean; readonly standalone?: boolean }) {
   const ui = useT3Ui();
+  const dims = useTerminalDimensions();
   const c = () => ui.theme().colors;
   const isFocused = () => props.standalone || props.focused === true;
 
@@ -87,6 +86,7 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
 
   useKeyboard((key) => {
     if (!isFocused() || ui.appState.overlay().kind !== "none") return;
+    if (ui.appState.leaderPrefix() !== null) return;
 
     if (filterFocused()) {
       if (key.name === "escape" || key.name === "return") {
@@ -118,16 +118,10 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
         ui.appState.pushToast(`Attached @${rel} to composer`, "success");
       }
     } else if (key.name === "e") {
-      const e = envId();
-      const dir = cwd();
       const rel = activeFilePath();
-      if (e && dir) {
-        const editor = ui.activeServerConfig()?.availableEditors[0] ?? "zed";
-        void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.shellCommands.openInEditor, {
-          environmentId: e,
-          input: { cwd: rel ? path.join(dir, rel) : dir, editor },
-        });
-        ui.appState.pushToast("Opened in editor", "info");
+      if (rel) {
+        key.preventDefault();
+        void ui.openFileInEditor(rel);
       }
     }
   });
@@ -140,24 +134,24 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
         active={isFocused()}
         right={
           <box flexDirection="row" gap={2}>
-            <text
-              fg={c().accent}
-              onMouseDown={() => void ui.surfaceManager.openOverlay({ kind: "content-search" })}
-            >
-              [Search Contents]
-            </text>
+            <QuietAction
+              label="grep"
+              keyHint="SPC /"
+              color={c().accent}
+              onPress={() => void ui.surfaceManager.openOverlay({ kind: "content-search" })}
+            />
             <text fg={c().textMuted} onMouseDown={() => void ui.dispatchCommand("rightPanel.close")}>
-              {`[${ui.icons().close}]`}
+              {ui.icons().close}
             </text>
           </box>
         }
       />
 
       <box flexDirection="row" flexGrow={1} width="100%">
-        {/* Left File Tree */}
+        {/* Left File Tree (auto-narrows on small panes) */}
         <box
           flexDirection="column"
-          width={30}
+          width={dims().width < 76 ? 22 : 30}
           height="100%"
           border={["right"]}
           borderColor={c().border}

@@ -37,13 +37,16 @@ export type SurfaceKind =
 export type OverlayMode =
   | { readonly kind: "none" }
   | { readonly kind: "command-palette"; readonly initialQuery?: string }
+  | { readonly kind: "thread-switcher" }
   | { readonly kind: "file-picker" }
   | { readonly kind: "content-search" }
+  | { readonly kind: "pr-picker" }
   | { readonly kind: "model-picker" }
   | { readonly kind: "effort-picker" }
   | { readonly kind: "branch-picker" }
   | { readonly kind: "stash-picker" }
   | { readonly kind: "theme-picker" }
+  | { readonly kind: "keymap-cheatsheet" }
   | { readonly kind: "add-project" }
   | { readonly kind: "handoff"; readonly environmentId: EnvironmentId; readonly threadId: ThreadId }
   | { readonly kind: "thread-context-menu"; readonly environmentId: EnvironmentId; readonly threadId: ThreadId }
@@ -212,8 +215,12 @@ export function createAppState() {
   const [selectedFilePath, setSelectedFilePath] = createSignal<string | null>(null);
   const [diffScope, setDiffScope] = createSignal<"branch" | "unstaged" | "latest">("branch");
 
-  // Overlays & toasts
+  // Overlays, leader-key state, & toasts
   const [overlay, setOverlay] = createSignal<OverlayMode>({ kind: "none" });
+  const [leaderPrefix, setLeaderPrefix] = createSignal<"space" | "g" | null>(null);
+  const [threadMode, setThreadMode] = createSignal<"normal" | "insert">("insert");
+  const [scrollTopTick, setScrollTopTick] = createSignal(0);
+  const [goFileTick, setGoFileTick] = createSignal(0);
   const [toasts, setToasts] = createSignal<ReadonlyArray<ToastNotice>>([]);
 
   const pushToast = (message: string, level: ToastNotice["level"] = "info") => {
@@ -415,6 +422,14 @@ export function createAppState() {
     setDiffScope,
     overlay,
     setOverlay,
+    leaderPrefix,
+    setLeaderPrefix,
+    threadMode,
+    setThreadMode,
+    scrollTopTick,
+    setScrollTopTick,
+    goFileTick,
+    setGoFileTick,
     toasts,
     pushToast,
   };

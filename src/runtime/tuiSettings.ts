@@ -2,13 +2,28 @@ import fs from "node:fs";
 import path from "node:path";
 import { getTuiSettingsPath, writeFileAtomicSecure } from "./paths.ts";
 
+export type CompactChromeMode = "auto" | "always" | "never";
+
 export interface TuiSettings {
   readonly nerdFontIcons: boolean;
+  readonly transparentBackground: boolean;
+  readonly compactChrome: CompactChromeMode;
+  readonly ansiColors: boolean;
 }
 
 export const DEFAULT_TUI_SETTINGS: TuiSettings = {
   nerdFontIcons: false,
+  transparentBackground: false,
+  compactChrome: "auto",
+  ansiColors: false,
 };
+
+function parseCompactChrome(raw: unknown): CompactChromeMode {
+  if (raw === "auto" || raw === "always" || raw === "never") return raw;
+  if (raw === true) return "always";
+  if (raw === false) return "never";
+  return DEFAULT_TUI_SETTINGS.compactChrome;
+}
 
 function parseTuiSettingsObject(raw: unknown): TuiSettings {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
@@ -17,8 +32,22 @@ function parseTuiSettingsObject(raw: unknown): TuiSettings {
   const obj = raw as Record<string, unknown>;
   const rawNerd =
     obj.nerdFontIcons ?? obj.nerd_font_icons ?? obj.nerdFonts ?? obj.nerd_fonts;
+  const rawTransparent =
+    obj.transparentBackground ??
+    obj.transparent_background ??
+    obj.transparent ??
+    obj.transparentBg;
+  const rawCompact = obj.compactChrome ?? obj.compact_chrome;
+  const rawAnsi = obj.ansiColors ?? obj.ansi_colors ?? obj.ansiPalette;
+
   return {
     nerdFontIcons: typeof rawNerd === "boolean" ? rawNerd : DEFAULT_TUI_SETTINGS.nerdFontIcons,
+    transparentBackground:
+      typeof rawTransparent === "boolean"
+        ? rawTransparent
+        : DEFAULT_TUI_SETTINGS.transparentBackground,
+    compactChrome: parseCompactChrome(rawCompact),
+    ansiColors: typeof rawAnsi === "boolean" ? rawAnsi : DEFAULT_TUI_SETTINGS.ansiColors,
   };
 }
 
@@ -76,9 +105,19 @@ export function saveTuiSettings(
   delete existingObj.nerd_font_icons;
   delete existingObj.nerdFonts;
   delete existingObj.nerd_fonts;
+  delete existingObj.transparent_background;
+  delete existingObj.transparent;
+  delete existingObj.transparentBg;
+  delete existingObj.compact_chrome;
+  delete existingObj.ansi_colors;
+  delete existingObj.ansiPalette;
+
   const toWrite = {
     ...existingObj,
     nerdFontIcons: next.nerdFontIcons,
+    transparentBackground: next.transparentBackground,
+    compactChrome: next.compactChrome,
+    ansiColors: next.ansiColors,
   };
 
   writeFileAtomicSecure(filePath, `${JSON.stringify(toWrite, null, 2)}\n`, 0o600);

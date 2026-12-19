@@ -1,4 +1,10 @@
-import { SyntaxStyle, type CliRenderer, type StyleDefinitionInput } from "@opentui/core";
+import {
+  RGBA,
+  SyntaxStyle,
+  type CliRenderer,
+  type ColorInput,
+  type StyleDefinitionInput,
+} from "@opentui/core";
 import {
   BUILT_IN_THEMES,
   T3_CODE_DARK_THEME_COLORS,
@@ -11,22 +17,29 @@ import {
 } from "@t3tools/shared/themePalettes";
 import { formatHex, parse } from "culori";
 
+export interface ResolveThemeOptions {
+  readonly transparentBackground?: boolean;
+  readonly ansiColors?: boolean;
+}
+
 export interface ResolvedTuiTheme {
   readonly id: string;
   readonly label: string;
   readonly appearance: ThemeAppearance;
-  readonly colors: Readonly<Record<ThemeColorRole, string>>;
+  readonly transparentBackground: boolean;
+  readonly ansiColors: boolean;
+  readonly colors: Readonly<Record<ThemeColorRole, ColorInput>>;
   readonly semantic: {
-    readonly success: string;
-    readonly info: string;
-    readonly indigo: string;
-    readonly guest: string;
-    readonly diffAddBg: string;
-    readonly diffAddFg: string;
-    readonly diffRemoveBg: string;
-    readonly diffRemoveFg: string;
-    readonly selectionBg: string;
-    readonly selectionFg: string;
+    readonly success: ColorInput;
+    readonly info: ColorInput;
+    readonly indigo: ColorInput;
+    readonly guest: ColorInput;
+    readonly diffAddBg: ColorInput;
+    readonly diffAddFg: ColorInput;
+    readonly diffRemoveBg: ColorInput;
+    readonly diffRemoveFg: ColorInput;
+    readonly selectionBg: ColorInput;
+    readonly selectionFg: ColorInput;
   };
 }
 
@@ -62,11 +75,114 @@ export function listAvailableThemes(
   return result;
 }
 
+/**
+ * Maps T3 Code color roles directly onto ANSI-16 indexed terminal colors
+ * (`RGBA.fromIndex(0..15)` + default fg/bg) so the TUI inherits the user's
+ * terminal emulator palette natively.
+ */
+function buildAnsi16Theme(
+  appearance: ThemeAppearance,
+  transparentBackground: boolean,
+): ResolvedTuiTheme {
+  const isDark = appearance === "dark";
+  const fg = RGBA.defaultForeground();
+  const bg: ColorInput = transparentBackground ? "transparent" : RGBA.defaultBackground();
+  const black = RGBA.fromIndex(0);
+  const red = RGBA.fromIndex(1);
+  const green = RGBA.fromIndex(2);
+  const yellow = RGBA.fromIndex(3);
+  const blue = RGBA.fromIndex(4);
+  const magenta = RGBA.fromIndex(5);
+  const cyan = RGBA.fromIndex(6);
+  const white = RGBA.fromIndex(7);
+  const brightBlack = RGBA.fromIndex(8);
+  const brightRed = RGBA.fromIndex(9);
+  const brightGreen = RGBA.fromIndex(10);
+  const brightYellow = RGBA.fromIndex(11);
+  const brightBlue = RGBA.fromIndex(12);
+  const brightMagenta = RGBA.fromIndex(13);
+  const brightCyan = RGBA.fromIndex(14);
+  const brightWhite = RGBA.fromIndex(15);
+
+  const subtleSurface: ColorInput = transparentBackground ? "transparent" : isDark ? black : white;
+  const raisedSurface: ColorInput = isDark ? black : white;
+  const mutedFg = brightBlack;
+  const accent = isDark ? brightBlue : blue;
+  const accentFg = isDark ? black : brightWhite;
+
+  const colors = {} as Record<ThemeColorRole, ColorInput>;
+  for (const role of THEME_COLOR_ROLES) {
+    colors[role] = fg;
+  }
+
+  colors.canvas = bg;
+  colors.surface = subtleSurface;
+  colors.surfaceRaised = raisedSurface;
+  colors.surfaceOverlay = raisedSurface;
+  colors.chrome = subtleSurface;
+  colors.toolbar = subtleSurface;
+  colors.toolbarForeground = fg;
+  colors.toolbarBorder = brightBlack;
+  colors.sidebar = bg;
+  colors.sidebarForeground = fg;
+  colors.sidebarMutedForeground = mutedFg;
+  colors.sidebarBorder = brightBlack;
+  colors.sidebarControlSurface = raisedSurface;
+  colors.sidebarRowHover = raisedSurface;
+  colors.sidebarRowActive = isDark ? black : white;
+  colors.sidebarRowSelected = isDark ? black : white;
+  colors.text = fg;
+  colors.textMuted = mutedFg;
+  colors.placeholder = mutedFg;
+  colors.border = brightBlack;
+  colors.accent = accent;
+  colors.accentSurface = isDark ? blue : cyan;
+  colors.accentSurfaceForeground = accentFg;
+  colors.warning = isDark ? brightYellow : yellow;
+  colors.warningSurface = raisedSurface;
+  colors.error = isDark ? brightRed : red;
+  colors.errorSurface = raisedSurface;
+  colors.messageSurface = raisedSurface;
+  colors.messageForeground = fg;
+  colors.codeBackground = raisedSurface;
+  colors.terminalBackground = bg;
+  colors.terminalForeground = fg;
+
+  return {
+    id: "ansi-16",
+    label: "ANSI-16 (Terminal Palette)",
+    appearance,
+    transparentBackground,
+    ansiColors: true,
+    colors,
+    semantic: {
+      success: isDark ? brightGreen : green,
+      info: isDark ? brightCyan : cyan,
+      indigo: isDark ? brightMagenta : magenta,
+      guest: isDark ? brightMagenta : magenta,
+      diffAddBg: raisedSurface,
+      diffAddFg: isDark ? brightGreen : green,
+      diffRemoveBg: raisedSurface,
+      diffRemoveFg: isDark ? brightRed : red,
+      selectionBg: isDark ? blue : cyan,
+      selectionFg: accentFg,
+    },
+  };
+}
+
 export function resolveTuiTheme(
   themeId: string,
   appearance: ThemeAppearance,
   customThemes: ReadonlyArray<ThemeDefinition> = [],
+  options: ResolveThemeOptions = {},
 ): ResolvedTuiTheme {
+  const transparentBackground = Boolean(options.transparentBackground);
+  const ansiColors = Boolean(options.ansiColors);
+
+  if (ansiColors) {
+    return buildAnsi16Theme(appearance, transparentBackground);
+  }
+
   const fallbackPalette =
     appearance === "dark" ? T3_CODE_DARK_THEME_COLORS : T3_CODE_LIGHT_THEME_COLORS;
 
@@ -85,7 +201,7 @@ export function resolveTuiTheme(
     }
   }
 
-  const colors = {} as Record<ThemeColorRole, string>;
+  const colors = {} as Record<ThemeColorRole, ColorInput>;
   for (const role of THEME_COLOR_ROLES) {
     const fallbackHex = cssColorToHex(
       fallbackPalette[role],
@@ -94,11 +210,22 @@ export function resolveTuiTheme(
     colors[role] = cssColorToHex(rawColors[role] ?? fallbackPalette[role], fallbackHex);
   }
 
+  if (transparentBackground) {
+    colors.canvas = "transparent";
+    colors.sidebar = "transparent";
+    colors.chrome = "transparent";
+    colors.toolbar = "transparent";
+    colors.surface = "transparent";
+    colors.terminalBackground = "transparent";
+  }
+
   const isDark = appearance === "dark";
   return {
     id: effectiveId,
     label,
     appearance,
+    transparentBackground,
+    ansiColors: false,
     colors,
     semantic: {
       success: isDark ? "#4ade80" : "#16a34a",
@@ -124,19 +251,55 @@ export function buildSyntaxStyleForRenderer(
   theme: ResolvedTuiTheme,
 ): SyntaxStyle {
   const isDark = theme.appearance === "dark";
+  const kwColor: ColorInput = theme.ansiColors
+    ? RGBA.fromIndex(isDark ? 13 : 5)
+    : isDark
+      ? "#c084fc"
+      : "#7c3aed";
+  const strColor: ColorInput = theme.ansiColors
+    ? RGBA.fromIndex(isDark ? 10 : 2)
+    : isDark
+      ? "#86efac"
+      : "#15803d";
+  const numColor: ColorInput = theme.ansiColors
+    ? RGBA.fromIndex(isDark ? 11 : 3)
+    : isDark
+      ? "#fbbf24"
+      : "#b45309";
+  const fnColor: ColorInput = theme.ansiColors
+    ? RGBA.fromIndex(isDark ? 12 : 4)
+    : isDark
+      ? "#60a5fa"
+      : "#1d4ed8";
+  const typeColor: ColorInput = theme.ansiColors
+    ? RGBA.fromIndex(isDark ? 14 : 6)
+    : isDark
+      ? "#2dd4bf"
+      : "#0f766e";
+  const propColor: ColorInput = theme.ansiColors
+    ? RGBA.fromIndex(isDark ? 12 : 4)
+    : isDark
+      ? "#93c5fd"
+      : "#1e40af";
+  const rawColor: ColorInput = theme.ansiColors
+    ? RGBA.fromIndex(isDark ? 13 : 5)
+    : isDark
+      ? "#f472b6"
+      : "#be185d";
+
   const styles: Record<string, StyleDefinitionInput> = {
     default: { fg: theme.colors.text },
     text: { fg: theme.colors.text },
     comment: { fg: theme.colors.textMuted, italic: true },
-    keyword: { fg: isDark ? "#c084fc" : "#7c3aed", bold: true },
-    "keyword.control": { fg: isDark ? "#c084fc" : "#7c3aed", bold: true },
-    string: { fg: isDark ? "#86efac" : "#15803d" },
-    number: { fg: isDark ? "#fbbf24" : "#b45309" },
-    boolean: { fg: isDark ? "#fbbf24" : "#b45309", bold: true },
-    function: { fg: isDark ? "#60a5fa" : "#1d4ed8" },
-    "function.method": { fg: isDark ? "#60a5fa" : "#1d4ed8" },
-    type: { fg: isDark ? "#2dd4bf" : "#0f766e" },
-    property: { fg: isDark ? "#93c5fd" : "#1e40af" },
+    keyword: { fg: kwColor, bold: true },
+    "keyword.control": { fg: kwColor, bold: true },
+    string: { fg: strColor },
+    number: { fg: numColor },
+    boolean: { fg: numColor, bold: true },
+    function: { fg: fnColor },
+    "function.method": { fg: fnColor },
+    type: { fg: typeColor },
+    property: { fg: propColor },
     variable: { fg: theme.colors.text },
     operator: { fg: theme.colors.textMuted },
     punctuation: { fg: theme.colors.textMuted },
@@ -148,8 +311,8 @@ export function buildSyntaxStyleForRenderer(
     "markup.strong": { fg: theme.colors.text, bold: true },
     "markup.italic": { fg: theme.colors.text, italic: true },
     "markup.strikethrough": { fg: theme.colors.textMuted, strikethrough: true },
-    "markup.raw": { fg: isDark ? "#f472b6" : "#be185d", bg: theme.colors.codeBackground },
-    "markup.raw.inline": { fg: isDark ? "#f472b6" : "#be185d", bg: theme.colors.codeBackground },
+    "markup.raw": { fg: rawColor, bg: theme.colors.codeBackground },
+    "markup.raw.inline": { fg: rawColor, bg: theme.colors.codeBackground },
     "markup.link": { fg: theme.semantic.info, underline: true },
     "markup.link.url": { fg: theme.colors.textMuted, underline: true },
     "markup.list": { fg: theme.colors.accent },

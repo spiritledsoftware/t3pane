@@ -2,7 +2,7 @@ import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, OrchestrationProjectShell, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js";
 import {
   formatDuration,
   formatRelativeTime,
@@ -13,7 +13,7 @@ import {
   useT3Ui,
   type ScopedThread,
 } from "../context.tsx";
-import { ToastStack } from "../components/Primitives.tsx";
+import { ToastStack, useElapsedClock, useSpinnerFrame } from "../components/Primitives.tsx";
 
 type SidebarRow =
   | { readonly kind: "header"; readonly id: string; readonly label: string; readonly count: number; readonly expanded: boolean; readonly toggle: () => void }
@@ -30,6 +30,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
   const isFocused = () => props.standalone || props.focused === true;
 
   const [searchFocused, setSearchFocused] = createSignal(false);
+  const [triageFilter, setTriageFilter] = createSignal<"all" | "inbox" | "active">("all");
   const [renamingThreadId, setRenamingThreadId] = createSignal<ThreadId | null>(null);
   const [renameDraft, setRenameDraft] = createSignal("");
   const [cursorIndex, setCursorIndex] = createSignal(0);
@@ -38,16 +39,61 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     useGlobalShortcuts({ inEditor: () => searchFocused() || renamingThreadId() !== null });
   }
 
+  // React to global `gg` scroll-top chord
+  createEffect(
+    on(
+      () => ui.appState.scrollTopTick(),
+      (tick) => {
+        if (tick === 0 || !isFocused() || searchFocused() || renamingThreadId() !== null) return;
+        setCursorIndex(0);
+      },
+    ),
+  );
+
+  const anyRunningThread = createMemo(() =>
+    ui
+      .allThreads()
+      .some(
+        (t) =>
+          Boolean(t.thread.activeRunId) ||
+          t.thread.status === "running" ||
+          t.thread.status === "starting" ||
+          t.thread.status === "preparing",
+      ),
+  );
+  const spinner = useSpinnerFrame(anyRunningThread);
+  const nowClock = useElapsedClock(anyRunningThread);
+
   const filteredThreads = createMemo<ReadonlyArray<ScopedThread>>(() => {
     const query = ui.appState.sidebarSearch().trim().toLowerCase();
     const projectFilter = ui.appState.selectedProjectId();
     const envFilter = ui.appState.selectedEnvFilter();
+    const triage = triageFilter();
 
     return ui
       .allThreads()
       .filter((entry) => {
         if (projectFilter && entry.thread.projectId !== projectFilter) return false;
         if (envFilter && entry.environmentId !== envFilter) return false;
+        if (triage === "inbox") {
+          const settled = Boolean(
+            entry.thread.settledAt || entry.thread.settledOverride === "settled",
+          );
+          const snoozed = Boolean(
+            entry.thread.snoozedUntil && DateTime.toEpochMillis(entry.thread.snoozedUntil) > Date.now(),
+          );
+          if (settled || snoozed) return false;
+        } else if (triage === "active") {
+          const running = Boolean(
+            entry.thread.activeRunId ||
+              entry.thread.status === "running" ||
+              entry.thread.status === "starting" ||
+              entry.thread.status === "preparing" ||
+              entry.thread.pendingRuntimeRequest ||
+              entry.thread.hasActionableProposedPlan,
+          );
+          if (!running) return false;
+        }
         if (query) {
           const title = entry.thread.title.toLowerCase();
           const proj = entry.project?.title.toLowerCase() ?? "";
@@ -346,7 +392,9 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
         return;
       case "thread":
         ui.appState.selectThread(row.item.environmentId, row.item.thread.id);
-        if (!ui.surfaceManager.isNativeSplitMode) {
+        if (ui.surfaceManager.isNativeSplitMode) {
+          void ui.surfaceManager.focusSurface("main-thread");
+        } else {
           ui.appState.setFocusedRegion("main");
         }
         return;
@@ -371,6 +419,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
 
   useKeyboard((key) => {
     if (!isFocused() || ui.appState.overlay().kind !== "none") return;
+    if (ui.appState.leaderPrefix() !== null) return;
 
     if (renamingThreadId() !== null) {
       if (key.name === "escape") {
@@ -390,7 +439,15 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
         if (ui.appState.sidebarSearch().length > 0) {
           ui.appState.setSidebarSearch("");
         }
-      } else if (key.name === "return" || key.name === "down") {
+      } else if (key.name === "return") {
+        key.preventDefault();
+        setSearchFocused(false);
+        // Open top matching thread immediately on Enter
+        const firstThreadRow = rows().find((r) => r.kind === "thread");
+        if (firstThreadRow) {
+          activateRow(firstThreadRow);
+        }
+      } else if (key.name === "down") {
         key.preventDefault();
         setSearchFocused(false);
       }
@@ -408,20 +465,28 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
       setCursorIndex((i) => Math.max(0, i - 1));
       return;
     }
-    if (key.name === "g" && !key.shift) {
-      key.preventDefault();
-      setCursorIndex(0);
-      return;
-    }
     if (key.name === "g" && key.shift) {
       key.preventDefault();
       if (total > 0) setCursorIndex(total - 1);
       return;
     }
-    if (key.name === "return" || key.name === "space") {
+    if (key.name === "return") {
       key.preventDefault();
       activateRow(selectedRow());
       return;
+    }
+    // 1–9 quick-jump directly to pinned/recent numbered threads
+    if (!key.ctrl && !key.option && !key.meta && /^[1-9]$/.test(key.name)) {
+      const targetNum = Number(key.name);
+      const jumpIdx = rows().findIndex(
+        (r) => r.kind === "thread" && r.jumpIndex === targetNum,
+      );
+      if (jumpIdx >= 0) {
+        key.preventDefault();
+        setCursorIndex(jumpIdx);
+        activateRow(rows()[jumpIdx]);
+        return;
+      }
     }
     if (key.name === "/") {
       key.preventDefault();
@@ -435,8 +500,21 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
       ui.appState.pushToast(next ? "Sidebar: Project folders" : "Sidebar: Inbox shelves", "info");
       return;
     }
-    if (key.name === "f" && !key.ctrl && !key.option) {
-      // Cycle project scope filter
+    if (key.name === "f" && !key.ctrl && !key.option && !key.shift) {
+      // Cycle inbox / all / active triage filter
+      key.preventDefault();
+      const order: ReadonlyArray<"all" | "inbox" | "active"> = ["all", "inbox", "active"];
+      const next = order[(order.indexOf(triageFilter()) + 1) % order.length]!;
+      setTriageFilter(next);
+      setCursorIndex(0);
+      ui.appState.pushToast(
+        `Filter: ${next === "all" ? "All" : next === "inbox" ? "Inbox" : "Active"}`,
+        "info",
+      );
+      return;
+    }
+    if (key.name === "f" && key.shift && !key.ctrl && !key.option) {
+      // Shift+F cycles project scope filter
       key.preventDefault();
       const projects = ui.allProjects();
       const cur = ui.appState.selectedProjectId();
@@ -493,7 +571,8 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
       });
       return;
     }
-    if (key.name === "s" && !key.ctrl && !key.option) {
+    // `x` settle-and-advance (single-key inbox triage!)
+    if (key.name === "x" && !key.ctrl && !key.option) {
       key.preventDefault();
       const settled = Boolean(thread.settledAt || thread.settledOverride === "settled");
       void runAtomCommand(
@@ -504,7 +583,16 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
           input: settled ? { threadId: thread.id, reason: "user" as const } : { threadId: thread.id },
         } as never,
       );
-      ui.appState.pushToast(settled ? "Thread reopened" : "Thread settled", "success");
+      // Advance selection smoothly to the next thread row
+      const nextThreadIdx = rows().findIndex((r, i) => i > cursorIndex() && r.kind === "thread");
+      if (nextThreadIdx >= 0) {
+        setCursorIndex(nextThreadIdx);
+        const nextRow = rows()[nextThreadIdx];
+        if (nextRow?.kind === "thread") {
+          ui.appState.selectThread(nextRow.item.environmentId, nextRow.item.thread.id, false);
+        }
+      }
+      ui.appState.pushToast(settled ? "Thread reopened" : "Settled & advanced", "success");
       return;
     }
     if (key.name === "p" && !key.ctrl && !key.option) {
@@ -518,7 +606,8 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
       ui.appState.pushToast(pinned ? "Unpinned" : "Pinned", "info");
       return;
     }
-    if (key.name === "z" && !key.ctrl && !key.option) {
+    // `s` (or `z`) snooze / wake 1 hour
+    if ((key.name === "s" || key.name === "z") && !key.ctrl && !key.option) {
       key.preventDefault();
       const snoozed = Boolean(thread.snoozedUntil && DateTime.toEpochMillis(thread.snoozedUntil) > Date.now());
       if (snoozed) {
@@ -533,7 +622,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
           environmentId,
           input: { threadId: thread.id, snoozedUntil: until },
         });
-        ui.appState.pushToast("Snoozed for 1 hour", "info");
+        ui.appState.pushToast("Snoozed 1h", "info");
       }
       return;
     }
@@ -588,7 +677,9 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     }
   });
 
-  const width = () => Math.max(24, props.standalone ? dims().width : 30);
+  const width = () => Math.max(20, props.standalone ? dims().width : dims().width < 90 ? 24 : 30);
+  const narrow = () => width() < 28;
+  const shortPane = () => ui.compactChrome() && dims().height < 16;
   const activeFilterProject = createMemo(() => {
     const pid = ui.appState.selectedProjectId();
     return pid ? ui.allProjects().find((p) => p.project.id === pid)?.project.title ?? "Project" : "All projects";
@@ -675,7 +766,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
         </Show>
       </box>
 
-      {/* Project Scope & Mode Strip */}
+      {/* Project Scope & Triage Filter Strip (no `[Bracket]` pills) */}
       <box
         flexDirection="row"
         justifyContent="space-between"
@@ -686,6 +777,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
       >
         <text
           fg={ui.appState.selectedProjectId() ? c().accent : c().sidebarMutedForeground}
+          wrapMode="none"
           onMouseDown={() => {
             const projects = ui.allProjects();
             const cur = ui.appState.selectedProjectId();
@@ -693,18 +785,33 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
             ui.appState.setSelectedProjectId(projects[idx + 1]?.project.id ?? null);
           }}
         >
-          {truncateText(`${ui.icons().projects} ${activeFilterProject()}`, width() - 10)}
+          {truncateText(`${ui.icons().projects} ${activeFilterProject()}`, Math.max(8, width() - 12))}
         </text>
-        <text
-          fg={ui.appState.preferences().boringSidebar ? c().accent : c().sidebarMutedForeground}
-          onMouseDown={() =>
-            ui.appState.updatePreferences({
-              boringSidebar: !ui.appState.preferences().boringSidebar,
-            })
-          }
-        >
-          {ui.appState.preferences().boringSidebar ? "[Dirs]" : "[Inbox]"}
-        </text>
+        <box flexDirection="row" gap={1} flexShrink={0}>
+          <text
+            fg={triageFilter() !== "all" ? c().accent : c().sidebarMutedForeground}
+            wrapMode="none"
+            onMouseDown={() => {
+              const order: ReadonlyArray<"all" | "inbox" | "active"> = ["all", "inbox", "active"];
+              setTriageFilter(order[(order.indexOf(triageFilter()) + 1) % order.length]!);
+            }}
+          >
+            {triageFilter()}
+          </text>
+          <Show when={!narrow()}>
+            <text
+              fg={ui.appState.preferences().boringSidebar ? c().accent : c().sidebarMutedForeground}
+              wrapMode="none"
+              onMouseDown={() =>
+                ui.appState.updatePreferences({
+                  boringSidebar: !ui.appState.preferences().boringSidebar,
+                })
+              }
+            >
+              {ui.appState.preferences().boringSidebar ? "dirs" : "shelves"}
+            </text>
+          </Show>
+        </box>
       </box>
 
       {/* Multi-Environment Filter Strip (shown automatically when >1 environment connected) */}
@@ -719,6 +826,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
         >
           <text
             fg={ui.appState.selectedEnvFilter() ? c().accent : c().sidebarMutedForeground}
+            wrapMode="none"
             onMouseDown={() => {
               const envs = ui.environmentIds();
               const cur = ui.appState.selectedEnvFilter();
@@ -726,9 +834,9 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
               ui.appState.setSelectedEnvFilter(envs[idx + 1] ?? null);
             }}
           >
-            {truncateText(`${ui.icons().server} Env: ${activeFilterEnvLabel()}`, width() - 6)}
+            {truncateText(`${ui.icons().server} ${activeFilterEnvLabel()}`, Math.max(8, width() - 6))}
           </text>
-          <text fg={c().textMuted}>[e]</text>
+          <text fg={c().textMuted}>e</text>
         </box>
       </Show>
 
@@ -833,9 +941,16 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
                 );
               }
 
-              // Thread Row matching stock T3 Code density & badges
+              // Thread Row matching stock T3 Code density & badges with live Braille spinner
               const item = row.item;
               const isActive = () => ui.appState.activeThread()?.threadId === item.thread.id;
+              const isThreadRunning = () =>
+                Boolean(
+                  item.thread.activeRunId ||
+                    item.thread.status === "running" ||
+                    item.thread.status === "starting" ||
+                    item.thread.status === "preparing",
+                );
               const badge = createMemo(() => resolveThreadStatusBadge(item.thread, ui.icons()));
               const prCount = () =>
                 item.thread.pullRequests?.length ??
@@ -845,8 +960,10 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
                 item.thread.branchPullRequest?.number ??
                 item.thread.pullRequests?.[0]?.number;
               const relTime = () => {
-                if (item.thread.activeRunId && item.thread.activityRunStartedAt) {
-                  return formatDuration(Date.now() - DateTime.toEpochMillis(item.thread.activityRunStartedAt));
+                if (isThreadRunning() && item.thread.activityRunStartedAt) {
+                  return formatDuration(
+                    Math.max(0, nowClock() - DateTime.toEpochMillis(item.thread.activityRunStartedAt)),
+                  );
                 }
                 return formatRelativeTime(item.thread.updatedAt);
               };
@@ -862,7 +979,9 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
                 <box
                   flexDirection="column"
                   width="100%"
-                  paddingLeft={1 + row.indent}
+                  border={isActive() || isCursor() ? ["left"] : false}
+                  borderColor={isActive() ? c().accent : c().border}
+                  paddingLeft={(isActive() || isCursor() ? 0 : 1) + row.indent}
                   paddingRight={1}
                   backgroundColor={bg()}
                   onMouseDown={() => {
@@ -870,27 +989,33 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
                     activateRow(row);
                   }}
                 >
-                  {/* Line 1: Status icon + Title + relative time */}
+                  {/* Line 1: Animated status icon + Title + relative time (drops timestamp when narrow) */}
                   <box flexDirection="row" justifyContent="space-between" width="100%" height={1}>
                     <box flexDirection="row" gap={1} flexShrink={1} overflow="hidden">
-                      <text fg={toneColor(ui.theme(), badge().tone)} flexShrink={0}>
-                        {badge().icon}
+                      <text fg={toneColor(ui.theme(), badge().tone)} flexShrink={0} wrapMode="none">
+                        {isThreadRunning() ? spinner() : badge().icon}
                       </text>
                       <Show
                         when={isRenaming()}
                         fallback={
-                          <text fg={isActive() ? c().text : c().sidebarForeground}>
+                          <text fg={isActive() ? c().text : c().sidebarForeground} wrapMode="none">
                             {isActive() ? (
                               <strong>
                                 {truncateText(
                                   `${item.thread.pinnedAt ? `${ui.icons().pinned} ` : ""}${item.thread.title}`,
-                                  Math.max(8, width() - 6 - row.indent - relTime().length),
+                                  Math.max(
+                                    8,
+                                    width() - (narrow() ? 4 : 6 + relTime().length) - row.indent,
+                                  ),
                                 )}
                               </strong>
                             ) : (
                               truncateText(
                                 `${item.thread.pinnedAt ? `${ui.icons().pinned} ` : ""}${item.thread.title}`,
-                                Math.max(8, width() - 6 - row.indent - relTime().length),
+                                Math.max(
+                                  8,
+                                  width() - (narrow() ? 4 : 6 + relTime().length) - row.indent,
+                                ),
                               )
                             )}
                           </text>
@@ -909,42 +1034,60 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
                         />
                       </Show>
                     </box>
-                    <text fg={c().sidebarMutedForeground} flexShrink={0}>
-                      {` ${relTime()}`}
-                    </text>
+                    <Show when={!narrow()}>
+                      <text fg={c().sidebarMutedForeground} flexShrink={0} wrapMode="none">
+                        {` ${relTime()}`}
+                      </text>
+                    </Show>
                   </box>
 
-                  {/* Line 2: Project · Env pill (multi-env) · Status label · PR badge · Worktree · Jump hint */}
-                  <box flexDirection="row" justifyContent="space-between" width="100%" height={1}>
-                    <box flexDirection="row" gap={1} flexShrink={1} overflow="hidden">
-                      <text fg={c().sidebarMutedForeground} wrapMode="none">
-                        {truncateText(
-                          showMultiEnvBadges()
-                            ? `${item.project?.title ?? "No project"} · ${item.environmentLabel}`
-                            : (item.project?.title ?? "No project"),
-                          Math.max(8, width() - 15),
-                        )}
-                      </text>
-                      <Show when={badge().urgent || badge().label === "Working" || badge().label === "Goal"}>
-                        <text fg={toneColor(ui.theme(), badge().tone)} flexShrink={0} wrapMode="none">
-                          {badge().label}
+                  {/* Line 2: Project · Status label · PR badge · Worktree · Jump hint (hidden on ultra-narrow panes) */}
+                  <Show when={!narrow() || badge().urgent || isThreadRunning()}>
+                    <box flexDirection="row" justifyContent="space-between" width="100%" height={1}>
+                      <box flexDirection="row" gap={1} flexShrink={1} overflow="hidden">
+                        <text fg={c().sidebarMutedForeground} wrapMode="none">
+                          {truncateText(
+                            showMultiEnvBadges()
+                              ? `${item.project?.title ?? "No project"} · ${item.environmentLabel}`
+                              : (item.project?.title ?? "No project"),
+                            Math.max(8, width() - (narrow() ? 6 : 15)),
+                          )}
                         </text>
+                        <Show
+                          when={
+                            badge().urgent ||
+                            badge().label === "Working" ||
+                            badge().label === "Goal"
+                          }
+                        >
+                          <text
+                            fg={toneColor(ui.theme(), badge().tone)}
+                            flexShrink={0}
+                            wrapMode="none"
+                          >
+                            {badge().label}
+                          </text>
+                        </Show>
+                      </box>
+                      <Show when={!narrow()}>
+                        <box flexDirection="row" gap={1} flexShrink={0}>
+                          <Show when={item.thread.worktreePath}>
+                            <text fg={c().sidebarMutedForeground}>{ui.icons().worktree}</text>
+                          </Show>
+                          <Show when={prCount() > 0}>
+                            <text fg={ui.theme().semantic.info}>
+                              {firstPrNum()
+                                ? `${ui.icons().pullRequest}#${firstPrNum()}`
+                                : `${ui.icons().pullRequest}×${prCount()}`}
+                            </text>
+                          </Show>
+                          <Show when={row.jumpIndex !== undefined}>
+                            <text fg={c().textMuted}>{`${row.jumpIndex}`}</text>
+                          </Show>
+                        </box>
                       </Show>
                     </box>
-                    <box flexDirection="row" gap={1}>
-                      <Show when={item.thread.worktreePath}>
-                        <text fg={c().sidebarMutedForeground}>{ui.icons().worktree}</text>
-                      </Show>
-                      <Show when={prCount() > 0}>
-                        <text fg={ui.theme().semantic.info}>
-                          {firstPrNum() ? `${ui.icons().pullRequest}#${firstPrNum()}` : `${ui.icons().pullRequest}×${prCount()}`}
-                        </text>
-                      </Show>
-                      <Show when={row.jumpIndex !== undefined}>
-                        <text fg={c().textMuted}>{`${row.jumpIndex}`}</text>
-                      </Show>
-                    </box>
-                  </box>
+                  </Show>
                 </box>
               );
             }}
@@ -952,34 +1095,36 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
         </Show>
       </scrollbox>
 
-      {/* Bottom Utility Navigation Rail (matches stock T3 Code footer) */}
-      <box
-        flexDirection="row"
-        justifyContent="space-around"
-        alignItems="center"
-        width="100%"
-        height={2}
-        flexShrink={0}
-        backgroundColor={c().chrome}
-        border={["top"]}
-        borderColor={c().sidebarBorder}
-      >
-        <text fg={c().sidebarMutedForeground} onMouseDown={() => void ui.dispatchCommand("settings.open")}>
-          {`${ui.icons().settings} Set`}
-        </text>
-        <text fg={c().sidebarMutedForeground} onMouseDown={() => void ui.dispatchCommand("pullRequests.open")}>
-          {`${ui.icons().pullRequest} PRs`}
-        </text>
-        <text fg={c().sidebarMutedForeground} onMouseDown={() => void ui.dispatchCommand("issues.open")}>
-          {`${ui.icons().issue} Iss`}
-        </text>
-        <text fg={c().sidebarMutedForeground} onMouseDown={() => void ui.dispatchCommand("usage.open")}>
-          {`${ui.icons().usage} Use`}
-        </text>
-        <text fg={c().sidebarMutedForeground} onMouseDown={() => void ui.dispatchCommand("workflows.open")}>
-          {`${ui.icons().workflow} Wf`}
-        </text>
-      </box>
+      {/* Bottom Utility Navigation Rail (collapses automatically on short compact panes) */}
+      <Show when={!shortPane()}>
+        <box
+          flexDirection="row"
+          justifyContent="space-around"
+          alignItems="center"
+          width="100%"
+          height={ui.compactChrome() ? 1 : 2}
+          flexShrink={0}
+          backgroundColor={ui.compactChrome() ? c().canvas : c().chrome}
+          border={ui.compactChrome() ? false : ["top"]}
+          borderColor={c().sidebarBorder}
+        >
+          <text fg={c().sidebarMutedForeground} onMouseDown={() => void ui.dispatchCommand("settings.open")}>
+            {narrow() ? ui.icons().settings : `${ui.icons().settings} Set`}
+          </text>
+          <text fg={c().sidebarMutedForeground} onMouseDown={() => void ui.dispatchCommand("pullRequests.open")}>
+            {narrow() ? ui.icons().pullRequest : `${ui.icons().pullRequest} PRs`}
+          </text>
+          <text fg={c().sidebarMutedForeground} onMouseDown={() => void ui.dispatchCommand("issues.open")}>
+            {narrow() ? ui.icons().issue : `${ui.icons().issue} Iss`}
+          </text>
+          <text fg={c().sidebarMutedForeground} onMouseDown={() => void ui.dispatchCommand("usage.open")}>
+            {narrow() ? ui.icons().usage : `${ui.icons().usage} Use`}
+          </text>
+          <text fg={c().sidebarMutedForeground} onMouseDown={() => void ui.dispatchCommand("workflows.open")}>
+            {narrow() ? ui.icons().workflow : `${ui.icons().workflow} Wf`}
+          </text>
+        </box>
+      </Show>
 
       <Show when={props.standalone}>
         <ToastStack />

@@ -6,7 +6,7 @@ import { AsyncResult } from "effect/reactivity";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { useGlobalShortcuts, useT3Ui } from "../context.tsx";
-import { KeyHintsBar, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
+import { KeyHintsBar, QuietAction, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
 import { VtScreen, keyEventToPtySequence } from "../terminal/vtScreen.ts";
 
 /**
@@ -261,23 +261,21 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
         subtitle={captureInput() ? "PTY LIVE" : "SCROLL"}
         active={isFocused()}
         right={
-          <box flexDirection="row" gap={1} flexShrink={0}>
+          <box flexDirection="row" gap={2} flexShrink={0}>
             <For each={tabs()}>
               {(id, idx) => (
                 <text
                   fg={terminalId() === id ? c().accent : c().textMuted}
                   onMouseDown={() => setTerminalId(id)}
                 >
-                  {`[${idx() + 1}]`}
+                  {terminalId() === id ? <strong>{`#${idx() + 1}`}</strong> : `#${idx() + 1}`}
                 </text>
               )}
             </For>
-            <text fg={c().accent} onMouseDown={spawnNewTab}>
-              [+]
-            </text>
-            <text
-              fg={c().textMuted}
-              onMouseDown={() => {
+            <QuietAction label={ui.icons().plus} color={c().accent} onPress={spawnNewTab} />
+            <QuietAction
+              label="clr"
+              onPress={() => {
                 const e = envId();
                 if (!e) return;
                 vt.reset();
@@ -287,25 +285,22 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
                   input: { threadId: threadId(), terminalId: terminalId() },
                 });
               }}
-            >
-              [Clr]
-            </text>
+            />
             <Show when={ui.surfaceManager.isNativeSplitMode && ui.mux.capabilities.nativeShell}>
-              <text
-                fg={c().accent}
-                onMouseDown={() =>
+              <QuietAction
+                label="native"
+                color={c().accent}
+                onPress={() =>
                   void ui.surfaceManager.openTerminal({
                     cwd: cwd(),
                     isLocalEnvironment: true,
                     title: "Shell",
                   })
                 }
-              >
-                [Native]
-              </text>
+              />
             </Show>
             <text fg={c().textMuted} onMouseDown={() => void ui.dispatchCommand("rightPanel.close")}>
-              {`[${ui.icons().close}]`}
+              {ui.icons().close}
             </text>
           </box>
         }

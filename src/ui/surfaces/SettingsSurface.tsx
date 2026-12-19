@@ -1,4 +1,5 @@
-import { useKeyboard } from "@opentui/solid";
+import type { ColorInput } from "@opentui/core";
+import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type {
   ClientServerSettingsPatch,
@@ -90,6 +91,7 @@ export function SettingsSurface(props: {
   readonly standalone?: boolean;
 }) {
   const ui = useT3Ui();
+  const dims = useTerminalDimensions();
   const c = () => ui.theme().colors;
   const isFocused = () => props.standalone || props.focused === true;
 
@@ -219,7 +221,7 @@ export function SettingsSurface(props: {
       case "general":
         return 6;
       case "appearance":
-        return themes().length + 2; // index 0 = dark/light, 1 = Nerd Font icons, 2..N = themes
+        return themes().length + 5; // 0 dark/light, 1 nerdFont, 2 transparentBg, 3 compactChrome, 4 ansiColors, 5..N themes
       case "chat":
         return 6;
       case "threads":
@@ -451,11 +453,15 @@ export function SettingsSurface(props: {
           ui.appState.updatePreferences({ appearance: next });
           ui.appState.pushToast(`Appearance: ${next}`, "info");
         } else if (idx === 1) {
-          const next = !ui.appState.tuiSettings().nerdFontIcons;
-          ui.appState.updateTuiSettings({ nerdFontIcons: next });
-          ui.appState.pushToast(`Nerd Font icons: ${next ? "ON" : "OFF"}`, "success");
+          void ui.dispatchCommand("nerdFonts.toggle");
+        } else if (idx === 2) {
+          void ui.dispatchCommand("transparentBg.toggle");
+        } else if (idx === 3) {
+          void ui.dispatchCommand("compactChrome.cycle");
+        } else if (idx === 4) {
+          void ui.dispatchCommand("ansiColors.toggle");
         } else {
-          const chosen = themes()[idx - 2];
+          const chosen = themes()[idx - 5];
           if (chosen) {
             ui.appState.updatePreferences({ themeId: chosen.id });
             ui.appState.pushToast(`Theme: ${chosen.label}`, "success");
@@ -508,6 +514,7 @@ export function SettingsSurface(props: {
 
   useKeyboard((key) => {
     if (!isFocused() || ui.appState.overlay().kind !== "none") return;
+    if (ui.appState.leaderPrefix() !== null) return;
 
     // Capturing a new keybinding chord
     if (rebindingCmd() !== null) {
@@ -711,7 +718,7 @@ export function SettingsSurface(props: {
     readonly index: number;
     readonly label: string;
     readonly valueText: string;
-    readonly valueColor?: string;
+    readonly valueColor?: ColorInput;
     readonly detail?: string;
     readonly badge?: string;
     readonly onActivate: () => void;
@@ -757,7 +764,8 @@ export function SettingsSurface(props: {
   };
 
   const boolColor = (v: boolean) => (v ? ui.theme().semantic.success : c().textMuted);
-  const boolText = (v: boolean) => (v ? "[ON]" : "[OFF]");
+  const boolText = (v: boolean) => (v ? "● on" : "○ off");
+  const navWidth = () => (dims().width < 84 ? 20 : 25);
 
   return (
     <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>
@@ -767,7 +775,7 @@ export function SettingsSurface(props: {
         active={isFocused()}
         right={
           <text fg={c().textMuted} onMouseDown={() => void ui.dispatchCommand("rightPanel.close")}>
-            {`[${ui.icons().close}]`}
+            {ui.icons().close}
           </text>
         }
       />
@@ -776,7 +784,7 @@ export function SettingsSurface(props: {
         {/* Left Section Navigation */}
         <box
           flexDirection="column"
-          width={26}
+          width={navWidth()}
           height="100%"
           border={["right"]}
           borderColor={paneFocus() === "nav" && isFocused() ? c().accent : c().border}
@@ -923,7 +931,7 @@ export function SettingsSurface(props: {
                 <SettingRow
                   index={0}
                   label="Color Appearance (Dark / Light)"
-                  valueText={prefs().appearance === "dark" ? "[Dark Mode]" : "[Light Mode]"}
+                  valueText={prefs().appearance === "dark" ? "dark" : "light"}
                   onActivate={() =>
                     ui.appState.updatePreferences({
                       appearance: prefs().appearance === "dark" ? "light" : "dark",
@@ -937,16 +945,38 @@ export function SettingsSurface(props: {
                   detail={getTuiSettingsPath()}
                   valueText={boolText(ui.appState.tuiSettings().nerdFontIcons)}
                   valueColor={boolColor(ui.appState.tuiSettings().nerdFontIcons)}
-                  onActivate={() => {
-                    const next = !ui.appState.tuiSettings().nerdFontIcons;
-                    ui.appState.updateTuiSettings({ nerdFontIcons: next });
-                    ui.appState.pushToast(`Nerd Font icons: ${next ? "ON" : "OFF"}`, "success");
-                  }}
+                  onActivate={() => void ui.dispatchCommand("nerdFonts.toggle")}
+                />
+                <SettingRow
+                  index={2}
+                  label="Transparent Terminal Background"
+                  badge="tui-settings.json"
+                  detail="Leave canvas & sidebar unset so terminal opacity/blur shines through"
+                  valueText={boolText(ui.appState.tuiSettings().transparentBackground)}
+                  valueColor={boolColor(ui.appState.tuiSettings().transparentBackground)}
+                  onActivate={() => void ui.dispatchCommand("transparentBg.toggle")}
+                />
+                <SettingRow
+                  index={3}
+                  label="Compact Pane Chrome"
+                  badge="tui-settings.json"
+                  detail="auto collapses headers/hints in mux splits & narrow panes"
+                  valueText={ui.appState.tuiSettings().compactChrome}
+                  onActivate={() => void ui.dispatchCommand("compactChrome.cycle")}
+                />
+                <SettingRow
+                  index={4}
+                  label="ANSI-16 Terminal Palette"
+                  badge="tui-settings.json"
+                  detail="Inherit your terminal emulator's native 16-color theme"
+                  valueText={boolText(ui.appState.tuiSettings().ansiColors)}
+                  valueColor={boolColor(ui.appState.tuiSettings().ansiColors)}
+                  onActivate={() => void ui.dispatchCommand("ansiColors.toggle")}
                 />
                 <For each={themes()}>
                   {(t, idx) => {
                     const active = () => prefs().themeId === t.id;
-                    const focusedRow = () => paneFocus() === "content" && contentIdx() === idx() + 2;
+                    const focusedRow = () => paneFocus() === "content" && contentIdx() === idx() + 5;
                     const preview = () => resolveTuiTheme(t.id, prefs().appearance, customEnvThemes());
                     return (
                       <box
@@ -954,13 +984,12 @@ export function SettingsSurface(props: {
                         justifyContent="space-between"
                         paddingLeft={1}
                         paddingRight={1}
-                        backgroundColor={focusedRow() || active() ? c().sidebarRowActive : c().surfaceRaised}
-                        border={true}
-                        borderStyle="rounded"
+                        backgroundColor={focusedRow() || active() ? c().sidebarRowActive : undefined}
+                        border={["left"]}
                         borderColor={focusedRow() || active() ? c().accent : c().border}
                         onMouseDown={() => {
                           setPaneFocus("content");
-                          setContentIdx(idx() + 2);
+                          setContentIdx(idx() + 5);
                           ui.appState.updatePreferences({ themeId: t.id });
                         }}
                       >
@@ -1336,7 +1365,7 @@ export function SettingsSurface(props: {
                             </strong>
                           </text>
                           <text fg={c().textMuted}>
-                            {`${entry.environmentLabel} · autoPull:${entry.project.autoPull ? "on" : "off"} [p:pin a:pull s:+script]`}
+                            {`${entry.environmentLabel} · autoPull:${entry.project.autoPull ? "on" : "off"} · p pin · a pull · s +script`}
                           </text>
                         </box>
                         <text fg={c().textMuted}>{entry.project.workspaceRoot}</text>
@@ -1596,7 +1625,7 @@ export function SettingsSurface(props: {
                   fg={c().accent}
                   onMouseDown={() => void ui.dispatchCommand("connections.open")}
                 >
-                  <strong>[Open Connections &amp; Pairing Manager]</strong>
+                  <strong>Open Connections &amp; Pairing Manager →</strong>
                 </text>
               </Match>
 

@@ -5,7 +5,7 @@ import { AsyncResult } from "effect/reactivity";
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { formatRelativeTime, truncateText, useGlobalShortcuts, useT3Ui } from "../context.tsx";
-import { KeyHintsBar, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
+import { KeyHintsBar, QuietAction, SurfaceHeader, TabStrip, ToastStack } from "../components/Primitives.tsx";
 
 export function IssuesSurface(props: { readonly focused?: boolean; readonly standalone?: boolean }) {
   const ui = useT3Ui();
@@ -109,6 +109,7 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
 
   useKeyboard((key) => {
     if (!isFocused() || ui.appState.overlay().kind !== "none") return;
+    if (ui.appState.leaderPrefix() !== null) return;
 
     if (commentOpen()) {
       if (key.name === "escape") {
@@ -157,28 +158,26 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
         subtitle={`${items().length} issue(s)`}
         active={isFocused()}
         right={
-          <box flexDirection="row" gap={1}>
-            <For each={["open", "closed", "all"] as const}>
-              {(st) => (
-                <text
-                  fg={issueState() === st ? c().accent : c().textMuted}
-                  onMouseDown={() => setIssueState(st)}
-                >
-                  {`[${st}]`}
-                </text>
-              )}
-            </For>
-            <text fg={c().border}>|</text>
-            <For each={["all", "assigned", "authored"] as const}>
-              {(inv) => (
-                <text
-                  fg={involvement() === inv ? c().accent : c().textMuted}
-                  onMouseDown={() => setInvolvement(inv)}
-                >
-                  {`[${inv}]`}
-                </text>
-              )}
-            </For>
+          <box flexDirection="row" gap={2}>
+            <TabStrip
+              items={[
+                { id: "open" as const, label: "open" },
+                { id: "closed" as const, label: "closed" },
+                { id: "all" as const, label: "all" },
+              ]}
+              active={issueState()}
+              onSelect={(st) => setIssueState(st)}
+            />
+            <text fg={c().border}>│</text>
+            <TabStrip
+              items={[
+                { id: "all" as const, label: "all" },
+                { id: "assigned" as const, label: "assigned" },
+                { id: "authored" as const, label: "authored" },
+              ]}
+              active={involvement()}
+              onSelect={(inv) => setInvolvement(inv)}
+            />
           </box>
         }
       />
@@ -290,14 +289,21 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
                     <strong>{`${iss().displayKey} · ${iss().title}`}</strong>
                   </text>
                   <box flexDirection="row" gap={2}>
-                    <text fg={ui.theme().semantic.success} onMouseDown={() => void launchThreadFromIssue()}>
-                      <strong>[t:Launch Thread]</strong>
-                    </text>
-                    <text fg={c().accent} onMouseDown={() => setCommentOpen(true)}>
-                      [c:Comment]
-                    </text>
-                    <text fg={c().accent} onMouseDown={() => ui.openExternalUrl(iss().url)}>
-                      [o:Browser]
+                    <QuietAction
+                      keyHint="t"
+                      label="Thread"
+                      color={ui.theme().semantic.success}
+                      bold={true}
+                      onPress={() => void launchThreadFromIssue()}
+                    />
+                    <QuietAction
+                      keyHint="c"
+                      label="Comment"
+                      color={c().accent}
+                      onPress={() => setCommentOpen(true)}
+                    />
+                    <text fg={ui.theme().semantic.info} onMouseDown={() => ui.openExternalUrl(iss().url)}>
+                      <a href={iss().url}>o open</a>
                     </text>
                   </box>
                 </box>

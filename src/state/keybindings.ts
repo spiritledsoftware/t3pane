@@ -43,6 +43,11 @@ export type TuiCommandId =
   | "theme.select"
   | "appearance.cycle"
   | "nerdFonts.toggle"
+  | "transparentBg.toggle"
+  | "compactChrome.cycle"
+  | "ansiColors.toggle"
+  | "zenMode.toggle"
+  | "keymap.open"
   | "session.detach"
   | "session.quit";
 

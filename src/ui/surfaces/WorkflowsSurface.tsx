@@ -3,7 +3,7 @@ import { AsyncResult } from "effect/reactivity";
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { formatRelativeTime, truncateText, useGlobalShortcuts, useT3Ui } from "../context.tsx";
-import { KeyHintsBar, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
+import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TabStrip, ToastStack } from "../components/Primitives.tsx";
 
 export function WorkflowsSurface(props: {
   readonly focused?: boolean;
@@ -62,6 +62,7 @@ export function WorkflowsSurface(props: {
 
   useKeyboard((key) => {
     if (!isFocused() || ui.appState.overlay().kind !== "none") return;
+    if (ui.appState.leaderPrefix() !== null) return;
     const list = runs();
     if (key.name === "down" || key.name === "j") {
       if (list.length > 0) setSelectedIdx((i) => Math.min(list.length - 1, i + 1));
@@ -107,20 +108,14 @@ export function WorkflowsSurface(props: {
         subtitle={`${runs().length} run(s) · ${snapshot()?.questions.length ?? 0} awaiting input`}
         active={isFocused()}
         right={
-          <box flexDirection="row" gap={1}>
-            <text
-              fg={viewMode() === "all" ? c().accent : c().textMuted}
-              onMouseDown={() => setViewMode("all")}
-            >
-              [1:All]
-            </text>
-            <text
-              fg={viewMode() === "queue" ? c().accent : c().textMuted}
-              onMouseDown={() => setViewMode("queue")}
-            >
-              [2:Needs You]
-            </text>
-          </box>
+          <TabStrip
+            items={[
+              { id: "all" as const, label: "All", keyHint: "1" },
+              { id: "queue" as const, label: "Needs You", keyHint: "2" },
+            ]}
+            active={viewMode()}
+            onSelect={(id) => setViewMode(id)}
+          />
         }
       />
 
@@ -222,18 +217,19 @@ export function WorkflowsSurface(props: {
                   </Show>
                   <Show when={linkedTid()}>
                     {(tid) => (
-                      <text
-                        fg={c().accent}
-                        onMouseDown={() => {
+                      <QuietAction
+                        keyHint="Enter"
+                        label="Open Linked Thread"
+                        color={c().accent}
+                        bold={true}
+                        onPress={() => {
                           const e = envId();
                           if (e) {
                             ui.appState.selectThread(e, tid() as import("@t3tools/contracts").ThreadId);
                             void ui.surfaceManager.openSurface("thread");
                           }
                         }}
-                      >
-                        <strong>[Enter: Open Linked Thread]</strong>
-                      </text>
+                      />
                     )}
                   </Show>
                   <Show when={run().detail}>
@@ -241,12 +237,12 @@ export function WorkflowsSurface(props: {
                   </Show>
                   <Show when={resultText()}>
                     {(res) => (
-                      <box flexDirection="column" border={true} borderStyle="rounded" borderColor={c().border} padding={1}>
+                      <RailBlock railColor={c().border}>
                         <text fg={c().textMuted}>
                           <strong>Result</strong>
                         </text>
                         <text fg={c().text}>{res()}</text>
-                      </box>
+                      </RailBlock>
                     )}
                   </Show>
                 </box>

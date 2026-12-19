@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { truncateText, useGlobalShortcuts, useT3Ui } from "../context.tsx";
-import { KeyHintsBar, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
+import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
 
 /**
  * Preview & Media surface:
@@ -77,6 +77,7 @@ export function PreviewSurface(props: { readonly focused?: boolean; readonly sta
 
   useKeyboard((key) => {
     if (!isFocused() || ui.appState.overlay().kind !== "none") return;
+    if (ui.appState.leaderPrefix() !== null) return;
     const list = sessions();
     if (key.name === "down" || key.name === "j") {
       if (list.length > 0) setSelectedUrlIdx((i) => Math.min(list.length - 1, i + 1));
@@ -99,7 +100,7 @@ export function PreviewSurface(props: { readonly focused?: boolean; readonly sta
         active={isFocused()}
         right={
           <text fg={c().textMuted} onMouseDown={() => void ui.dispatchCommand("rightPanel.close")}>
-            {`[${ui.icons().close}]`}
+            {ui.icons().close}
           </text>
         }
       />
@@ -122,28 +123,31 @@ export function PreviewSurface(props: { readonly focused?: boolean; readonly sta
                 const active = () => selectedUrlIdx() === idx();
                 const info = () => navInfo(sess.navStatus);
                 return (
-                  <box
-                    flexDirection="row"
-                    justifyContent="space-between"
-                    paddingLeft={1}
-                    paddingRight={1}
-                    backgroundColor={active() ? c().sidebarRowActive : c().surfaceRaised}
-                    border={true}
-                    borderStyle="rounded"
-                    borderColor={active() ? c().accent : c().border}
+                  <RailBlock
+                    railColor={active() ? c().accent : c().border}
+                    bg={active() ? c().sidebarRowActive : c().surfaceRaised}
                     onMouseDown={() => {
                       setSelectedUrlIdx(idx());
                       if (info().url) ui.openExternalUrl(info().url);
                     }}
                   >
-                    <box flexDirection="column">
-                      <text fg={c().text}>
-                        <strong>{`${ui.icons().preview} ${truncateText(info().title || info().url || sess.tabId, 50)}`}</strong>
-                      </text>
-                      <text fg={ui.theme().semantic.info}>{info().url || `(${sess.navStatus._tag})`}</text>
+                    <box flexDirection="row" justifyContent="space-between" width="100%">
+                      <box flexDirection="column">
+                        <text fg={c().text}>
+                          <strong>{`${ui.icons().preview} ${truncateText(info().title || info().url || sess.tabId, 50)}`}</strong>
+                        </text>
+                        <Show
+                          when={info().url}
+                          fallback={<text fg={c().textMuted}>{`(${sess.navStatus._tag})`}</text>}
+                        >
+                          <text fg={ui.theme().semantic.info}>
+                            <a href={info().url}>{info().url}</a>
+                          </text>
+                        </Show>
+                      </box>
+                      <QuietAction keyHint="o" label="Open" color={c().accent} />
                     </box>
-                    <text fg={c().accent}>[o:Open Browser]</text>
-                  </box>
+                  </RailBlock>
                 );
               }}
             </For>
@@ -162,30 +166,26 @@ export function PreviewSurface(props: { readonly focused?: boolean; readonly sta
                 </text>
               }
             >
-              <box flexDirection="row" gap={1}>
+              <box flexDirection="row" gap={2}>
                 <For each={viewedImages()}>
                   {(imgPath) => (
                     <text
                       fg={activeImg() === imgPath ? c().accent : c().textMuted}
                       onMouseDown={() => setSelectedImagePath(imgPath)}
                     >
-                      {`[${ui.fileIcon(imgPath)} ${truncateText(imgPath.split("/").pop() ?? imgPath, 22)}]`}
+                      {`${ui.fileIcon(imgPath)} ${truncateText(imgPath.split("/").pop() ?? imgPath, 22)}`}
                     </text>
                   )}
                 </For>
               </box>
               <Show when={activeImg()}>
                 {(imgPath) => (
-                  <box
-                    flexDirection="column"
-                    border={true}
-                    borderStyle="rounded"
-                    borderColor={c().border}
-                    padding={1}
-                  >
-                    <text fg={c().textMuted}>{imgPath()}</text>
+                  <RailBlock railColor={c().border}>
+                    <text fg={c().textMuted}>
+                      <a href={`file://${imgPath()}`}>{imgPath()}</a>
+                    </text>
                     <image source={imgPath()} width={64} height={22} />
-                  </box>
+                  </RailBlock>
                 )}
               </Show>
             </Show>

@@ -9,7 +9,7 @@ import {
   useGlobalShortcuts,
   useT3Ui,
 } from "../context.tsx";
-import { SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
+import { QuietAction, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
 
 export function DetailsSurface(props: { readonly focused?: boolean; readonly standalone?: boolean }) {
   const ui = useT3Ui();
@@ -91,7 +91,7 @@ export function DetailsSurface(props: { readonly focused?: boolean; readonly sta
         active={props.focused || props.standalone}
         right={
           <text fg={c().textMuted} onMouseDown={() => void ui.dispatchCommand("threadPanel.toggle")}>
-            {`[${ui.icons().close}]`}
+            {ui.icons().close}
           </text>
         }
       />
@@ -127,9 +127,10 @@ export function DetailsSurface(props: { readonly focused?: boolean; readonly sta
               <text fg={c().textMuted}>{truncateText(cwd()!, 28)}</text>
             </Show>
             <box flexDirection="row" gap={2} paddingTop={0}>
-              <text
-                fg={c().accent}
-                onMouseDown={() => {
+              <QuietAction
+                label="editor"
+                color={c().accent}
+                onPress={() => {
                   const e = envId();
                   const dir = cwd();
                   if (!e || !dir) return;
@@ -140,15 +141,12 @@ export function DetailsSurface(props: { readonly focused?: boolean; readonly sta
                   });
                   ui.appState.pushToast("Opened in editor", "info");
                 }}
-              >
-                [Open Editor]
-              </text>
-              <text
-                fg={c().accent}
-                onMouseDown={() => void ui.dispatchCommand("terminal.toggle")}
-              >
-                [Shell]
-              </text>
+              />
+              <QuietAction
+                label="shell"
+                color={c().accent}
+                onPress={() => void ui.dispatchCommand("terminal.toggle")}
+              />
             </box>
           </box>
 
@@ -197,9 +195,11 @@ export function DetailsSurface(props: { readonly focused?: boolean; readonly sta
                   <box flexDirection="row" gap={1}>
                     <text fg={ui.theme().semantic.success}>{`+${st().workingTree.insertions}`}</text>
                     <text fg={c().error}>{`-${st().workingTree.deletions}`}</text>
-                    <text fg={c().accent} onMouseDown={() => void ui.dispatchCommand("diff.toggle")}>
-                      [View Diffs]
-                    </text>
+                    <QuietAction
+                      label="diffs"
+                      color={c().accent}
+                      onPress={() => void ui.dispatchCommand("diff.toggle")}
+                    />
                   </box>
                 </box>
               )}

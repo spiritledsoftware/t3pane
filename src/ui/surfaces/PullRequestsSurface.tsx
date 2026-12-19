@@ -1,4 +1,4 @@
-import { useKeyboard } from "@opentui/solid";
+import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type {
   PullRequestAction,
@@ -12,7 +12,7 @@ import { AsyncResult } from "effect/reactivity";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { formatRelativeTime, truncateText, useGlobalShortcuts, useT3Ui } from "../context.tsx";
-import { KeyHintsBar, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
+import { KeyHintsBar, QuietAction, SurfaceHeader, TabStrip, ToastStack } from "../components/Primitives.tsx";
 import {
   lineToPullRequestReviewPosition,
   parseUnifiedPatch,
@@ -26,6 +26,7 @@ export function PullRequestsSurface(props: {
   readonly standalone?: boolean;
 }) {
   const ui = useT3Ui();
+  const dims = useTerminalDimensions();
   const c = () => ui.theme().colors;
   const isFocused = () => props.standalone || props.focused === true;
 
@@ -394,6 +395,7 @@ export function PullRequestsSurface(props: {
 
   useKeyboard((key) => {
     if (!isFocused() || ui.appState.overlay().kind !== "none") return;
+    if (ui.appState.leaderPrefix() !== null) return;
 
     if (commentOpen()) {
       if (key.name === "escape") {
@@ -511,6 +513,12 @@ export function PullRequestsSurface(props: {
       setCommentOpen(true);
     } else if (key.name === "o" && selectedPr()) {
       ui.openExternalUrl(selectedPr()!.url);
+    } else if (key.name === "e" && detailTab() === "diff" && activeDiffFile()) {
+      key.preventDefault();
+      const file = activeDiffFile()!;
+      const row = activeDiffLine();
+      const line = row?.newLine ?? row?.oldLine ?? undefined;
+      void ui.openFileInEditor(file.path, line);
     } else if (key.name === "l" && selectedPr()) {
       const t = ui.activeThreadShell();
       const pr = selectedPr()!;
@@ -573,28 +581,29 @@ export function PullRequestsSurface(props: {
         subtitle={`${items().length} PR(s)`}
         active={isFocused()}
         right={
-          <box flexDirection="row" gap={1} flexShrink={0}>
-            <For each={["open", "merged", "closed", "all"] as const}>
-              {(st) => (
-                <text
-                  fg={prState() === st ? c().accent : c().textMuted}
-                  onMouseDown={() => setPrState(st)}
-                >
-                  {`[${st}]`}
-                </text>
-              )}
-            </For>
-            <text fg={c().border}>|</text>
-            <For each={["all", "reviewing", "authored"] as const}>
-              {(inv) => (
-                <text
-                  fg={involvement() === inv ? c().accent : c().textMuted}
-                  onMouseDown={() => setInvolvement(inv)}
-                >
-                  {`[${inv}]`}
-                </text>
-              )}
-            </For>
+          <box flexDirection="row" gap={2} flexShrink={0}>
+            <TabStrip
+              items={[
+                { id: "open" as const, label: "open" },
+                { id: "merged" as const, label: "merged" },
+                { id: "closed" as const, label: "closed" },
+                { id: "all" as const, label: "all" },
+              ]}
+              active={prState()}
+              onSelect={(st) => setPrState(st)}
+            />
+            <Show when={dims().width >= 88}>
+              <text fg={c().border}>│</text>
+              <TabStrip
+                items={[
+                  { id: "all" as const, label: "all" },
+                  { id: "reviewing" as const, label: "review" },
+                  { id: "authored" as const, label: "mine" },
+                ]}
+                active={involvement()}
+                onSelect={(inv) => setInvolvement(inv)}
+              />
+            </Show>
           </box>
         }
       />
@@ -632,10 +641,10 @@ export function PullRequestsSurface(props: {
       </box>
 
       <box flexDirection="row" flexGrow={1} width="100%">
-        {/* Left PR List */}
+        {/* Left PR List (auto-narrows on small panes) */}
         <box
           flexDirection="column"
-          width={30}
+          width={dims().width < 76 ? 22 : 30}
           height="100%"
           border={["right"]}
           borderColor={c().border}
@@ -720,49 +729,46 @@ export function PullRequestsSurface(props: {
                 >
                   <box flexDirection="row" justifyContent="space-between" gap={1} overflow="hidden">
                     <text fg={c().text} wrapMode="none" flexShrink={1}>
-                      <strong>{`#${pr().number} ${truncateText(pr().title, 48)}`}</strong>
+                      <a href={pr().url}>
+                        <strong>{`#${pr().number} ${truncateText(pr().title, 48)}`}</strong>
+                      </a>
                     </text>
                     <box flexDirection="row" gap={1} flexShrink={0}>
                       <Show when={pr().isDraft}>
-                        <text fg={c().textMuted}>[DRAFT]</text>
+                        <text fg={c().textMuted}>draft</text>
                       </Show>
-                      <text fg={stateColor(pr().state)}>{` ${pr().state.toUpperCase()}`}</text>
+                      <text fg={stateColor(pr().state)}>{pr().state.toUpperCase()}</text>
                     </box>
                   </box>
                   <box flexDirection="row" justifyContent="space-between" gap={1} overflow="hidden">
-                    <box flexDirection="row" gap={1} flexShrink={0}>
-                      <text
-                        fg={detailTab() === "summary" ? c().accent : c().textMuted}
-                        onMouseDown={() => setDetailTab("summary")}
-                      >
-                        [1:Info]
-                      </text>
-                      <text
-                        fg={detailTab() === "timeline" ? c().accent : c().textMuted}
-                        onMouseDown={() => setDetailTab("timeline")}
-                      >
-                        [2:Feed]
-                      </text>
-                      <text
-                        fg={detailTab() === "diff" ? c().accent : c().textMuted}
-                        onMouseDown={() => setDetailTab("diff")}
-                      >
-                        {`[3:Diff${draftComments().length > 0 ? `(${draftComments().length})` : ""}]`}
-                      </text>
-                      <text
-                        fg={detailTab() === "guide" ? c().accent : c().textMuted}
-                        onMouseDown={() => setDetailTab("guide")}
-                      >
-                        [4:AI]
-                      </text>
-                    </box>
-                    <box flexDirection="row" gap={1} flexShrink={0}>
-                      <text fg={c().accent} wrapMode="none" onMouseDown={() => setActionsMenuOpen((v) => !v)}>
-                        [a:Act]
-                      </text>
-                      <text fg={ui.theme().semantic.success} wrapMode="none" onMouseDown={() => setReviewSubmitOpen(true)}>
-                        [S]
-                      </text>
+                    <TabStrip
+                      items={[
+                        { id: "summary" as const, label: "Info", keyHint: "1" },
+                        { id: "timeline" as const, label: "Feed", keyHint: "2" },
+                        {
+                          id: "diff" as const,
+                          label: "Diff",
+                          keyHint: "3",
+                          count: draftComments().length > 0 ? draftComments().length : undefined,
+                        },
+                        { id: "guide" as const, label: "AI", keyHint: "4" },
+                      ]}
+                      active={detailTab()}
+                      onSelect={(t) => setDetailTab(t)}
+                    />
+                    <box flexDirection="row" gap={2} flexShrink={0}>
+                      <QuietAction
+                        keyHint="a"
+                        label="Act"
+                        color={c().accent}
+                        onPress={() => setActionsMenuOpen((v) => !v)}
+                      />
+                      <QuietAction
+                        keyHint="S"
+                        label="Review"
+                        color={ui.theme().semantic.success}
+                        onPress={() => setReviewSubmitOpen(true)}
+                      />
                     </box>
                   </box>
                 </box>
@@ -771,72 +777,51 @@ export function PullRequestsSurface(props: {
                 <Show when={actionsMenuOpen()}>
                   <box
                     flexDirection="row"
-                    gap={1}
-                    height={2}
+                    gap={2}
+                    height={1}
                     flexShrink={0}
                     paddingLeft={1}
                     paddingRight={1}
                     backgroundColor={c().surfaceOverlay}
-                    border={["bottom"]}
-                    borderColor={c().accent}
                     overflow="hidden"
                   >
                     <Show when={pr().state === "open"}>
-                      <text
-                        fg={ui.theme().semantic.success}
-                        flexShrink={0}
-                        wrapMode="none"
-                        onMouseDown={() => void runPrAction("merge", preferredMergeMethod())}
-                      >
-                        {`[Merge:${preferredMergeMethod()}]`}
-                      </text>
-                      <text
-                        fg={c().accent}
-                        flexShrink={0}
-                        wrapMode="none"
-                        onMouseDown={() => void runPrAction(pr().isDraft ? "ready" : "draft")}
-                      >
-                        {pr().isDraft ? "[Ready]" : "[Draft]"}
-                      </text>
-                      <text
-                        fg={c().accent}
-                        flexShrink={0}
-                        wrapMode="none"
-                        onMouseDown={() => void runPrAction("update-branch")}
-                      >
-                        [Sync]
-                      </text>
-                      <text
-                        fg={c().textMuted}
-                        flexShrink={0}
-                        wrapMode="none"
-                        onMouseDown={() =>
+                      <QuietAction
+                        label={`merge:${preferredMergeMethod()}`}
+                        color={ui.theme().semantic.success}
+                        onPress={() => void runPrAction("merge", preferredMergeMethod())}
+                      />
+                      <QuietAction
+                        label={pr().isDraft ? "ready" : "draft"}
+                        color={c().accent}
+                        onPress={() => void runPrAction(pr().isDraft ? "ready" : "draft")}
+                      />
+                      <QuietAction
+                        label="sync"
+                        color={c().accent}
+                        onPress={() => void runPrAction("update-branch")}
+                      />
+                      <QuietAction
+                        label={detail()?.autoMergeEnabled ? "auto:on" : "auto:off"}
+                        onPress={() =>
                           void runPrAction(
                             detail()?.autoMergeEnabled ? "disable-auto-merge" : "enable-auto-merge",
                             preferredMergeMethod(),
                           )
                         }
-                      >
-                        {detail()?.autoMergeEnabled ? "[NoAuto]" : "[Auto]"}
-                      </text>
-                      <text
-                        fg={c().error}
-                        flexShrink={0}
-                        wrapMode="none"
-                        onMouseDown={() => void runPrAction("close")}
-                      >
-                        [Close]
-                      </text>
+                      />
+                      <QuietAction
+                        label="close"
+                        color={c().error}
+                        onPress={() => void runPrAction("close")}
+                      />
                     </Show>
                     <Show when={pr().state === "closed"}>
-                      <text
-                        fg={ui.theme().semantic.success}
-                        flexShrink={0}
-                        wrapMode="none"
-                        onMouseDown={() => void runPrAction("reopen")}
-                      >
-                        [Reopen PR]
-                      </text>
+                      <QuietAction
+                        label="reopen"
+                        color={ui.theme().semantic.success}
+                        onPress={() => void runPrAction("reopen")}
+                      />
                     </Show>
                   </box>
                 </Show>
@@ -912,7 +897,7 @@ export function PullRequestsSurface(props: {
                             fg={reviewVerdict() === v ? ui.theme().semantic.success : c().textMuted}
                             onMouseDown={() => setReviewVerdict(v)}
                           >
-                            {`[${v}]`}
+                            {reviewVerdict() === v ? <strong>{`● ${v}`}</strong> : `○ ${v}`}
                           </text>
                         )}
                       </For>

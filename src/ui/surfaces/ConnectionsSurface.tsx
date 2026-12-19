@@ -190,6 +190,7 @@ export function ConnectionsSurface(props: {
 
   useKeyboard((key) => {
     if (!isFocused() || ui.appState.overlay().kind !== "none") return;
+    if (ui.appState.leaderPrefix() !== null) return;
 
     if (pairFormMode() !== "none") {
       if (key.name === "escape") {

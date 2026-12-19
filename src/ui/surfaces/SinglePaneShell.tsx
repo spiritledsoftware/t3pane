@@ -25,9 +25,16 @@ export function SinglePaneShell() {
 
   useGlobalShortcuts({
     inEditor: () =>
+      ui.appState.overlay().kind !== "none" ||
+      ui.appState.threadFindQuery() !== null ||
+      (ui.appState.focusedRegion() === "main" &&
+        ui.appState.singleMainView() === "thread" &&
+        ui.appState.threadMode() === "insert"),
+    allowHalfPageScroll: () =>
+      ui.appState.overlay().kind === "none" &&
       ui.appState.focusedRegion() === "main" &&
       ui.appState.singleMainView() === "thread" &&
-      ui.appState.overlay().kind === "none",
+      ui.appState.threadMode() === "normal",
   });
 
   const mainView = () => ui.appState.singleMainView();

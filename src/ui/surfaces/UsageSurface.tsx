@@ -5,7 +5,7 @@ import { AsyncResult } from "effect/reactivity";
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { formatRelativeTime, truncateText, useGlobalShortcuts, useT3Ui } from "../context.tsx";
-import { KeyHintsBar, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
+import { KeyHintsBar, RailBlock, SurfaceHeader, TabStrip, ToastStack } from "../components/Primitives.tsx";
 
 type UsageTab = "cost" | "tokens" | "limits";
 type UsageWindow = "24h" | "7d" | "30d" | "90d";
@@ -261,6 +261,7 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
 
   useKeyboard((key) => {
     if (!isFocused() || ui.appState.overlay().kind !== "none") return;
+    if (ui.appState.leaderPrefix() !== null) return;
     if (key.name === "1" || key.name === "c") {
       setTab("cost");
     } else if (key.name === "2" || key.name === "t") {
@@ -295,91 +296,64 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
         subtitle={`${dateRange().sinceDay.slice(5)}→${dateRange().untilDay.slice(5)}`}
         active={isFocused()}
         right={
-          <box flexDirection="row" gap={1}>
-            <For each={(["cost", "tokens", "limits"] as const)}>
-              {(t, idx) => (
-                <text
-                  fg={tab() === t ? c().accent : c().textMuted}
-                  onMouseDown={() => setTab(t)}
-                >
-                  {`[${idx() + 1}:${t[0]!.toUpperCase()}${t.slice(1)}]`}
-                </text>
-              )}
-            </For>
-            <text fg={c().border}>|</text>
-            <For each={WINDOWS}>
-              {(w) => (
-                <text
-                  fg={win() === w ? c().accent : c().textMuted}
-                  onMouseDown={() => setWin(w)}
-                >
-                  {`[${w}]`}
-                </text>
-              )}
-            </For>
+          <box flexDirection="row" gap={2}>
+            <TabStrip
+              items={[
+                { id: "cost" as const, label: "Cost", keyHint: "1" },
+                { id: "tokens" as const, label: "Tokens", keyHint: "2" },
+                { id: "limits" as const, label: "Limits", keyHint: "3" },
+              ]}
+              active={tab()}
+              onSelect={(t) => setTab(t)}
+            />
+            <text fg={c().border}>│</text>
+            <TabStrip
+              items={WINDOWS.map((w) => ({ id: w, label: w }))}
+              active={win()}
+              onSelect={(w) => setWin(w)}
+            />
           </box>
         }
       />
 
       <scrollbox flexGrow={1} width="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }} verticalScrollbarOptions={{ visible: true }}>
         <box flexDirection="column" padding={1} gap={1}>
-          {/* Hero KPI Strip */}
-          <box flexDirection="row" gap={1} width="100%">
-            <box
-              flexGrow={1}
-              flexDirection="column"
-              border={true}
-              borderStyle="rounded"
-              borderColor={c().border}
-              backgroundColor={c().surfaceRaised}
-              paddingLeft={1}
-              paddingRight={1}
-            >
-              <text fg={c().textMuted}>Total Spend</text>
-              <text fg={c().accent}>
-                <strong>{formatUsd(totals().costUsd)}</strong>
-              </text>
-              <text fg={ui.theme().semantic.success}>
-                {`Cache saved ${formatUsd(totals().cacheSavingsUsd)}`}
-              </text>
+          {/* Borderless Left-Rail Hero KPI Strip */}
+          <box flexDirection="row" gap={2} width="100%">
+            <box flexGrow={1}>
+              <RailBlock railColor={c().accent} bg={c().surfaceRaised}>
+                <text fg={c().textMuted}>Total Spend</text>
+                <text fg={c().accent}>
+                  <strong>{formatUsd(totals().costUsd)}</strong>
+                </text>
+                <text fg={ui.theme().semantic.success}>
+                  {`Cache saved ${formatUsd(totals().cacheSavingsUsd)}`}
+                </text>
+              </RailBlock>
             </box>
 
-            <box
-              flexGrow={1}
-              flexDirection="column"
-              border={true}
-              borderStyle="rounded"
-              borderColor={c().border}
-              backgroundColor={c().surfaceRaised}
-              paddingLeft={1}
-              paddingRight={1}
-            >
-              <text fg={c().textMuted}>Total Tokens</text>
-              <text fg={c().text}>
-                <strong>{formatTokens(totals().totalTokens)}</strong>
-              </text>
-              <text fg={c().textMuted}>
-                {`${formatTokens(totals().output)} out · ${formatTokens(totals().reasoning)} reason`}
-              </text>
+            <box flexGrow={1}>
+              <RailBlock railColor={ui.theme().semantic.info} bg={c().surfaceRaised}>
+                <text fg={c().textMuted}>Total Tokens</text>
+                <text fg={c().text}>
+                  <strong>{formatTokens(totals().totalTokens)}</strong>
+                </text>
+                <text fg={c().textMuted}>
+                  {`${formatTokens(totals().output)} out · ${formatTokens(totals().reasoning)} reason`}
+                </text>
+              </RailBlock>
             </box>
 
-            <box
-              flexGrow={1}
-              flexDirection="column"
-              border={true}
-              borderStyle="rounded"
-              borderColor={c().border}
-              backgroundColor={c().surfaceRaised}
-              paddingLeft={1}
-              paddingRight={1}
-            >
-              <text fg={c().textMuted}>Activity</text>
-              <text fg={c().text}>
-                <strong>{`${totals().sessions} sessions`}</strong>
-              </text>
-              <text fg={c().textMuted}>
-                {`${totals().records} turns · ${totals().modelCount} models`}
-              </text>
+            <box flexGrow={1}>
+              <RailBlock railColor={c().border} bg={c().surfaceRaised}>
+                <text fg={c().textMuted}>Activity</text>
+                <text fg={c().text}>
+                  <strong>{`${totals().sessions} sessions`}</strong>
+                </text>
+                <text fg={c().textMuted}>
+                  {`${totals().records} turns · ${totals().modelCount} models`}
+                </text>
+              </RailBlock>
             </box>
           </box>
 
@@ -399,31 +373,18 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
             >
               {/* Token breakdown bar on Tokens tab */}
               <Show when={tab() === "tokens"}>
-                <box
-                  flexDirection="column"
-                  border={true}
-                  borderStyle="rounded"
-                  borderColor={c().border}
-                  padding={1}
-                >
+                <RailBlock railColor={ui.theme().semantic.indigo}>
                   <text fg={c().text}>
                     <strong>Token Composition</strong>
                   </text>
                   <text fg={c().textMuted}>
                     {`Uncached Input: ${formatTokens(totals().uncachedInput)}   Cache Read: ${formatTokens(totals().cachedInput)}   Cache Write: ${formatTokens(totals().cacheCreation)}   Output: ${formatTokens(totals().output)}   Reasoning: ${formatTokens(totals().reasoning)}`}
                   </text>
-                </box>
+                </RailBlock>
               </Show>
 
               {/* By Provider Chart */}
-              <box
-                flexDirection="column"
-                border={true}
-                borderStyle="rounded"
-                borderColor={c().border}
-                paddingLeft={1}
-                paddingRight={1}
-              >
+              <RailBlock railColor={c().accent}>
                 <text fg={c().text}>
                   <strong>{tab() === "tokens" ? "Tokens by Provider" : "Spend by Provider"}</strong>
                 </text>
@@ -450,17 +411,10 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
                     }}
                   </For>
                 </Show>
-              </box>
+              </RailBlock>
 
               {/* Daily / Hourly Trend */}
-              <box
-                flexDirection="column"
-                border={true}
-                borderStyle="rounded"
-                borderColor={c().border}
-                paddingLeft={1}
-                paddingRight={1}
-              >
+              <RailBlock railColor={ui.theme().semantic.info}>
                 <text fg={c().text}>
                   <strong>{win() === "24h" ? "Hourly Activity" : "Daily Activity"}</strong>
                 </text>
@@ -480,17 +434,10 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
                     );
                   }}
                 </For>
-              </box>
+              </RailBlock>
 
               {/* Top Models Table */}
-              <box
-                flexDirection="column"
-                border={true}
-                borderStyle="rounded"
-                borderColor={c().border}
-                paddingLeft={1}
-                paddingRight={1}
-              >
+              <RailBlock railColor={c().border}>
                 <text fg={c().text}>
                   <strong>Models Breakdown</strong>
                 </text>
@@ -504,20 +451,13 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
                     </box>
                   )}
                 </For>
-              </box>
+              </RailBlock>
             </Show>
           </Show>
 
           {/* LIMITS TAB */}
           <Show when={tab() === "limits"}>
-            <box
-              flexDirection="column"
-              border={true}
-              borderStyle="rounded"
-              borderColor={c().border}
-              padding={1}
-              gap={1}
-            >
+            <RailBlock railColor={c().accent} gap={1}>
               <text fg={c().text}>
                 <strong>Live Provider Quotas &amp; Rate-Limit Windows</strong>
               </text>
@@ -550,7 +490,7 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
                   )}
                 </For>
               </Show>
-            </box>
+            </RailBlock>
           </Show>
         </box>
       </scrollbox>
