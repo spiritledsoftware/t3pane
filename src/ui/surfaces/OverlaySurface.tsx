@@ -1299,7 +1299,6 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
                 borderColor={c().border}
                 paddingLeft={1}
                 paddingRight={1}
-                paddingTop={1}
               >
                 <scrollbox
                   flexGrow={1}

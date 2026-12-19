@@ -83,7 +83,7 @@ export function DetailsSurface(props: { readonly focused?: boolean; readonly sta
       width={props.standalone ? "100%" : 32}
       height="100%"
       backgroundColor={c().sidebar}
-      border={props.standalone ? false : ["left"]}
+      border={props.standalone ? [] : ["left"]}
       borderColor={props.focused ? c().accent : c().sidebarBorder}
     >
       <SurfaceHeader

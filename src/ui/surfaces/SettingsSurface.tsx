@@ -732,8 +732,7 @@ export function SettingsSurface(props: {
         paddingLeft={1}
         paddingRight={1}
         backgroundColor={selected() ? c().sidebarRowActive : c().surfaceRaised}
-        border={true}
-        borderStyle="rounded"
+        border={["left"]}
         borderColor={selected() ? c().accent : c().border}
         onMouseDown={() => {
           setPaneFocus("content");

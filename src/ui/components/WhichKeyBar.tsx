@@ -38,7 +38,7 @@ export function WhichKeyBar() {
             </text>
             <text fg={c().textMuted}>Esc cancel · ? keymap</text>
           </box>
-          <box flexDirection="row" flexWrap="wrap" gap={2} width="100%">
+          <box flexDirection="row" flexWrap="wrap" columnGap={2} rowGap={0} width="100%">
             <For each={items()}>
               {(item) => (
                 <box flexDirection="row" gap={0} flexShrink={0}>

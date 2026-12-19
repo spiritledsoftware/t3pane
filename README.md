@@ -11,6 +11,12 @@ Full-parity terminal UI for [T3 Code](https://github.com/pingdotgg/t3code) built
 - **Native Split & Floating Panes:** Inside supported multiplexers, launching `t3tui` immediately materializes `[Sidebar | Active Thread]` as real native panes. Secondary views (`Diffs`, `Files`, `Pull Requests`, `Issues`, `Usage`, `Workflows`, `Scheduled Tasks`, `Connections`, `Settings`, `Preview`, extra threads, and delegated subagents) open on demand as real split panes or floating layers.
 - **Single-Pane Fallback:** Run `t3tui --single` (or launch in any plain terminal) for a full 3-column `[Sidebar | Main View | Right Panel / Details Rail]` workspace with in-pane modal overlays.
 - **Single Daemon, Multi-Renderer Topology:** One warm background daemon holds the single `@t3tools/client-runtime` `AtomRegistry` and mounts one isolated `@opentui/solid` `CliRenderer` per active surface. Each native pane runs a thin `t3tui attach --surface <id>` raw TTY socket client (~70ms cold start, zero `effect`/`opentui` imports on the attach hot path).
+- **TUI-Native Aesthetics & Statusline:** Borderless typographic hierarchy with 1-cell left accent rails (`┃`) and hairline dividers (full borders reserved for floating overlays), zero `[Button]` pill chrome, mux-aware compact pane chrome, dynamic auto-growing composer (1–8 lines), compact 1-line tool-call timeline with animated Braille spinners (`⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`) & elapsed timers, unified 1-line Neovim/powerline statusline (`INSERT` / `NORMAL` / `APPROVE`), optional transparent terminal background, ANSI-16 terminal palette mode, and Nerd Font v3 + Devicons support.
+- **Keyboard-First Modal & Leader-Key Ergonomics:** First-class `NORMAL` vs `INSERT` modes with a transcript block cursor (`j`/`k`, `Ctrl+d`/`Ctrl+u`, `gg`/`G`, `[[`/`]]`, `[t`/`]t`, `Enter`/`za`, `zM`/`zR`, `Ctrl+O`, `y`, `r`, `u`, `gf`/`o`), non-blocking Neovim-style `which-key` leader bar (`Space` & `g` chords + `?` full keymap cheat-sheet), and `yazi`/`lazygit`-style single-key sidebar triage (`/`, `j`/`k`, `Enter`, `x`, `p`, `n`, `s`, `a`, `f`, `1`–`9`).
+- **Terminal-Native Superpowers:**
+  - **`$EDITOR` Integration:** `Ctrl+G` in the composer opens your draft in `$VISUAL`/`$EDITOR` (sibling mux pane with live sync on save in split mode, or clean TTY suspend/resume in `--single`), and `e` / `gf` opens files at exact `file:line` from Files, Diffs, PR Diff, and Thread blocks.
+  - **Telescope-Style 2-Column Pickers:** Fuzzy list + live right-hand preview (`>= 90` cols; auto 1-col fallback when narrow) for Thread Switcher (`Space t`), File Picker (`Ctrl+P` / `Space f`), Project Content Search (`Space /`), Pull Request Picker (`Space r`), and Model Picker (`Space m`).
+  - **Native Terminal Protocols:** OSC 52 clipboard over the active attach TTY (works across SSH & remote multiplexers), OSC 8 clickable hyperlinks (`Cmd+click` on PRs/issues/URLs/files), dynamic OSC 2 pane titles (`⠋ Fix auth — t3tui`, `? Approval needed — t3tui`), and OSC 9 / OSC 777 approval & completion notifications.
 - **Full Stock T3 Code Workspace Parity:**
   - **Sidebar:** Live multi-environment aggregation across all connected servers (with per-env filter `e` & badges), Inbox shelves (`Working` / `Snoozed` / `Settled`) + project-folder ("Boring Sidebar") toggle, thread groups, pinning, snoozing, settling, inline rename, quick-jump (`1`–`9`), search, and linked PR badges.
   - **Thread View & Composer:** Live streaming Markdown, collapsible reasoning & work-log groups, tool calls, subagent trees with **Open in Split Pane**, checkpoints with revert/undo, proposed plans, inline `@`-mentions & `/` slash commands, active-provider-first model/effort/permission/worktree/base-branch controls, prompt stash, queued message steer/cancel, and interactive approval / `ask_question` / masked secret-request cards.
@@ -91,7 +97,45 @@ t3tui quit [--session <name>]       # Close all session panes and shut down daem
 
 ---
 
-## Keybindings
+## Keybindings & Leader Chords
+
+### Modal Thread Controls (`NORMAL` / `INSERT`)
+
+| Key | Action |
+| --- | --- |
+| `Esc` | Switch `INSERT` → `NORMAL` (or stop active run in `NORMAL`) |
+| `i` / `a` | Return to `INSERT` mode (focus composer) |
+| `j` / `k` · `Ctrl+d` / `Ctrl+u` | Step transcript blocks / half-page scroll |
+| `gg` / `G` | Jump to top / bottom of transcript |
+| `[[` / `]]` · `[t` / `]t` | Jump previous/next turn · previous/next tool work-group |
+| `Enter` / `za` | Expand/collapse focused work-group or plan (or open subagent split) |
+| `zM` / `zR` · `Ctrl+O` | Fold all / unfold all / toggle all work logs |
+| `y` / `r` / `u` | Yank code block or message · quote & reply · revert checkpoint |
+| `gf` / `o` | Open referenced `file:line` in `$EDITOR` |
+| `Ctrl+G` | Edit composer draft in `$VISUAL` / `$EDITOR` |
+
+### Which-Key Leader Chords (`Space`, `g`, `?`)
+
+Press `Space` or `g` when not typing in an input to open the non-blocking bottom `which-key` popup (`Esc` cancels, `?` opens the full keymap cheat-sheet):
+
+| `g` Go-To Surface | Action | `Space` Leader | Action |
+| --- | --- | --- | --- |
+| `g d` | Diffs | `Space m` | Model Picker (Telescope) |
+| `g f` | Files (or `gf` file ref) | `Space e` | Reasoning Effort |
+| `g p` | Pull Requests | `Space x` | Toggle Local / Worktree |
+| `g i` | Issues | `Space b` | Pick Branch |
+| `g t` | Terminal | `Space p` | Command Palette |
+| `g u` | Usage & Quotas | `Space n` | New Thread |
+| `g w` | Workflows | `Space z` | Toggle Zen / Compact Chrome |
+| `g c` | Connections | `Space t` | Thread Switcher (Telescope) |
+| `g s` | Settings | `Space f` / `Space /` | File Picker / Grep (Telescope) |
+| `g m` | Preview & Media | `Space r` / `Space ?` | PR Picker / Keymap Cheat-Sheet |
+
+### Sidebar Single-Key Triage
+
+`/` live filter (`Enter` opens top match, `Esc` clears) · `j`/`k` navigate · `Enter` open & focus thread · `1`–`9` quick-jump · `x` settle & advance · `p` pin · `s` snooze 1h · `a` archive · `f` cycle All / Inbox / Active · `n` new thread · `b` toggle shelves/dirs.
+
+### Global `Ctrl` / `Alt` Shortcuts
 
 Mirrors stock T3 Code with terminal-safe `Ctrl`/`Alt` chords (plus Kitty keyboard `Super` support where available):
 
@@ -125,7 +169,15 @@ Mirrors stock T3 Code with terminal-safe `Ctrl`/`Alt` chords (plus Kitty keyboar
 
 ### User Configuration
 
-- **TUI Settings:** `~/.t3/userdata/tui-settings.json` (live-reloaded on edit; supports `{ "nerdFontIcons": true }` to enable Nerd Font v3 icons & file Devicons across all surfaces, also toggleable via **Settings → Appearance & Themes** or Command Palette)
+- **TUI Settings:** `~/.t3/userdata/tui-settings.json` (auto-initialized on first launch, live-reloaded on edit, and toggleable in **Settings → Appearance & Themes** or Command Palette):
+  ```json
+  {
+    "nerdFontIcons": false,
+    "transparentBackground": false,
+    "compactChrome": "auto",
+    "ansiColors": false
+  }
+  ```
 - **UI Preferences & Theme:** `~/.config/t3tui/preferences.json`
 - **Custom Keybindings:** `~/.config/t3tui/keybindings.json` (array of `{ "key": "alt+k", "command": "commandPalette.toggle" }` overrides)
 - **Runtime Cache & DPoP Key:** `~/.local/state/t3tui/`
@@ -156,6 +208,7 @@ bun test tests/storage.test.ts
 bun test tests/theme.test.ts
 bun test tests/keybindings.test.ts
 bun test tests/tui-settings.test.ts
+bun test tests/tui-native.test.ts
 bun test tests/multi-env.test.ts
 bun test tests/terminal-vt.test.ts
 bun test tests/pr-diff-parser.test.ts

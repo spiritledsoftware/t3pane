@@ -113,7 +113,8 @@ describe("daemon Unix-socket server & multi-surface attach", () => {
       while (Date.now() < deadline) {
         if (
           stripAnsi(sidebar.output()).includes("T3 Code") &&
-          stripAnsi(thread.output()).includes("Welcome to T3 Code")
+          stripAnsi(thread.output()).includes("INSERT") &&
+          stripAnsi(thread.output()).includes("Space leader")
         ) {
           break;
         }
@@ -122,8 +123,9 @@ describe("daemon Unix-socket server & multi-surface attach", () => {
 
       expect(stripAnsi(sidebar.output())).toContain("T3 Code");
       expect(stripAnsi(sidebar.output())).toContain("PRs");
-      expect(stripAnsi(thread.output())).toContain("Welcome to T3 Code");
-      expect(stripAnsi(thread.output())).toContain("Palette");
+      expect(stripAnsi(thread.output())).toContain("INSERT");
+      expect(stripAnsi(thread.output())).toContain("Space leader");
+      expect(thread.output()).toContain("\x1b]2;");
 
       // Resize sidebar independently
       sidebar.socket.write(encodeResizeFrame(40, 32));

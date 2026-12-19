@@ -37,4 +37,23 @@ describe("theme palette resolution", () => {
       expect(resolved.colors.sidebar).toMatch(/^#[0-9a-f]{6}$/);
     }
   });
+
+  test("supports transparent terminal backgrounds and ANSI-16 indexed palette mode", () => {
+    const transparent = resolveTuiTheme("t3-code", "dark", [], {
+      transparentBackground: true,
+    });
+    expect(transparent.transparentBackground).toBe(true);
+    expect(transparent.colors.canvas).toBe("transparent");
+    expect(transparent.colors.sidebar).toBe("transparent");
+    expect(transparent.colors.surface).toBe("transparent");
+
+    const ansi = resolveTuiTheme("t3-code", "dark", [], {
+      ansiColors: true,
+      transparentBackground: true,
+    });
+    expect(ansi.ansiColors).toBe(true);
+    expect(ansi.id).toBe("ansi-16");
+    expect(ansi.colors.canvas).toBe("transparent");
+    expect(typeof ansi.colors.accent).toBe("object");
+  });
 });

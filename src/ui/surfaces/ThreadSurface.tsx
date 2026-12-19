@@ -1219,7 +1219,7 @@ export function ThreadSurface(props: {
                       <box
                         flexDirection="column"
                         width="100%"
-                        border={isBlockSelected() ? ["left"] : false}
+                        border={isBlockSelected() ? ["left"] : []}
                         borderColor={c().accent}
                         paddingLeft={isBlockSelected() ? 1 : 0}
                         gap={0}

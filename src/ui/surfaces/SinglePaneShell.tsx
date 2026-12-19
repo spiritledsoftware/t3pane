@@ -100,7 +100,7 @@ export function SinglePaneShell() {
         <box
           width={Math.max(42, Math.floor(dims().width * 0.42))}
           height="100%"
-          border={rightSurface() === "details" ? false : ["left"]}
+          border={rightSurface() === "details" ? [] : ["left"]}
           borderColor={c().border}
           onMouseDown={() => ui.appState.setFocusedRegion("right")}
         >

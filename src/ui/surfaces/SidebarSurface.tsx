@@ -696,7 +696,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
       width="100%"
       height="100%"
       backgroundColor={c().sidebar}
-      border={props.standalone ? false : ["right"]}
+      border={props.standalone ? [] : ["right"]}
       borderColor={isFocused() ? c().accent : c().sidebarBorder}
     >
       {/* Top Brand & Navigation Chrome */}
@@ -979,7 +979,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
                 <box
                   flexDirection="column"
                   width="100%"
-                  border={isActive() || isCursor() ? ["left"] : false}
+                  border={isActive() || isCursor() ? ["left"] : []}
                   borderColor={isActive() ? c().accent : c().border}
                   paddingLeft={(isActive() || isCursor() ? 0 : 1) + row.indent}
                   paddingRight={1}
@@ -1105,7 +1105,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
           height={ui.compactChrome() ? 1 : 2}
           flexShrink={0}
           backgroundColor={ui.compactChrome() ? c().canvas : c().chrome}
-          border={ui.compactChrome() ? false : ["top"]}
+          border={ui.compactChrome() ? [] : ["top"]}
           borderColor={c().sidebarBorder}
         >
           <text fg={c().sidebarMutedForeground} onMouseDown={() => void ui.dispatchCommand("settings.open")}>
