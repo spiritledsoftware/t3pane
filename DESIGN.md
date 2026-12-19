@@ -69,7 +69,7 @@ components:
   tab-strip:
     backgroundColor: "{colors.terminal-bg}"
     textColor: "{colors.terminal-muted}"
-    typography: "{typography.label}"
+    typography: "{typography.body}"
     rounded: "{rounded.none}"
     padding: "0"
   quiet-action:
@@ -159,13 +159,13 @@ Rather than imposing a fixed visual skin or mimicking a web app inside a termina
 ### Neutral
 - **Terminal Sidebar** (`#000000` truecolor fallback; ANSI-16 `defaultBackground()` or `"transparent"`): Sidebar background canvas.
 - **Terminal Background** (`#0a0a0a` truecolor fallback; ANSI-16 `defaultBackground()` or `"transparent"`): Primary workspace canvas, toolbar, chrome, and terminal emulator background.
-- **Terminal Surface** (`#111111` truecolor fallback; ANSI-16 black `0` in dark / white `7` in light): Composer dock, code blocks, floating overlay bodies (`surfaceOverlay`), and selected sidebar rows.
-- **Terminal Surface Raised** (`#141414` truecolor fallback; ANSI-16 black `0` in dark / white `7` in light): User message blocks, accent surface fills, and subtle sidebar boundaries.
+- **Terminal Surface** (`#111111` truecolor fallback; ANSI-16 black `0` in dark / white `7` in light): Composer dock, code blocks, `surfaceRaised` / `surfaceOverlay` bodies, and selected sidebar rows.
+- **Terminal Surface Raised** (`#141414` truecolor fallback; ANSI-16 black `0` in dark / white `7` in light): Elevated accent surfaces (`messageSurface`, `accentSurface`, `sidebarBorder`, and `toolbarControlHover` in `T3_CODE_DARK_THEME_COLORS`; note `surfaceRaised` itself shares `#111111` with `surface` in dark mode).
 - **Terminal Border** (`#191919` truecolor fallback; ANSI-16 bright black `8`): Unfocused composer top/left hairlines, pane dividers, inactive key hints, and horizontal rules.
 - **Terminal Row Active** (`#1a1b1b` truecolor fallback; ANSI-16 black `0` in dark / white `7` in light): Active thread row background in the sidebar.
 - **Terminal Foreground** (`#f5f5f5` truecolor fallback; ANSI-16 `defaultForeground()`): Primary transcript prose, active labels, file contents, and toolbar titles.
 - **Terminal Muted** (`#818181` truecolor fallback; ANSI-16 bright black `8`): Secondary metadata, subtitles, placeholders, key hint labels, timestamps, and collapsed work-log summaries.
-- **Terminal Sidebar Muted** (`#a3a3a3` truecolor fallback; ANSI-16 bright black `8`): Collapsible shelf headers (`Drafts`, `Pinned`, `Active`, `Working`, `Snoozed`, `Settled`) and secondary sidebar metadata.
+- **Terminal Sidebar Muted** (`#a3a3a3` truecolor fallback; ANSI-16 bright black `8`): Collapsible shelf headers (`Pinned`, `Working`, `Snoozed`, `Settled`, plus thread groups and project folders) and secondary sidebar metadata.
 
 ### Semantic
 - **Status Success** (`#4ade80` truecolor fallback; ANSI-16 bright green `10` / green `2`): `INSERT` mode badge, unread `done` (`✓`) indicators, and success toasts.
@@ -192,7 +192,7 @@ Rather than imposing a fixed visual skin or mimicking a web app inside a termina
 - **Code** (`regular` `400`, `1rem` / `1ch` grid, `1.2` line-height, `0em` tracking): Inline code, tree-sitter highlighted code blocks, diffs, and server-backed PTY cells; comments render italic muted, keywords bold.
 
 ### Iconography
-- Default glyph set uses universal single-cell Unicode (`UNICODE_ICONS` in `src/ui/theme/icons.ts`) so `nerdFontIcons: false` never renders missing-glyph tofu boxes.
+- Default glyph set uses standard Unicode (`UNICODE_ICONS` in `src/ui/theme/icons.ts`) so `nerdFontIcons: false` never renders missing-glyph Nerd Font tofu boxes (6 incumbent non-BMP emoji—`shield`, `attachment`, `comment`, `key`, `toolFileRead`, `toolReasoning`—remain as legacy exceptions; avoid adding new non-BMP glyphs to 1-cell column-aligned slots).
 - Optional Nerd Font v3 mode (`nerdFontIcons: true`) restricts all glyphs strictly to BMP codepoints (`U+E000–U+F8FF`) for reliable 1-cell alignment.
 
 ## Layout
@@ -207,12 +207,14 @@ Rather than imposing a fixed visual skin or mimicking a web app inside a termina
   - `< 60` cols: Transcript horizontal padding tightens from `2ch` to `1ch`.
   - `< 66` cols: Statusline hides reasoning effort badge.
   - `< 70` cols: Statusline truncates model label from `22ch` to `14ch`; `KeyHintsBar` auto-hides in compact native split panes.
+  - `< 84` cols: Statusline hides permission/interaction-mode badge.
   - `< 90` cols: Sidebar narrows from `30ch` to `24ch`; Telescope fuzzy pickers collapse from 2-column list + live preview to 1-column list.
   - `>= 96` cols: Multi-environment badge appears in statusline when multiple servers are connected.
   - `>= 132` cols: Single-pane auto Details Rail (`32ch`) displays automatically when enabled and no right split panel is open.
 - **Responsive Vertical Thresholds (rows, compact chrome):**
   - `< 12` rows: Thread header collapses.
   - `< 14` rows: `SurfaceHeader` collapses (`hideInShortPane`).
+  - `< 16` rows: Sidebar enters `shortPane` compact chrome.
   - `< 18` rows: `KeyHintsBar` collapses (`!alwaysShow`).
   - `< 20` rows: Thread header enters compact layout.
 
@@ -272,7 +274,7 @@ A compact semantic indicator pairing a single-cell icon with an optional short l
 A unified 1-row Neovim/powerline footer anchoring modal state and session metadata.
 - **Shape & Padding:** `height: 1`, full width, borderless, `terminal-bg` (compact) or `chrome` background.
 - **Color Roles:** Solid mode badge on the far left—` INSERT ` on `status-success`, ` NORMAL ` on `status-info`, ` APPROVE ` on `status-warning`—followed by progressive `gap: 1ch` metadata (worktree/branch, multi-env, model in `terminal-accent`, effort, permission, live elapsed timer).
-- **States:** Mode transitions (`INSERT` ↔ `NORMAL` ↔ `APPROVE`), responsive column hiding (`< 58`, `< 66`, `< 70`, `< 96` cols), clickable badges triggering pickers.
+- **States:** Mode transitions (`INSERT` ↔ `NORMAL` ↔ `APPROVE`), responsive column hiding (`< 58`, `< 66`, `< 70`, `< 84`, `< 96` cols), clickable badges triggering pickers.
 
 ### ComposerDock
 An auto-growing (1–8 line) prompt editor anchored cleanly beneath the transcript.
@@ -305,12 +307,12 @@ Transient bottom-right status notifications layered above all other surfaces.
 - **Do** use `RailBlock` (`border={["left"]}` / `┃`) and single-edge hairlines (`border={["top"|"bottom"|"right"]}`) for in-pane grouping and focus signaling.
 - **Do** reserve full 4-sided rounded borders (`border={true} borderStyle="rounded"`) strictly for floating overlays (`zIndex: 80`), `WhichKeyBar` (`zIndex: 85`), `ToastStack` (`zIndex: 90`), and inline trigger popovers.
 - **Do** pair every status color with an explicit icon from `src/ui/theme/icons.ts` (defaulting to plain Unicode with optional BMP-only Nerd Font v3 glyphs).
-- **Do** honor the responsive breakpoints (`58`, `60`, `66`, `70`, `90`, `96`, `132` cols; `12`, `14`, `18`, `20` rows) so narrow and compact mux panes collapse chrome gracefully.
+- **Do** honor the responsive breakpoints (`58`, `60`, `66`, `70`, `84`, `90`, `96`, `132` cols; `12`, `14`, `16`, `18`, `20` rows) so narrow and compact mux panes collapse chrome gracefully.
 - **Do** keep animations zero-cost when idle (`useSpinnerFrame` 90ms and `useElapsedClock` 1000ms timers run only while `active()` is true).
 
 ### Don't:
 - **Don't** hardcode raw hex color literals inside surface components where a `ResolvedTuiTheme` role exists, or impose a fixed color scheme that breaks ANSI-16 terminal inheritance.
 - **Don't** render `[Button]` bracket pills or nested rectangular ASCII boxes around messages, sidebar rows, tabs, or inline actions.
 - **Don't** add drop shadows, decorative ASCII banners, or mouse-only interactions without a keyboard shortcut or leader chord.
-- **Don't** place non-BMP emoji or wide Nerd Font codepoints (`> U+FFFF`) in 1-cell icon slots where terminal width drift breaks column alignment.
+- **Don't** introduce new non-BMP emoji or wide Nerd Font codepoints (`> U+FFFF`) in 1-cell icon slots where terminal width drift breaks column alignment.
 - **Don't** rely on color alone to convey thread status, mode, or diff additions/deletions.
