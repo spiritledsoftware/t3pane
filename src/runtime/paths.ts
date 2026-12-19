@@ -72,10 +72,6 @@ export function getUserPreferencesPath(): string {
   return path.join(getT3PaneConfigDir(), "preferences.json");
 }
 
-export function getUserKeybindingsPath(): string {
-  return getTuiKeybindingsPath();
-}
-
 export function writeFileAtomicSecure(filePath: string, content: string, mode = 0o600): void {
   ensureDir(path.dirname(filePath));
   const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`;

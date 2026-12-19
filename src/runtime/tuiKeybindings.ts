@@ -8,7 +8,10 @@ import {
   type ParseError,
 } from "jsonc-parser";
 import type { TuiKeybindingCommand } from "../state/keybindingCommands.ts";
-import type { RawUserKeybindingRule } from "../state/keybindings.ts";
+import {
+  DEFAULT_TUI_KEYBINDINGS,
+  type RawUserKeybindingRule,
+} from "../state/keybindings.ts";
 import {
   ensureDir,
   getLegacyUserKeybindingsPath,
@@ -16,11 +19,16 @@ import {
   writeFileAtomicSecure,
 } from "./paths.ts";
 
+export interface KeybindingSlot {
+  readonly key: string;
+  readonly when?: string;
+  readonly isDefault?: boolean;
+}
+
 export interface LoadKeybindingsResult {
   readonly ok: boolean;
   readonly rules: ReadonlyArray<RawUserKeybindingRule>;
   readonly error?: string;
-  readonly migratedFromLegacy?: boolean;
 }
 
 export interface KeybindingMutationResult {
@@ -41,6 +49,10 @@ const STARTER_KEYBINDINGS_TEMPLATE = `// t3pane keybinding overrides (JSONC — 
 [
 ]
 `;
+
+function isRuleObject(value: unknown): value is RawUserKeybindingRule {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
 
 function parseKeybindingsJsoncText(text: string): {
   readonly ok: boolean;
@@ -78,21 +90,26 @@ function parseKeybindingsJsoncText(text: string): {
 export function loadTuiKeybindingsFile(options?: {
   readonly filePath?: string;
   readonly legacyPath?: string;
+  readonly allowLegacyMigration?: boolean;
 }): LoadKeybindingsResult {
   const filePath = options?.filePath ?? getTuiKeybindingsPath();
   const legacyPath = options?.legacyPath ?? getLegacyUserKeybindingsPath();
+  const allowLegacyMigration = options?.allowLegacyMigration ?? true;
 
   if (!fs.existsSync(filePath)) {
-    if (legacyPath && fs.existsSync(legacyPath)) {
+    if (allowLegacyMigration && legacyPath && fs.existsSync(legacyPath)) {
       try {
         const legacyText = fs.readFileSync(legacyPath, "utf8");
         const parsedLegacy = parseKeybindingsJsoncText(legacyText);
         if (parsedLegacy.ok && parsedLegacy.rules.length > 0) {
-          writeFileAtomicSecure(filePath, legacyText.endsWith("\n") ? legacyText : `${legacyText}\n`, 0o600);
+          writeFileAtomicSecure(
+            filePath,
+            legacyText.endsWith("\n") ? legacyText : `${legacyText}\n`,
+            0o600,
+          );
           return {
             ok: true,
             rules: parsedLegacy.rules,
-            migratedFromLegacy: true,
           };
         }
       } catch {
@@ -104,8 +121,7 @@ export function loadTuiKeybindingsFile(options?: {
 
   try {
     const text = fs.readFileSync(filePath, "utf8");
-    const parsed = parseKeybindingsJsoncText(text);
-    return parsed;
+    return parseKeybindingsJsoncText(text);
   } catch (err) {
     return {
       ok: false,
@@ -157,26 +173,21 @@ function formatRuleObject(rule: RawUserKeybindingRule): Record<string, unknown> 
   return out;
 }
 
-function sameRuleSlot(a: RawUserKeybindingRule, b: { key: string; when?: string }): boolean {
+function sameRuleSlot(a: unknown, b: { readonly key: string; readonly when?: string }): boolean {
+  if (!isRuleObject(a) || typeof a.key !== "string") return false;
   return (
-    typeof a.key === "string" &&
     a.key.trim().toLowerCase() === b.key.trim().toLowerCase() &&
-    (a.when?.trim() ?? "") === (b.when?.trim() ?? "")
+    (typeof a.when === "string" ? a.when.trim() : "") === (b.when?.trim() ?? "")
   );
 }
 
-/**
- * Adds or updates a rule in `tui-keybindings.json` while preserving JSONC comments and formatting.
- * Optionally tombstones an old default binding slot in the same write (used by Settings UI rebind).
- */
-export function upsertUserKeybindingRule(
-  rule: RawUserKeybindingRule,
-  options?: {
-    readonly filePath?: string;
-    readonly replaceSlot?: { readonly key: string; readonly when?: string; readonly isDefault: boolean };
-  },
+function mutateKeybindingsFile(
+  filePath: string,
+  mutator: (ctx: {
+    readonly getRules: () => ReadonlyArray<RawUserKeybindingRule>;
+    readonly applyEdit: (jsonPath: Array<string | number>, value: unknown) => void;
+  }) => void,
 ): KeybindingMutationResult {
-  const filePath = options?.filePath ?? getTuiKeybindingsPath();
   const state = readExistingForMutation(filePath);
   if (!state.ok) return { ok: false, error: state.error };
 
@@ -192,96 +203,102 @@ export function upsertUserKeybindingRule(
     }
   };
 
-  if (options?.replaceSlot) {
-    const slot = options.replaceSlot;
-    // Remove any existing user entries on the replaced slot (reverse order so indices stay valid)
-    for (let i = currentRules.length - 1; i >= 0; i--) {
-      if (sameRuleSlot(currentRules[i]!, slot)) {
-        applyEdit([i], undefined);
-      }
-    }
-    if (slot.isDefault && !sameRuleSlot(rule, slot)) {
-      const tombstone = formatRuleObject({ key: slot.key, command: null, when: slot.when });
-      applyEdit([currentRules.length], tombstone);
-    }
-  }
-
-  // Replace existing user entry on the new rule's exact slot, or append
-  const existingIdx = currentRules.findIndex((r) => sameRuleSlot(r, rule));
-  const formatted = formatRuleObject(rule);
-  if (existingIdx >= 0) {
-    applyEdit([existingIdx], formatted);
-  } else {
-    applyEdit([currentRules.length], formatted);
-  }
+  mutator({
+    getRules: () => currentRules,
+    applyEdit,
+  });
 
   const finalText = text.endsWith("\n") ? text : `${text}\n`;
   writeFileAtomicSecure(filePath, finalText, 0o600);
   return { ok: true, rules: currentRules };
+}
+
+/**
+ * Adds or updates a rule in `tui-keybindings.json` while preserving JSONC comments and formatting.
+ * Optionally tombstones an old default binding slot in the same write (used by Settings UI rebind).
+ */
+export function upsertUserKeybindingRule(
+  rule: RawUserKeybindingRule,
+  options?: {
+    readonly filePath?: string;
+    readonly replaceSlot?: KeybindingSlot;
+  },
+): KeybindingMutationResult {
+  const filePath = options?.filePath ?? getTuiKeybindingsPath();
+  return mutateKeybindingsFile(filePath, ({ getRules, applyEdit }) => {
+    if (options?.replaceSlot) {
+      const slot = options.replaceSlot;
+      const rules = getRules();
+      for (let i = rules.length - 1; i >= 0; i--) {
+        if (sameRuleSlot(rules[i], slot)) {
+          applyEdit([i], undefined);
+        }
+      }
+      if (slot.isDefault && !sameRuleSlot(rule, slot)) {
+        const tombstone = formatRuleObject({ key: slot.key, command: null, when: slot.when });
+        applyEdit([getRules().length], tombstone);
+      }
+    }
+
+    const rulesAfterReplace = getRules();
+    const existingIdx = rulesAfterReplace.findIndex((r) => sameRuleSlot(r, rule));
+    const formatted = formatRuleObject(rule);
+    if (existingIdx >= 0) {
+      applyEdit([existingIdx], formatted);
+    } else {
+      applyEdit([rulesAfterReplace.length], formatted);
+    }
+  });
 }
 
 export function unbindKeybindingRule(
-  target: { readonly key: string; readonly when?: string; readonly isDefault?: boolean },
+  target: KeybindingSlot,
   options?: { readonly filePath?: string },
 ): KeybindingMutationResult {
   const filePath = options?.filePath ?? getTuiKeybindingsPath();
-  const state = readExistingForMutation(filePath);
-  if (!state.ok) return { ok: false, error: state.error };
-
-  let text = state.text;
-  let currentRules = [...state.rules];
-
-  const applyEdit = (jsonPath: Array<string | number>, value: unknown) => {
-    const edits = modify(text, jsonPath, value, { formattingOptions: JSONC_FORMAT_OPTIONS });
-    text = applyEdits(text, edits);
-    const reparsed = parseKeybindingsJsoncText(text);
-    if (reparsed.ok) currentRules = [...reparsed.rules];
-  };
-
-  for (let i = currentRules.length - 1; i >= 0; i--) {
-    if (sameRuleSlot(currentRules[i]!, target)) {
-      applyEdit([i], undefined);
+  return mutateKeybindingsFile(filePath, ({ getRules, applyEdit }) => {
+    const rules = getRules();
+    for (let i = rules.length - 1; i >= 0; i--) {
+      if (sameRuleSlot(rules[i], target)) {
+        applyEdit([i], undefined);
+      }
     }
-  }
-
-  if (target.isDefault !== false) {
-    const tombstone = formatRuleObject({ key: target.key, command: null, when: target.when });
-    applyEdit([currentRules.length], tombstone);
-  }
-
-  const finalText = text.endsWith("\n") ? text : `${text}\n`;
-  writeFileAtomicSecure(filePath, finalText, 0o600);
-  return { ok: true, rules: currentRules };
+    if (target.isDefault !== false) {
+      const tombstone = formatRuleObject({ key: target.key, command: null, when: target.when });
+      applyEdit([getRules().length], tombstone);
+    }
+  });
 }
 
 export function resetCommandKeybindingOverrides(
-  command: TuiKeybindingCommand,
-  options?: { readonly filePath?: string; readonly alsoRemoveSlot?: { readonly key: string; readonly when?: string } },
+  command: TuiKeybindingCommand | null,
+  options?: { readonly filePath?: string; readonly alsoRemoveSlot?: KeybindingSlot },
 ): KeybindingMutationResult {
   const filePath = options?.filePath ?? getTuiKeybindingsPath();
   if (!fs.existsSync(filePath)) return { ok: true, rules: [] };
 
-  const state = readExistingForMutation(filePath);
-  if (!state.ok) return { ok: false, error: state.error };
+  const defaultSlotsForCommand =
+    command === null
+      ? []
+      : DEFAULT_TUI_KEYBINDINGS.filter((r) => r.command === command).map((r) => ({
+          key: r.key,
+          when: r.when,
+        }));
 
-  let text = state.text;
-  let currentRules = [...state.rules];
-
-  for (let i = currentRules.length - 1; i >= 0; i--) {
-    const r = currentRules[i]!;
-    const matchesCmd = r.command === command;
-    const matchesSlot = options?.alsoRemoveSlot ? sameRuleSlot(r, options.alsoRemoveSlot) : false;
-    if (matchesCmd || matchesSlot) {
-      const edits = modify(text, [i], undefined, { formattingOptions: JSONC_FORMAT_OPTIONS });
-      text = applyEdits(text, edits);
-      const reparsed = parseKeybindingsJsoncText(text);
-      if (reparsed.ok) currentRules = [...reparsed.rules];
+  return mutateKeybindingsFile(filePath, ({ getRules, applyEdit }) => {
+    const rules = getRules();
+    for (let i = rules.length - 1; i >= 0; i--) {
+      const r = rules[i];
+      if (!isRuleObject(r)) continue;
+      const matchesCmd = command !== null && r.command === command;
+      const matchesSlot = options?.alsoRemoveSlot ? sameRuleSlot(r, options.alsoRemoveSlot) : false;
+      const matchesDefaultTombstone =
+        r.command === null && defaultSlotsForCommand.some((slot) => sameRuleSlot(r, slot));
+      if (matchesCmd || matchesSlot || matchesDefaultTombstone) {
+        applyEdit([i], undefined);
+      }
     }
-  }
-
-  const finalText = text.endsWith("\n") ? text : `${text}\n`;
-  writeFileAtomicSecure(filePath, finalText, 0o600);
-  return { ok: true, rules: currentRules };
+  });
 }
 
 export function resetAllKeybindingOverrides(options?: {
@@ -314,14 +331,23 @@ export function watchTuiKeybindings(
 
   let timer: ReturnType<typeof setTimeout> | null = null;
   let lastSnapshot = "";
-  const initial = loadTuiKeybindingsFile({ filePath, legacyPath });
+  const initial = loadTuiKeybindingsFile({
+    filePath,
+    legacyPath,
+    allowLegacyMigration: false,
+  });
   lastSnapshot = JSON.stringify(initial);
 
   const scheduleReload = () => {
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
       timer = null;
-      const next = loadTuiKeybindingsFile({ filePath, legacyPath });
+      // Never re-run one-time legacy migration on reload (allows external delete to reset cleanly)
+      const next = loadTuiKeybindingsFile({
+        filePath,
+        legacyPath,
+        allowLegacyMigration: false,
+      });
       const snap = JSON.stringify(next);
       if (snap !== lastSnapshot) {
         lastSnapshot = snap;

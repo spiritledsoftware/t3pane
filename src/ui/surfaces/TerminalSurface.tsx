@@ -181,8 +181,9 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
     });
   };
 
+  let nextTabNum = 1;
   const spawnNewTab = (initialCommand?: string) => {
-    const nextId = `term-${tabs().length + 1}`;
+    const nextId = `term-${++nextTabNum}`;
     setTabs((prev) => [...prev, nextId]);
     setTerminalId(nextId);
     if (initialCommand) {
@@ -223,14 +224,15 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
     setTerminalId(list[(idx + delta + list.length) % list.length]!);
   };
 
-  let lastTermActionSeq = 0;
+  let lastTermCmdSeq = 0;
   createEffect(() => {
-    const act = ui.appState.terminalAction();
-    if (!act || act.seq === lastTermActionSeq) return;
-    lastTermActionSeq = act.seq;
-    switch (act.kind) {
+    const cmd = ui.appState.terminalCommand();
+    if (!cmd || cmd.seq === lastTermCmdSeq) return;
+    lastTermCmdSeq = cmd.seq;
+    if (cmd.targetSurfaceId && cmd.targetSurfaceId !== ui.surface.id) return;
+    switch (cmd.kind) {
       case "new":
-        spawnNewTab(act.commandText);
+        spawnNewTab(cmd.commandText);
         break;
       case "close":
         if (isFocused()) closeActiveTab();

@@ -9,7 +9,7 @@ import type {
   PullRequestReviewVerdict,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { formatRelativeTime, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { KeyHintsBar, QuietAction, SurfaceHeader, TabStrip, ToastStack } from "../components/Primitives.tsx";
@@ -108,15 +108,19 @@ export function PullRequestsSurface(props: {
 
   const selectedPr = () => items()[selectedIdx()] ?? null;
 
-  // Clear inline draft state when switching PRs & publish active PR reference hint
+  // Clear inline draft state when switching PRs
   createEffect(() => {
-    const pr = selectedPr();
-    void pr?.url;
+    void selectedPr()?.url;
     setDiffFileIdx(0);
     setDiffLineIdx(0);
     setSelectedThreadIdx(0);
     setDraftComments([]);
     setActionsMenuOpen(false);
+  });
+
+  // Publish active PR reference hint while focused; clear on blur/unmount
+  createEffect(() => {
+    const pr = selectedPr();
     if (isFocused() && pr) {
       ui.appState.setActiveReferenceHint({
         surface: "pull-requests",
@@ -124,6 +128,13 @@ export function PullRequestsSurface(props: {
         prNumber: pr.number,
         citeText: `PR #${pr.number}: ${pr.title} (${pr.url})`,
       });
+    } else if (ui.appState.activeReferenceHint()?.surface === "pull-requests") {
+      ui.appState.setActiveReferenceHint(null);
+    }
+  });
+  onCleanup(() => {
+    if (ui.appState.activeReferenceHint()?.surface === "pull-requests") {
+      ui.appState.setActiveReferenceHint(null);
     }
   });
 

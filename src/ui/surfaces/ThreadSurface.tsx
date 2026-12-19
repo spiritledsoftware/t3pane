@@ -407,48 +407,47 @@ export function ThreadSurface(props: {
     insertMode: composerFocused(),
   }));
 
-  // React to global thread/composer commands dispatched via `appState.threadAction`
-  let lastThreadActionSeq = 0;
+  // React to global thread/composer commands dispatched via `appState.threadCommand` (surface-scoped)
+  let lastThreadCmdSeq = 0;
   createEffect(() => {
-    const act = ui.appState.threadAction();
-    if (!act || act.seq === lastThreadActionSeq) return;
-    lastThreadActionSeq = act.seq;
+    const cmd = ui.appState.threadCommand();
+    if (!cmd || cmd.seq === lastThreadCmdSeq) return;
+    lastThreadCmdSeq = cmd.seq;
+    if (cmd.targetSurfaceId !== ui.surface.id || !isFocused()) return;
 
     const blocks = timelineBlocks();
     const total = blocks.length;
-    switch (act.kind) {
+    switch (cmd.kind) {
       case "scrollTop":
-        if (!isFocused() || composerFocused()) return;
+        if (composerFocused()) return;
         setBlockCursor(0);
         scrollboxRef?.scrollTo(0);
         syncScrolledAboveBottom();
         return;
       case "scrollHalfDown": {
-        if (!isFocused() || composerFocused()) return;
+        if (composerFocused()) return;
         const half = Math.max(4, Math.floor(dims().height / 2));
         scrollTranscriptBy(half);
         if (total > 0) setBlockCursor((i) => Math.min(total - 1, i + 2));
         return;
       }
       case "scrollHalfUp": {
-        if (!isFocused() || composerFocused()) return;
+        if (composerFocused()) return;
         const half = Math.max(4, Math.floor(dims().height / 2));
         scrollTranscriptBy(-half);
         setBlockCursor((i) => Math.max(0, i - 2));
         return;
       }
       case "prevTurn":
-        if (!isFocused()) return;
         setBlockCursor((cur) => findNextBlockIndex(blocks, cur, -1, "turn"));
         scrollTranscriptBy(-6);
         return;
       case "nextTurn":
-        if (!isFocused()) return;
         setBlockCursor((cur) => findNextBlockIndex(blocks, cur, 1, "turn"));
         scrollTranscriptBy(6);
         return;
       case "goToFile":
-        if (!isFocused() || composerFocused()) return;
+        if (composerFocused()) return;
         if (!openFocusedBlockFile()) {
           void ui.dispatchCommand("files.toggle");
         }

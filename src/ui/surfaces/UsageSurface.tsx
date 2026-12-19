@@ -571,7 +571,7 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
       <KeyHintsBar
         hints={[
           { key: "1/2/3", label: "Cost / Tokens / Limits" },
-          { key: "w", label: "Window (24h/7d/30d/90d)" },
+          { key: "d/w/m/q", label: "24h/7d/30d/90d" },
           { key: "r", label: "Refresh" },
           { key: "Alt+W", label: "Close" },
         ]}

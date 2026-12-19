@@ -1,9 +1,8 @@
 import { useTerminalDimensions } from "@opentui/solid";
 import { For, Show, createMemo } from "solid-js";
 import {
-  formatLeaderDisplay,
+  formatPrefixHeader,
   getActiveContinuations,
-  validateLeaderKeyChord,
   type ContinuationEntry,
 } from "../../state/keybindings.ts";
 import { truncateText, useT3Ui } from "../context.tsx";
@@ -32,22 +31,9 @@ export function WhichKeyBar() {
   const visibleItems = createMemo(() => items().slice(0, maxVisibleItems()));
   const hiddenCount = () => Math.max(0, items().length - visibleItems().length);
 
-  const headerTitle = createMemo(() => {
-    const chords = pending();
-    if (chords.length === 0) return "";
-    const leaderCanonical =
-      validateLeaderKeyChord(ui.appState.tuiSettings().leaderKey) ?? "space";
-    const leaderLabel = formatLeaderDisplay(leaderCanonical);
-    if (chords.length === 1) {
-      if (chords[0] === leaderCanonical) return `${leaderLabel} · Leader`;
-      if (chords[0] === "g") return "g · Go to";
-      return `${chords[0]} · Prefix`;
-    }
-    const formatted = chords
-      .map((ch) => (ch === leaderCanonical ? leaderLabel : ch))
-      .join(" ");
-    return `${formatted} · Prefix`;
-  });
+  const headerTitle = createMemo(() =>
+    formatPrefixHeader(pending(), ui.appState.tuiSettings().leaderKey),
+  );
 
   return (
     <Show when={pending().length > 0 && items().length > 0}>

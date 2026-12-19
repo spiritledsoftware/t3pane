@@ -2,7 +2,7 @@ import { useKeyboard } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { IssueInvolvement, IssueListState } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { formatRelativeTime, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { KeyHintsBar, QuietAction, SurfaceHeader, TabStrip, ToastStack } from "../components/Primitives.tsx";
@@ -53,14 +53,20 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
   const selectedIssue = () => items()[selectedIdx()] ?? null;
 
   createEffect(() => {
-    if (!isFocused()) return;
     const iss = selectedIssue();
-    if (iss?.url) {
+    if (isFocused() && iss?.url) {
       ui.appState.setActiveReferenceHint({
         surface: "issues",
         url: iss.url,
         citeText: `${iss.key}: ${iss.title} (${iss.url})`,
       });
+    } else if (ui.appState.activeReferenceHint()?.surface === "issues") {
+      ui.appState.setActiveReferenceHint(null);
+    }
+  });
+  onCleanup(() => {
+    if (ui.appState.activeReferenceHint()?.surface === "issues") {
+      ui.appState.setActiveReferenceHint(null);
     }
   });
 

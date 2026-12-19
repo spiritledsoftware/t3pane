@@ -1,7 +1,7 @@
 import { useKeyboard } from "@opentui/solid";
 import { AsyncResult } from "effect/reactivity";
 import fs from "node:fs";
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
@@ -72,33 +72,40 @@ export function PreviewSurface(props: { readonly focused?: boolean; readonly sta
   });
 
   createEffect(() => {
-    if (!isFocused()) return;
     const sess = sessions()[selectedUrlIdx()];
     const info = sess ? navInfo(sess.navStatus) : null;
-    if (info?.url) {
+    if (isFocused() && info?.url) {
       ui.appState.setActiveReferenceHint({
         surface: "preview",
         url: info.url,
         citeText: info.url,
       });
+    } else if (ui.appState.activeReferenceHint()?.surface === "preview") {
+      ui.appState.setActiveReferenceHint(null);
+    }
+  });
+  onCleanup(() => {
+    if (ui.appState.activeReferenceHint()?.surface === "preview") {
+      ui.appState.setActiveReferenceHint(null);
     }
   });
 
-  let lastPreviewActionSeq = 0;
+  let lastPreviewCommandSeq = 0;
   createEffect(() => {
-    const act = ui.appState.previewAction();
-    if (!act || act.seq === lastPreviewActionSeq) return;
-    lastPreviewActionSeq = act.seq;
-    if (act.kind === "refresh") {
+    const cmd = ui.appState.previewCommand();
+    if (!cmd || cmd.seq === lastPreviewCommandSeq) return;
+    if (cmd.targetSurfaceId && cmd.targetSurfaceId !== ui.surface.id) return;
+    lastPreviewCommandSeq = cmd.seq;
+    if (cmd.kind === "refresh") {
       setRefreshTick((n) => n + 1);
       ui.appState.pushToast("Refreshed preview sessions", "info");
-    } else if (act.kind === "focusUrl") {
+    } else if (cmd.kind === "focusUrl") {
       const sess = sessions()[selectedUrlIdx()];
       const info = sess ? navInfo(sess.navStatus) : null;
       setUrlPromptText(info?.url ?? "");
       setFilterFocused(false);
       setUrlPromptOpen(true);
-    } else if (act.kind === "find") {
+    } else if (cmd.kind === "find") {
       setUrlPromptOpen(false);
       setFilterFocused(true);
     }

@@ -41,13 +41,15 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     editableFocus: isFocused() && (searchFocused() || renamingThreadId() !== null),
   }));
 
-  // React to global `gg` scroll-top command
+  // React to global `gg` scroll-top command (surface-scoped)
   let lastScrollSeq = 0;
   createEffect(() => {
-    const act = ui.appState.threadAction();
-    if (!act || act.seq === lastScrollSeq || act.kind !== "scrollTop") return;
-    lastScrollSeq = act.seq;
-    if (!isFocused() || searchFocused() || renamingThreadId() !== null) return;
+    const cmd = ui.appState.threadCommand();
+    if (!cmd || cmd.seq === lastScrollSeq || cmd.kind !== "scrollTop") return;
+    lastScrollSeq = cmd.seq;
+    if (cmd.targetSurfaceId !== ui.surface.id || !isFocused() || searchFocused() || renamingThreadId() !== null) {
+      return;
+    }
     setCursorIndex(0);
   });
 

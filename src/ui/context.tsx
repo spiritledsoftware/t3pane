@@ -16,6 +16,7 @@ import {
 import type { ThemeDefinition } from "@t3tools/shared/themePalettes";
 import * as DateTime from "effect/DateTime";
 import {
+  batch,
   createContext,
   createEffect,
   createMemo,
@@ -223,7 +224,7 @@ export interface T3UiContextValue extends SurfaceManagerContext {
   readonly evaluateWhenContext: () => TuiKeyContext;
   readonly registerSurfaceKeyContext: (
     id: string,
-    getFlags: Accessor<Partial<TuiKeyContextInput> & { readonly active?: boolean }>,
+    getContextKeys: Accessor<Partial<TuiKeyContextInput> & { readonly active?: boolean }>,
   ) => () => void;
 }
 
@@ -802,11 +803,11 @@ export const T3UiProvider: ParentComponent<{
 
   const registerSurfaceKeyContext = (
     id: string,
-    getFlags: Accessor<Partial<TuiKeyContextInput> & { readonly active?: boolean }>,
+    getContextKeys: Accessor<Partial<TuiKeyContextInput> & { readonly active?: boolean }>,
   ): (() => void) => {
-    surfaceContextProviders.set(id, getFlags);
+    surfaceContextProviders.set(id, getContextKeys);
     return () => {
-      if (surfaceContextProviders.get(id) === getFlags) {
+      if (surfaceContextProviders.get(id) === getContextKeys) {
         surfaceContextProviders.delete(id);
       }
     };
@@ -819,9 +820,9 @@ export const T3UiProvider: ParentComponent<{
     const turnRunning = Boolean(
       activeThread?.thread.activeRunId || activeThread?.thread.status === "running",
     );
-    const rightPanelOpen = surfaceManager.isNativeSplitMode
-      ? props.surface.kind !== "thread" && props.surface.kind !== "sidebar"
-      : appState.singleRightSurface() !== null;
+    const rightPanelOpen = surfaceManager.hasOpenRightPanel();
+    const terminalOpen = surfaceManager.hasOpenSurfaceKind("terminal");
+    const previewOpen = surfaceManager.hasOpenSurfaceKind("preview");
 
     const merged: Record<string, unknown> = {
       isMac: process.platform === "darwin",
@@ -830,6 +831,8 @@ export const T3UiProvider: ParentComponent<{
       overlayOpen,
       modelPickerOpen: overlayKind === "model-picker",
       rightPanelOpen,
+      terminalOpen,
+      previewOpen,
       turnRunning,
       draftThreadRoute: appState.activeDraft() !== null && activeThread === null,
       usagePageOpen:
@@ -869,10 +872,10 @@ export const T3UiProvider: ParentComponent<{
       insertMode: appState.threadMode() === "insert",
     };
 
-    for (const getFlags of surfaceContextProviders.values()) {
-      const flags = getFlags();
-      if (flags.active === false) continue;
-      for (const [k, v] of Object.entries(flags)) {
+    for (const getContextKeys of surfaceContextProviders.values()) {
+      const contextKeys = getContextKeys();
+      if (contextKeys.active === false) continue;
+      for (const [k, v] of Object.entries(contextKeys)) {
         if (k === "active" || v === undefined) continue;
         if (k === "editableFocus" || k === "recordingKeybinding" || k === "terminalFocus") {
           merged[k] = Boolean(merged[k]) || Boolean(v);
@@ -882,27 +885,18 @@ export const T3UiProvider: ParentComponent<{
       }
     }
 
-    if (
-      overlayKind === "command-palette" ||
-      overlayKind === "thread-switcher" ||
-      overlayKind === "file-picker" ||
-      overlayKind === "content-search" ||
-      overlayKind === "pr-picker" ||
-      overlayKind === "model-picker" ||
-      overlayKind === "branch-picker" ||
-      overlayKind === "theme-picker" ||
-      overlayKind === "add-project" ||
-      overlayKind === "environment-picker"
-    ) {
-      merged.editableFocus = true;
-    }
-
     return createTuiKeyContext(merged as TuiKeyContextInput, appState.tuiSettings().leaderKey);
   };
 
   createEffect(
     on(
-      () => appState.overlay().kind,
+      () => [
+        appState.overlay().kind,
+        appState.focusedRegion(),
+        appState.singleMainView(),
+        appState.singleRightSurface(),
+        appState.threadMode(),
+      ],
       () => setPendingChords([]),
       { defer: true },
     ),
@@ -921,10 +915,27 @@ export const T3UiProvider: ParentComponent<{
     appState.pushToast(`Environment: ${environmentLabels().get(nextEnv) ?? nextEnv}`, "info");
   };
 
+  const currentFocusedSurfaceKind = (): SurfaceKind => {
+    if (surfaceManager.isNativeSplitMode) return props.surface.kind;
+    const region = appState.focusedRegion();
+    if (region === "sidebar") return "sidebar";
+    if (region === "details") return "details";
+    if (region === "right") return appState.singleRightSurface() ?? "thread";
+    return appState.singleMainView();
+  };
+
+  const activeFocusedReferenceHint = () => {
+    const hint = appState.activeReferenceHint();
+    if (!hint) return null;
+    return hint.surface === currentFocusedSurfaceKind() ? hint : null;
+  };
+
   const stepEffort = (delta: 1 | -1) => {
     const cfg = activeServerConfig();
-    const selProvider = appState.selectedProvider();
-    const selModel = appState.selectedModel();
+    const active = activeThreadShell();
+    const threadSelection = active?.thread.modelSelection;
+    const selProvider = appState.selectedProvider() ?? threadSelection?.instanceId ?? null;
+    const selModel = appState.selectedModel() ?? threadSelection?.model ?? null;
     let levels: ReadonlyArray<string> = ["low", "medium", "high", "xhigh"];
     if (cfg && selProvider && selModel) {
       const prov = cfg.providers.find((p) => p.instanceId === selProvider);
@@ -932,11 +943,18 @@ export const T3UiProvider: ParentComponent<{
       const effortDescriptor = model?.capabilities?.optionDescriptors?.find(
         (d) => d.id === "effort" && d.type === "select",
       );
-      if (effortDescriptor && effortDescriptor.type === "select" && effortDescriptor.options.length > 0) {
+      if (
+        effortDescriptor &&
+        effortDescriptor.type === "select" &&
+        effortDescriptor.options.length > 0
+      ) {
         levels = effortDescriptor.options.map((o) => o.id);
       }
     }
-    const cur = appState.selectedEffort() ?? "medium";
+    const threadEffortOpt = threadSelection?.options?.find((o) => o.id === "effort");
+    const threadEffort =
+      threadEffortOpt && typeof threadEffortOpt.value === "string" ? threadEffortOpt.value : null;
+    const cur = appState.selectedEffort() ?? threadEffort ?? "medium";
     const curIdx = levels.indexOf(cur);
     const nextIdx =
       curIdx < 0
@@ -946,6 +964,19 @@ export const T3UiProvider: ParentComponent<{
         : Math.max(0, Math.min(levels.length - 1, curIdx + delta));
     const next = levels[nextIdx]!;
     appState.setSelectedEffort(next);
+    if (active && threadSelection) {
+      const otherOpts = (threadSelection.options ?? []).filter((o) => o.id !== "effort");
+      void runAtomCommand(runtime.registry, runtime.atoms.threadCommands.setModelSelection, {
+        environmentId: active.environmentId,
+        input: {
+          threadId: active.thread.id,
+          modelSelection: {
+            ...threadSelection,
+            options: [...otherOpts, { id: "effort", value: next }],
+          },
+        },
+      });
+    }
     appState.pushToast(`Effort: ${next}`, "info");
   };
 
@@ -967,20 +998,18 @@ export const T3UiProvider: ParentComponent<{
       const cwd =
         activeThreadShell()?.thread.worktreePath ?? proj.project.workspaceRoot ?? process.cwd();
       const isLocal = runtime.discovered?.source === "local-runtime";
-      if (surfaceManager.isNativeSplitMode && isLocal && mux.capabilities.nativeShell) {
-        try {
-          await mux.openShell(cwd, {
-            title: `Script: ${script.name}`,
-            direction: "down",
-            ratio: 0.32,
-          });
-        } catch {
-          await surfaceManager.openSurface("terminal");
-        }
-      } else {
-        await surfaceManager.openSurface("terminal");
+      const openedNative = await surfaceManager.openNativeShellSplit({
+        cwd,
+        isLocalEnvironment: isLocal,
+        direction: "down",
+        ratio: 0.32,
+        title: `Script: ${script.name}`,
+        command: script.command,
+      });
+      if (!openedNative) {
+        await surfaceManager.openSurface("terminal", { noToggle: true });
+        appState.emitTerminalCommand("new", { commandText: `${script.command}\r` });
       }
-      appState.emitTerminalAction("new", `${script.command}\r`);
       appState.pushToast(`Running script "${script.name}"`, "info");
       return;
     }
@@ -999,7 +1028,7 @@ export const T3UiProvider: ParentComponent<{
     if (command.startsWith("modelPicker.jump.")) {
       const idx = Number(command.slice("modelPicker.jump.".length)) - 1;
       if (appState.overlay().kind === "model-picker") {
-        appState.emitModelPickerAction("jump", idx);
+        appState.emitModelPickerCommand("jump", idx);
       }
       return;
     }
@@ -1085,20 +1114,19 @@ export const T3UiProvider: ParentComponent<{
         return;
       }
       case "chat.citeSelection": {
-        const refHint = appState.activeReferenceHint();
+        const refHint = activeFocusedReferenceHint();
         if (refHint && refHint.surface !== "thread" && refHint.citeText) {
           appState.setReplyQuote(refHint.citeText);
           appState.pushToast("Cited into composer", "success");
           return;
         }
-        appState.emitThreadAction("citeSelection");
+        appState.emitThreadCommand(props.surface.id, "citeSelection");
         return;
       }
       case "editor.openFavorite": {
-        const refHint = appState.activeReferenceHint();
+        const refHint = activeFocusedReferenceHint();
         const target =
           refHint?.filePath ??
-          appState.selectedFilePath() ??
           activeThreadShell()?.thread.worktreePath ??
           activeProject()?.project.workspaceRoot;
         if (!target) {
@@ -1134,32 +1162,31 @@ export const T3UiProvider: ParentComponent<{
           activeProject()?.project.workspaceRoot ??
           process.cwd();
         const isLocal = runtime.discovered?.source === "local-runtime";
-        if (surfaceManager.isNativeSplitMode && isLocal && mux.capabilities.nativeShell) {
-          try {
-            await mux.openShell(cwd, {
-              title: activeProject()?.project.title ?? "Terminal",
-              direction: command === "terminal.splitVertical" ? "down" : "right",
-              ratio: 0.4,
-            });
-            return;
-          } catch {}
+        const openedNative = await surfaceManager.openNativeShellSplit({
+          cwd,
+          isLocalEnvironment: isLocal,
+          direction: command === "terminal.splitVertical" ? "down" : "right",
+          ratio: 0.4,
+          title: activeProject()?.project.title ?? "Terminal",
+        });
+        if (!openedNative) {
+          await surfaceManager.openSurface("terminal", { noToggle: true });
+          appState.emitTerminalCommand("new");
         }
-        await surfaceManager.openSurface("terminal");
-        appState.emitTerminalAction("new");
         return;
       }
       case "terminal.new":
-        await surfaceManager.openSurface("terminal");
-        appState.emitTerminalAction("new");
+        await surfaceManager.openSurface("terminal", { noToggle: true });
+        appState.emitTerminalCommand("new");
         return;
       case "terminal.close":
-        appState.emitTerminalAction("close");
+        appState.emitTerminalCommand("close", { targetSurfaceId: props.surface.id });
         return;
       case "terminal.previous":
-        appState.emitTerminalAction("previous");
+        appState.emitTerminalCommand("previous", { targetSurfaceId: props.surface.id });
         return;
       case "terminal.next":
-        appState.emitTerminalAction("next");
+        appState.emitTerminalCommand("next", { targetSurfaceId: props.surface.id });
         return;
       case "threadPanel.toggle":
         await surfaceManager.openSurface("details");
@@ -1177,21 +1204,19 @@ export const T3UiProvider: ParentComponent<{
           await surfaceManager.openSurface("diff");
         }
         return;
-      case "rightPanel.new": {
-        const cycle: ReadonlyArray<SurfaceKind> = ["diff", "files", "terminal", "preview"];
-        const cur = appState.singleRightSurface();
-        const next = cur ? cycle[(cycle.indexOf(cur) + 1) % cycle.length]! : "diff";
-        await surfaceManager.openSurface(next);
+      case "rightPanel.new":
+        await surfaceManager.cycleRightPanel();
         return;
-      }
       case "rightPanel.toggleMaximized":
         if (!surfaceManager.isNativeSplitMode) {
-          if (!appState.singleRightSurface()) {
-            appState.setSingleRightSurface("diff");
-          }
           const next = !appState.rightPanelMaximized();
-          appState.setRightPanelMaximized(next);
-          if (next) appState.setFocusedRegion("right");
+          batch(() => {
+            if (!appState.singleRightSurface()) {
+              appState.setSingleRightSurface("diff");
+            }
+            if (next) appState.setFocusedRegion("right");
+            appState.setRightPanelMaximized(next);
+          });
           appState.pushToast(next ? "Right panel maximized" : "Right panel restored", "info");
         } else {
           appState.pushToast("Use your terminal multiplexer's pane zoom in native split mode", "info");
@@ -1210,15 +1235,15 @@ export const T3UiProvider: ParentComponent<{
         await surfaceManager.openSurface("preview");
         return;
       case "preview.refresh":
-        appState.emitPreviewAction("refresh");
+        appState.emitPreviewCommand("refresh", props.surface.id);
         return;
       case "preview.focusUrl":
-        await surfaceManager.openSurface("preview");
-        appState.emitPreviewAction("focusUrl");
+        await surfaceManager.openSurface("preview", { noToggle: true });
+        appState.emitPreviewCommand("focusUrl");
         return;
       case "preview.find":
-        await surfaceManager.openSurface("preview");
-        appState.emitPreviewAction("find");
+        await surfaceManager.openSurface("preview", { noToggle: true });
+        appState.emitPreviewCommand("find");
         return;
       case "chat.find":
         appState.setThreadFindQuery((q) => (q === null ? "" : null));
@@ -1231,10 +1256,10 @@ export const T3UiProvider: ParentComponent<{
         }
         return;
       case "modelPicker.previousProvider":
-        appState.emitModelPickerAction("previousProvider");
+        appState.emitModelPickerCommand("previousProvider");
         return;
       case "modelPicker.nextProvider":
-        appState.emitModelPickerAction("nextProvider");
+        appState.emitModelPickerCommand("nextProvider");
         return;
       case "composer.effort":
         await surfaceManager.openOverlay({ kind: "effort-picker" });
@@ -1329,31 +1354,31 @@ export const T3UiProvider: ParentComponent<{
         return;
       }
       case "composer.sendAlternate":
-        appState.emitThreadAction("sendAlternate");
+        appState.emitThreadCommand(props.surface.id, "sendAlternate");
         return;
       case "composer.sendBackground":
-        appState.emitThreadAction("sendBackground");
+        appState.emitThreadCommand(props.surface.id, "sendBackground");
         return;
       case "composer.sendAndNewThread":
-        appState.emitThreadAction("sendAndNewThread");
+        appState.emitThreadCommand(props.surface.id, "sendAndNewThread");
         return;
       case "composer.sendAndNextThread":
-        appState.emitThreadAction("sendAndNextThread");
+        appState.emitThreadCommand(props.surface.id, "sendAndNextThread");
         return;
       case "thread.scrollTop":
-        appState.emitThreadAction("scrollTop");
+        appState.emitThreadCommand(props.surface.id, "scrollTop");
         return;
       case "thread.scrollHalfPageDown":
-        appState.emitThreadAction("scrollHalfDown");
+        appState.emitThreadCommand(props.surface.id, "scrollHalfDown");
         return;
       case "thread.scrollHalfPageUp":
-        appState.emitThreadAction("scrollHalfUp");
+        appState.emitThreadCommand(props.surface.id, "scrollHalfUp");
         return;
       case "thread.previousTurn":
-        appState.emitThreadAction("prevTurn");
+        appState.emitThreadCommand(props.surface.id, "prevTurn");
         return;
       case "thread.nextTurn":
-        appState.emitThreadAction("nextTurn");
+        appState.emitThreadCommand(props.surface.id, "nextTurn");
         return;
       case "thread.goToFile": {
         const isThreadContext =
@@ -1363,7 +1388,7 @@ export const T3UiProvider: ParentComponent<{
             appState.singleMainView() === "thread" &&
             appState.threadMode() === "normal");
         if (isThreadContext) {
-          appState.emitThreadAction("goToFile");
+          appState.emitThreadCommand(props.surface.id, "goToFile");
         } else {
           await surfaceManager.openSurface("files");
         }
@@ -1402,10 +1427,10 @@ export const T3UiProvider: ParentComponent<{
         return;
       }
       case "thread.editQueuedMessage":
-        appState.emitThreadAction("editQueuedMessage");
+        appState.emitThreadCommand(props.surface.id, "editQueuedMessage");
         return;
       case "thread.copyReference": {
-        const refHint = appState.activeReferenceHint();
+        const refHint = activeFocusedReferenceHint();
         if (refHint?.url) {
           copyToClipboard(refHint.url, "Copied active URL");
           return;
@@ -1429,7 +1454,7 @@ export const T3UiProvider: ParentComponent<{
         return;
       }
       case "pullRequest.copyNumber": {
-        const refHint = appState.activeReferenceHint();
+        const refHint = activeFocusedReferenceHint();
         if (refHint?.prNumber) {
           copyToClipboard(`#${refHint.prNumber}`, `Copied #${refHint.prNumber}`);
           return;
@@ -1447,12 +1472,12 @@ export const T3UiProvider: ParentComponent<{
       case "thread.toggleRead": {
         const t = activeThreadShell();
         if (!t) return;
-        const threadMeta = t.thread as {
-          readonly latestRunCompletedAt?: string | null;
-          readonly lastVisitedAt?: string | null;
-        };
-        const completedAt = threadMeta.latestRunCompletedAt ? Date.parse(threadMeta.latestRunCompletedAt) : 0;
-        const visitedAt = threadMeta.lastVisitedAt ? Date.parse(threadMeta.lastVisitedAt) : 0;
+        const completedAt = t.thread.latestRunCompletedAt
+          ? DateTime.toEpochMillis(t.thread.latestRunCompletedAt)
+          : 0;
+        const visitedAt = t.thread.lastVisitedAt
+          ? DateTime.toEpochMillis(t.thread.lastVisitedAt)
+          : 0;
         const isUnread = completedAt > visitedAt;
         if (isUnread) {
           await runAtomCommand(runtime.registry, runtime.atoms.threadCommands.visit, {
@@ -1587,31 +1612,31 @@ export const T3UiProvider: ParentComponent<{
         return;
       case "usage.cost":
         appState.setUsageTab("cost");
-        await surfaceManager.openSurface("usage");
+        await surfaceManager.openSurface("usage", { noToggle: true });
         return;
       case "usage.tokens":
         appState.setUsageTab("tokens");
-        await surfaceManager.openSurface("usage");
+        await surfaceManager.openSurface("usage", { noToggle: true });
         return;
       case "usage.limits":
         appState.setUsageTab("limits");
-        await surfaceManager.openSurface("usage");
+        await surfaceManager.openSurface("usage", { noToggle: true });
         return;
       case "usage.period.day":
         appState.setUsageWindow("24h");
-        await surfaceManager.openSurface("usage");
+        await surfaceManager.openSurface("usage", { noToggle: true });
         return;
       case "usage.period.week":
         appState.setUsageWindow("7d");
-        await surfaceManager.openSurface("usage");
+        await surfaceManager.openSurface("usage", { noToggle: true });
         return;
       case "usage.period.month":
         appState.setUsageWindow("30d");
-        await surfaceManager.openSurface("usage");
+        await surfaceManager.openSurface("usage", { noToggle: true });
         return;
       case "usage.period.quarter":
         appState.setUsageWindow("90d");
-        await surfaceManager.openSurface("usage");
+        await surfaceManager.openSurface("usage", { noToggle: true });
         return;
       case "pullRequests.open":
         await surfaceManager.openSurface("pull-requests");
@@ -1636,7 +1661,7 @@ export const T3UiProvider: ParentComponent<{
         return;
       case "themeEditor.toggle":
         appState.setSettingsSection("appearance");
-        await surfaceManager.openSurface("settings");
+        await surfaceManager.openSurface("settings", { noToggle: true });
         appState.pushToast("Opened Appearance settings (live CSS theme authoring is desktop-only)", "info");
         return;
       case "appearance.cycle": {
@@ -1770,9 +1795,9 @@ export const T3UiProvider: ParentComponent<{
  */
 export function useSurfaceKeyContext(
   id: string,
-  getFlags: Accessor<Partial<TuiKeyContextInput> & { readonly active?: boolean }>,
+  getContextKeys: Accessor<Partial<TuiKeyContextInput> & { readonly active?: boolean }>,
 ): void {
   const ui = useT3Ui();
-  const unregister = ui.registerSurfaceKeyContext(id, getFlags);
+  const unregister = ui.registerSurfaceKeyContext(id, getContextKeys);
   onCleanup(unregister);
 }

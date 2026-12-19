@@ -15,6 +15,7 @@ import {
   unbindKeybindingRule,
   upsertUserKeybindingRule,
   watchTuiKeybindings,
+  type KeybindingSlot,
 } from "../runtime/tuiKeybindings.ts";
 import {
   loadTuiSettings,
@@ -51,7 +52,7 @@ export type SurfaceKind =
 export type UsageTab = "cost" | "tokens" | "limits";
 export type UsageWindow = "24h" | "7d" | "30d" | "90d";
 
-export type ThreadActionKind =
+export type ThreadCommandKind =
   | "scrollTop"
   | "scrollHalfDown"
   | "scrollHalfUp"
@@ -65,9 +66,9 @@ export type ThreadActionKind =
   | "sendAndNextThread"
   | "editQueuedMessage";
 
-export type TerminalActionKind = "new" | "close" | "previous" | "next";
-export type ModelPickerActionKind = "previousProvider" | "nextProvider" | "jump";
-export type PreviewActionKind = "refresh" | "focusUrl" | "find";
+export type TerminalCommandKind = "new" | "close" | "previous" | "next";
+export type ModelPickerCommandKind = "previousProvider" | "nextProvider" | "jump";
+export type PreviewCommandKind = "refresh" | "focusUrl" | "find";
 
 export interface ActiveReferenceHint {
   readonly surface: SurfaceKind;
@@ -253,7 +254,7 @@ export function createAppState() {
 
   const upsertKeybindingOverride = (
     rule: RawUserKeybindingRule,
-    replaceSlot?: { readonly key: string; readonly when?: string; readonly isDefault: boolean },
+    replaceSlot?: KeybindingSlot,
   ): { readonly ok: boolean; readonly error?: string } => {
     const res = upsertUserKeybindingRule(rule, { replaceSlot });
     if (!res.ok) {
@@ -265,11 +266,9 @@ export function createAppState() {
     return { ok: true };
   };
 
-  const unbindKeybinding = (target: {
-    readonly key: string;
-    readonly when?: string;
-    readonly isDefault?: boolean;
-  }): { readonly ok: boolean; readonly error?: string } => {
+  const unbindKeybinding = (
+    target: KeybindingSlot,
+  ): { readonly ok: boolean; readonly error?: string } => {
     const res = unbindKeybindingRule(target);
     if (!res.ok) {
       pushToast(res.error ?? "Failed to unbind keybinding", "error");
@@ -281,8 +280,8 @@ export function createAppState() {
   };
 
   const resetCommandKeybindings = (
-    command: TuiKeybindingCommand,
-    alsoRemoveSlot?: { readonly key: string; readonly when?: string },
+    command: TuiKeybindingCommand | null,
+    alsoRemoveSlot?: KeybindingSlot,
   ): { readonly ok: boolean; readonly error?: string } => {
     const res = resetCommandKeybindingOverrides(command, { alsoRemoveSlot });
     if (!res.ok) {
@@ -364,40 +363,51 @@ export function createAppState() {
   const [diffScope, setDiffScope] = createSignal<"branch" | "unstaged" | "latest">("branch");
   const [activeReferenceHint, setActiveReferenceHint] = createSignal<ActiveReferenceHint | null>(null);
 
-  // Overlays & surface action channels
+  // Overlays & surface-targeted command channels (scoped by targetSurfaceId to prevent cross-renderer bleed)
   const [overlay, setOverlay] = createSignal<OverlayMode>({ kind: "none" });
   const [threadMode, setThreadMode] = createSignal<"normal" | "insert">("insert");
-  const [threadAction, setThreadAction] = createSignal<{
+  const [threadCommand, setThreadCommand] = createSignal<{
     readonly seq: number;
-    readonly kind: ThreadActionKind;
+    readonly targetSurfaceId: string;
+    readonly kind: ThreadCommandKind;
   } | null>(null);
-  const [terminalAction, setTerminalAction] = createSignal<{
+  const [terminalCommand, setTerminalCommand] = createSignal<{
     readonly seq: number;
-    readonly kind: TerminalActionKind;
+    readonly targetSurfaceId?: string;
+    readonly kind: TerminalCommandKind;
     readonly commandText?: string;
   } | null>(null);
-  const [modelPickerAction, setModelPickerAction] = createSignal<{
+  const [modelPickerCommand, setModelPickerCommand] = createSignal<{
     readonly seq: number;
-    readonly kind: ModelPickerActionKind;
+    readonly kind: ModelPickerCommandKind;
     readonly index?: number;
   } | null>(null);
-  const [previewAction, setPreviewAction] = createSignal<{
+  const [previewCommand, setPreviewCommand] = createSignal<{
     readonly seq: number;
-    readonly kind: PreviewActionKind;
+    readonly targetSurfaceId?: string;
+    readonly kind: PreviewCommandKind;
   } | null>(null);
 
-  let actionSeq = 0;
-  const emitThreadAction = (kind: ThreadActionKind) => {
-    setThreadAction({ seq: ++actionSeq, kind });
+  let commandSeq = 0;
+  const emitThreadCommand = (targetSurfaceId: string, kind: ThreadCommandKind) => {
+    setThreadCommand({ seq: ++commandSeq, targetSurfaceId, kind });
   };
-  const emitTerminalAction = (kind: TerminalActionKind, commandText?: string) => {
-    setTerminalAction({ seq: ++actionSeq, kind, commandText });
+  const emitTerminalCommand = (
+    kind: TerminalCommandKind,
+    options?: { readonly targetSurfaceId?: string; readonly commandText?: string },
+  ) => {
+    setTerminalCommand({
+      seq: ++commandSeq,
+      targetSurfaceId: options?.targetSurfaceId,
+      kind,
+      commandText: options?.commandText,
+    });
   };
-  const emitModelPickerAction = (kind: ModelPickerActionKind, index?: number) => {
-    setModelPickerAction({ seq: ++actionSeq, kind, index });
+  const emitModelPickerCommand = (kind: ModelPickerCommandKind, index?: number) => {
+    setModelPickerCommand({ seq: ++commandSeq, kind, index });
   };
-  const emitPreviewAction = (kind: PreviewActionKind) => {
-    setPreviewAction({ seq: ++actionSeq, kind });
+  const emitPreviewCommand = (kind: PreviewCommandKind, targetSurfaceId?: string) => {
+    setPreviewCommand({ seq: ++commandSeq, targetSurfaceId, kind });
   };
 
   const pushHistory = (entry: NavigationEntry) => {
@@ -661,14 +671,14 @@ export function createAppState() {
     setOverlay,
     threadMode,
     setThreadMode,
-    threadAction,
-    emitThreadAction,
-    terminalAction,
-    emitTerminalAction,
-    modelPickerAction,
-    emitModelPickerAction,
-    previewAction,
-    emitPreviewAction,
+    threadCommand,
+    emitThreadCommand,
+    terminalCommand,
+    emitTerminalCommand,
+    modelPickerCommand,
+    emitModelPickerCommand,
+    previewCommand,
+    emitPreviewCommand,
     toasts,
     pushToast,
   };

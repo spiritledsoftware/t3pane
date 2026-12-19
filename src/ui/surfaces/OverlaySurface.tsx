@@ -14,8 +14,10 @@ import { getTuiKeybindingsPath } from "../../runtime/paths.ts";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { getCommandMetadata } from "../../state/keybindingCommands.ts";
 import {
+  createTuiKeyContext,
   formatLeaderDisplay,
-  getEffectiveKeybindingRows,
+  formatPrefixHeader,
+  getCheatsheetKeybindingRows,
   validateLeaderKeyChord,
 } from "../../state/keybindings.ts";
 import {
@@ -23,6 +25,7 @@ import {
   resolveThreadStatusBadge,
   toneColor,
   truncateText,
+  useSurfaceKeyContext,
   useT3Ui,
   type ScopedThread,
 } from "../context.tsx";
@@ -457,6 +460,14 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
   const [addProjectPath, setAddProjectPath] = createSignal(process.cwd());
   const [addProjectTitle, setAddProjectTitle] = createSignal("");
 
+  useSurfaceKeyContext("overlay", () => {
+    const k = mode().kind;
+    return {
+      active: k !== "none",
+      editableFocus: k !== "none" && k !== "keymap-cheatsheet" && k !== "confirm",
+    };
+  });
+
   // Reset search & selection whenever overlay mode changes
   createEffect(() => {
     const m = mode();
@@ -635,7 +646,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
         { id: "act:connections", group: "Views", label: "Connections & Peer Links", shortcut: "g c", onSelect: () => ui.dispatchCommand("connections.open") },
         { id: "act:scheduled", group: "Views", label: "Scheduled Tasks", onSelect: () => ui.dispatchCommand("scheduledTasks.open") },
         { id: "act:settings", group: "Views", label: "Open Settings", shortcut: "g s", onSelect: () => ui.dispatchCommand("settings.open") },
-        { id: "act:keymap", group: "Help", label: "Keymap & Leader Chords Cheat-Sheet", shortcut: "?", onSelect: () => ui.surfaceManager.openOverlay({ kind: "keymap-cheatsheet" }) },
+        { id: "act:keymap", group: "Help", label: "Keymap & Key Sequences", shortcut: "?", onSelect: () => ui.surfaceManager.openOverlay({ kind: "keymap-cheatsheet" }) },
         { id: "act:model", group: "Composer", label: "Switch Model / Provider…", shortcut: "SPC m", onSelect: () => ui.surfaceManager.openOverlay({ kind: "model-picker" }) },
         { id: "act:effort", group: "Composer", label: "Change Effort / Thinking…", shortcut: "SPC e", onSelect: () => ui.surfaceManager.openOverlay({ kind: "effort-picker" }) },
         { id: "act:mode", group: "Composer", label: "Cycle Permission Mode", shortcut: "Alt+A", onSelect: () => ui.dispatchCommand("composer.mode") },
@@ -1126,14 +1137,14 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
   const overlayCols = () => (props.standalone ? dims().width : Math.floor(dims().width * 0.86));
   const showSplitPreview = () => isTelescopeMode() && shouldUseSplitPicker(overlayCols());
 
-  // Handle modelPicker.previousProvider / nextProvider / jump.1..9 actions
+  // Handle modelPicker.previousProvider / nextProvider / jump.1..9 commands
   let lastModelPickerSeq = 0;
   createEffect(() => {
-    const act = ui.appState.modelPickerAction();
-    if (!act || act.seq === lastModelPickerSeq || mode().kind !== "model-picker") return;
-    lastModelPickerSeq = act.seq;
-    if (act.kind === "jump" && act.index !== undefined) {
-      const target = entries()[act.index];
+    const cmd = ui.appState.modelPickerCommand();
+    if (!cmd || cmd.seq === lastModelPickerSeq || mode().kind !== "model-picker") return;
+    lastModelPickerSeq = cmd.seq;
+    if (cmd.kind === "jump" && cmd.index !== undefined) {
+      const target = entries()[cmd.index];
       if (target) {
         const res = target.onSelect();
         Promise.resolve(res).finally(() => {
@@ -1142,14 +1153,14 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
       }
       return;
     }
-    if (act.kind === "previousProvider" || act.kind === "nextProvider") {
+    if (cmd.kind === "previousProvider" || cmd.kind === "nextProvider") {
       const enabledIds = (ui.activeServerConfig()?.providers ?? [])
         .filter((p) => p.enabled)
         .map((p) => p.instanceId);
       if (enabledIds.length === 0) return;
       const cycle: ReadonlyArray<string | null> = [null, ...enabledIds];
       const curIdx = cycle.indexOf(modelPickerProviderId());
-      const delta = act.kind === "nextProvider" ? 1 : -1;
+      const delta = cmd.kind === "nextProvider" ? 1 : -1;
       const next = cycle[(curIdx + delta + cycle.length) % cycle.length] ?? null;
       setModelPickerProviderId(next);
       setSelectedIdx(0);
@@ -1159,43 +1170,82 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
   // Dynamic Keymap Cheatsheet groupings derived from active compiled keybinding rules (only when open)
   const cheatsheetSections = createMemo(() => {
     if (mode().kind !== "keymap-cheatsheet") {
-      return { globalChords: [] as Array<{ readonly key: string; readonly label: string; readonly custom: boolean }>, prefixGroups: [] as Array<{ readonly title: string; readonly isLeader: boolean; readonly rows: Array<{ readonly key: string; readonly label: string }> }> };
+      return {
+        globalChords: [] as Array<{ readonly key: string; readonly label: string; readonly custom: boolean }>,
+        prefixGroups: [] as Array<{
+          readonly title: string;
+          readonly isLeader: boolean;
+          readonly rows: Array<{ readonly key: string; readonly label: string; readonly custom: boolean }>;
+        }>,
+      };
     }
     const leaderCanonical =
       validateLeaderKeyChord(ui.appState.tuiSettings().leaderKey) ?? "space";
     const leaderDisplay = formatLeaderDisplay(leaderCanonical);
-    const activeRows = getEffectiveKeybindingRows(ui.appState.compiledKeybindings()).filter(
-      (r) => r.origin !== "unbound" && r.command !== null,
+    const baseValues = ui.evaluateWhenContext().values;
+    const cheatsheetCtx = createTuiKeyContext(
+      {
+        mux: ui.mux.name,
+        editableFocus: false,
+        composerFocus: false,
+        composerEmpty: Boolean(baseValues.composerEmpty),
+        threadFocus: Boolean(baseValues.threadFocus),
+        normalMode: true,
+        insertMode: false,
+        terminalFocus: false,
+        terminalOpen: Boolean(baseValues.terminalOpen),
+        sidebarFocus: Boolean(baseValues.sidebarFocus),
+        diffFocus: Boolean(baseValues.diffFocus),
+        filesFocus: Boolean(baseValues.filesFocus),
+        previewFocus: Boolean(baseValues.previewFocus),
+        previewOpen: Boolean(baseValues.previewOpen),
+        settingsFocus: Boolean(baseValues.settingsFocus),
+        rightPanelOpen: Boolean(baseValues.rightPanelOpen),
+        turnRunning: Boolean(baseValues.turnRunning),
+        draftThreadRoute: Boolean(baseValues.draftThreadRoute),
+        overlayOpen: false,
+        modelPickerOpen: false,
+        usagePageOpen: Boolean(baseValues.usagePageOpen),
+        singlePane: Boolean(baseValues.singlePane),
+      },
+      leaderCanonical,
+    );
+    const activeRows = getCheatsheetKeybindingRows(
+      ui.appState.compiledKeybindings(),
+      cheatsheetCtx,
     );
 
     const globalChords: Array<{ readonly key: string; readonly label: string; readonly custom: boolean }> = [];
     const byPrefix = new Map<
       string,
-      { readonly title: string; readonly isLeader: boolean; readonly rows: Array<{ readonly key: string; readonly label: string }> }
+      {
+        readonly title: string;
+        readonly isLeader: boolean;
+        readonly rows: Array<{ readonly key: string; readonly label: string; readonly custom: boolean }>;
+      }
     >();
 
     for (const row of activeRows) {
       if (!row.command) continue;
       const label = getCommandMetadata(row.command).shortLabel;
+      const custom = row.origin === "custom";
       if (row.chordKeys.length <= 1) {
-        globalChords.push({ key: row.key, label, custom: row.origin === "custom" });
+        globalChords.push({ key: row.key, label, custom });
         continue;
       }
       const firstChord = row.chordKeys[0]!;
       const isLeader = row.usesLeader || firstChord === leaderCanonical;
       const prefixId = isLeader ? "__leader__" : firstChord;
       const title = isLeader
-        ? `${leaderDisplay} · Leader (<leader>)`
-        : firstChord === "g"
-          ? "g · Go-to Surfaces"
-          : `${firstChord} · Prefix`;
+        ? `${formatPrefixHeader([leaderCanonical], leaderCanonical)} (<leader>)`
+        : formatPrefixHeader([firstChord], leaderCanonical);
       const restKey = row.chordKeys.slice(1).join(" ");
       const displayKey = isLeader ? `${leaderDisplay} ${restKey}` : `${firstChord} ${restKey}`;
       const existing = byPrefix.get(prefixId);
       if (existing) {
-        existing.rows.push({ key: displayKey, label });
+        existing.rows.push({ key: displayKey, label, custom });
       } else {
-        byPrefix.set(prefixId, { title, isLeader, rows: [{ key: displayKey, label }] });
+        byPrefix.set(prefixId, { title, isLeader, rows: [{ key: displayKey, label, custom }] });
       }
     }
 
@@ -1449,7 +1499,9 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
                         </text>
                         <For each={group.rows}>
                           {(row) => (
-                            <text fg={c().text}>{`${row.key.padEnd(14)} ${row.label}`}</text>
+                            <text fg={row.custom ? ui.theme().semantic.success : c().text}>
+                              {`${row.custom ? "* " : "  "}${row.key.padEnd(14)} ${row.label}`}
+                            </text>
                           )}
                         </For>
                       </RailBlock>
@@ -1466,7 +1518,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
                   <For each={cheatsheetSections().globalChords}>
                     {(row) => (
                       <text fg={row.custom ? ui.theme().semantic.success : c().text}>
-                        {`${row.key.padEnd(14)} ${row.label}`}
+                        {`${row.custom ? "* " : "  "}${row.key.padEnd(14)} ${row.label}`}
                       </text>
                     )}
                   </For>
@@ -1501,8 +1553,17 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
             paddingRight={1}
             backgroundColor={c().chrome}
           >
-            <text fg={c().textMuted}>j/k Scroll · PgUp/PgDn Page · Esc/q/? Close</text>
-            <text fg={c().textMuted}>Settings → Keybindings to edit</text>
+            <text fg={c().textMuted} wrapMode="none">
+              {truncateText(
+                "j/k Scroll · PgUp/PgDn Page · Esc/q/? Close",
+                Math.max(20, overlayCols() - (overlayCols() >= 72 ? 32 : 4)),
+              )}
+            </text>
+            <Show when={overlayCols() >= 72}>
+              <text fg={c().textMuted} wrapMode="none" flexShrink={0}>
+                Settings → Keybindings to edit
+              </text>
+            </Show>
           </box>
         </Show>
 
@@ -1739,16 +1800,19 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
             paddingRight={1}
             backgroundColor={c().chrome}
           >
-            <text fg={c().textMuted}>
-              {mode().kind === "model-picker"
-                ? "↑↓ Select · Alt+[/] Provider · Alt+1–9 Jump · Enter Apply · Esc Close"
-                : mode().kind === "environment-picker" && ui.environmentIds().length <= 1
-                  ? "Enter Select · Alt+Shift+C Pair more hosts · Esc Close"
-                  : selectedEntry()?.preview?.kind === "file"
-                    ? "↑↓ Select · Enter Open · Ctrl+E $EDITOR · Esc Close"
-                    : "↑↓ Select · Enter Open · Esc Close"}
+            <text fg={c().textMuted} wrapMode="none">
+              {truncateText(
+                mode().kind === "model-picker"
+                  ? "↑↓ Select · Alt+[/] Provider · Alt+1–9 Jump · Enter Apply · Esc Close"
+                  : mode().kind === "environment-picker" && ui.environmentIds().length <= 1
+                    ? "Enter Select · Alt+Shift+C Pair more hosts · Esc Close"
+                    : selectedEntry()?.preview?.kind === "file"
+                      ? "↑↓ Select · Enter Open · Ctrl+E $EDITOR · Esc Close"
+                      : "↑↓ Select · Enter Open · Esc Close",
+                Math.max(16, overlayCols() - 12),
+              )}
             </text>
-            <text fg={c().textMuted}>
+            <text fg={c().textMuted} wrapMode="none" flexShrink={0}>
               {entries().length > 0
                 ? `${Math.min(entries().length, selectedIdx() + 1)}/${entries().length}`
                 : "0/0"}

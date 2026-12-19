@@ -4,7 +4,7 @@ import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { GitRefName } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import {
@@ -204,14 +204,20 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
   });
 
   createEffect(() => {
-    if (!isFocused()) return;
     const f = activeFile();
-    if (f?.path) {
+    if (isFocused() && f?.path) {
       ui.appState.setActiveReferenceHint({
         surface: "diff",
         filePath: f.path,
         citeText: f.path,
       });
+    } else if (ui.appState.activeReferenceHint()?.surface === "diff") {
+      ui.appState.setActiveReferenceHint(null);
+    }
+  });
+  onCleanup(() => {
+    if (ui.appState.activeReferenceHint()?.surface === "diff") {
+      ui.appState.setActiveReferenceHint(null);
     }
   });
 

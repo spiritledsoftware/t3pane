@@ -108,7 +108,6 @@ export function SinglePaneShell() {
               flexDirection="row"
               justifyContent="space-between"
               width="100%"
-              height={1}
               flexShrink={0}
               paddingLeft={1}
               paddingRight={1}

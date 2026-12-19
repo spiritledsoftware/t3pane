@@ -129,17 +129,18 @@ export function SettingsSurface(props: {
     | { readonly kind: "leader" }
     | {
         readonly kind: "rule";
-        readonly command: TuiKeybindingCommand;
+        readonly command: TuiKeybindingCommand | null;
         readonly label: string;
         readonly key: string | null;
         readonly when?: string;
         readonly origin: "default" | "custom" | "unbound";
+        readonly hasDefaultBinding?: boolean;
       };
 
   const [kbFilter, setKbFilter] = createSignal("");
   const [kbFilterFocused, setKbFilterFocused] = createSignal(false);
   const [kbShowAllCommands, setKbShowAllCommands] = createSignal(false);
-  const [captureState, setCaptureState] = createSignal<
+  type KeybindingCaptureState =
     | { readonly mode: "none" }
     | { readonly mode: "leader" }
     | {
@@ -150,8 +151,47 @@ export function SettingsSurface(props: {
         readonly mode: "sequence";
         readonly row: Extract<KeybindingListRow, { kind: "rule" }>;
         readonly chords: ReadonlyArray<string>;
-      }
-  >({ mode: "none" });
+      };
+
+  const [captureState, setCaptureState] = createSignal<KeybindingCaptureState>({ mode: "none" });
+
+  const formatCapturePrompt = (cap: KeybindingCaptureState): string => {
+    if (cap.mode === "leader") {
+      return "Recording Leader Key… Press a key or chord like Ctrl+X (Esc cancels)";
+    }
+    if (cap.mode === "chord") {
+      return `Recording chord for "${cap.row.label}"… Press chord (Esc cancels)`;
+    }
+    if (cap.mode === "sequence") {
+      return `Recording sequence for "${cap.row.label}": [${cap.chords.join(" ") || "…"}] (Enter saves · Backspace pops · Esc cancels)`;
+    }
+    return "";
+  };
+
+  const openKeybindingsInEditor = () => {
+    const kbPath = ensureKeybindingsStarterFile(getTuiKeybindingsPath());
+    void ui.openFileInEditor(kbPath);
+  };
+
+  const confirmResetAllKeybindings = () => {
+    void ui.surfaceManager.openOverlay({
+      kind: "confirm",
+      title: "Reset All Keybindings",
+      message: `Clear all overrides in ${getTuiKeybindingsPath()} back to defaults?`,
+      confirmLabel: "Reset All",
+      onConfirm: () => {
+        ui.appState.resetAllKeybindings();
+        ui.appState.pushToast("Reset all keybindings to defaults", "success");
+      },
+    });
+  };
+
+  const moveContentSelection = (delta: number, count: number) => {
+    if (count <= 0) return;
+    const next = Math.max(0, Math.min(count - 1, contentIdx() + delta));
+    setContentIdx(next);
+    contentScrollRef?.scrollTo(Math.max(0, next - 4));
+  };
 
   const keybindingRows = createMemo<ReadonlyArray<KeybindingListRow>>(() => {
     const effective = getEffectiveKeybindingRows(ui.appState.compiledKeybindings());
@@ -159,7 +199,18 @@ export function SettingsSurface(props: {
     const ruleRows: Array<Extract<KeybindingListRow, { kind: "rule" }>> = [];
 
     for (const r of effective) {
-      if (!r.command) continue;
+      if (r.command === null) {
+        ruleRows.push({
+          kind: "rule",
+          command: null,
+          label: "Unbound key",
+          key: r.key,
+          when: r.when,
+          origin: "unbound",
+          hasDefaultBinding: false,
+        });
+        continue;
+      }
       if (r.origin !== "unbound") boundCommands.add(r.command);
       if (!kbShowAllCommands() && r.origin === "unbound") continue;
       ruleRows.push({
@@ -169,6 +220,7 @@ export function SettingsSurface(props: {
         key: r.key,
         when: r.when,
         origin: r.origin,
+        hasDefaultBinding: r.hasDefaultBinding,
       });
     }
 
@@ -181,6 +233,7 @@ export function SettingsSurface(props: {
             label: getCommandMetadata(cmd).label,
             key: null,
             origin: "unbound",
+            hasDefaultBinding: false,
           });
         }
       }
@@ -190,7 +243,7 @@ export function SettingsSurface(props: {
     const filtered = q
       ? ruleRows.filter(
           (r) =>
-            r.command.toLowerCase().includes(q) ||
+            (r.command?.toLowerCase().includes(q) ?? false) ||
             r.label.toLowerCase().includes(q) ||
             (r.key?.toLowerCase().includes(q) ?? false) ||
             (r.when?.toLowerCase().includes(q) ?? false),
@@ -602,6 +655,10 @@ export function SettingsSurface(props: {
           );
           return;
         }
+        if (row.command === null) {
+          ui.appState.pushToast("Press u to remove this unbind rule", "info");
+          return;
+        }
         setCaptureState({ mode: "chord", row });
         ui.appState.pushToast(`Press new chord for "${row.label}" (Esc cancels)…`, "info");
         return;
@@ -615,6 +672,7 @@ export function SettingsSurface(props: {
     row: Extract<KeybindingListRow, { kind: "rule" }>,
     newKey: string,
   ) => {
+    if (!row.command) return;
     const validated = parseTuiKeySequence(newKey, ui.appState.tuiSettings().leaderKey);
     if (!validated.ok) {
       ui.appState.pushToast(`Invalid key sequence "${newKey}": ${validated.error}`, "warning");
@@ -623,7 +681,7 @@ export function SettingsSurface(props: {
     const res = ui.appState.upsertKeybindingOverride(
       { key: newKey, command: row.command, when: row.when },
       row.key
-        ? { key: row.key, when: row.when, isDefault: row.origin === "default" }
+        ? { key: row.key, when: row.when, isDefault: Boolean(row.hasDefaultBinding) }
         : undefined,
     );
     if (res.ok) {
@@ -671,15 +729,16 @@ export function SettingsSurface(props: {
       }
 
       if (cap.mode === "sequence") {
-        if (key.name === "escape") {
+        const noMods = !key.ctrl && !key.option && !key.meta && !key.shift && !key.super;
+        if (noMods && key.name === "escape") {
           setCaptureState({ mode: "none" });
           return;
         }
-        if (key.name === "backspace") {
+        if (noMods && key.name === "backspace") {
           setCaptureState({ ...cap, chords: cap.chords.slice(0, -1) });
           return;
         }
-        if (key.name === "return" && cap.chords.length > 0) {
+        if (noMods && key.name === "return" && cap.chords.length > 0) {
           const normalized = normalizeRecordedSequence(
             cap.chords,
             ui.appState.tuiSettings().leaderKey,
@@ -812,34 +871,22 @@ export function SettingsSurface(props: {
     }
     if (key.name === "down" || key.name === "j") {
       key.preventDefault();
-      if (count > 0) {
-        const next = Math.min(count - 1, contentIdx() + 1);
-        setContentIdx(next);
-        contentScrollRef?.scrollTo(Math.max(0, next - 4));
-      }
+      moveContentSelection(1, count);
       return;
     }
     if (key.name === "up" || key.name === "k") {
       key.preventDefault();
-      const next = Math.max(0, contentIdx() - 1);
-      setContentIdx(next);
-      contentScrollRef?.scrollTo(Math.max(0, next - 4));
+      moveContentSelection(-1, count);
       return;
     }
     if (key.name === "pagedown") {
       key.preventDefault();
-      if (count > 0) {
-        const next = Math.min(count - 1, contentIdx() + 10);
-        setContentIdx(next);
-        contentScrollRef?.scrollTo(Math.max(0, next - 4));
-      }
+      moveContentSelection(10, count);
       return;
     }
     if (key.name === "pageup") {
       key.preventDefault();
-      const next = Math.max(0, contentIdx() - 10);
-      setContentIdx(next);
-      contentScrollRef?.scrollTo(Math.max(0, next - 4));
+      moveContentSelection(-10, count);
       return;
     }
     if (key.name === "return" || key.name === "space") {
@@ -937,18 +984,18 @@ export function SettingsSurface(props: {
       setContentIdx(0);
     } else if (section() === "keybindings" && paneFocus() === "content" && key.name === "s") {
       const row = keybindingRows()[contentIdx()];
-      if (row?.kind === "rule") {
+      if (row?.kind === "rule" && row.command !== null) {
         key.preventDefault();
         setCaptureState({ mode: "sequence", row, chords: [] });
       }
     } else if (section() === "keybindings" && paneFocus() === "content" && key.name === "x") {
       const row = keybindingRows()[contentIdx()];
-      if (row?.kind === "rule" && row.key) {
+      if (row?.kind === "rule" && row.command !== null && row.key) {
         key.preventDefault();
         const res = ui.appState.unbindKeybinding({
           key: row.key,
           when: row.when,
-          isDefault: row.origin === "default",
+          isDefault: Boolean(row.hasDefaultBinding),
         });
         if (res.ok) ui.appState.pushToast(`Unbound [${row.key}] (${row.command})`, "info");
       }
@@ -964,24 +1011,21 @@ export function SettingsSurface(props: {
           row.command,
           row.key ? { key: row.key, when: row.when } : undefined,
         );
-        if (res.ok) ui.appState.pushToast(`Reset overrides for "${row.command}"`, "info");
+        if (res.ok) {
+          ui.appState.pushToast(
+            row.command
+              ? `Reset overrides for "${row.command}"`
+              : `Removed unbind rule for [${row.key ?? ""}]`,
+            "info",
+          );
+        }
       }
     } else if (section() === "keybindings" && key.name === "e") {
       key.preventDefault();
-      const kbPath = ensureKeybindingsStarterFile(getTuiKeybindingsPath());
-      void ui.openFileInEditor(kbPath);
+      openKeybindingsInEditor();
     } else if (section() === "keybindings" && key.name === "r" && key.shift) {
       key.preventDefault();
-      void ui.surfaceManager.openOverlay({
-        kind: "confirm",
-        title: "Reset All Keybindings",
-        message: "Clear all overrides in ~/.t3/userdata/tui-keybindings.json back to defaults?",
-        confirmLabel: "Reset All",
-        onConfirm: () => {
-          ui.appState.resetAllKeybindings();
-          ui.appState.pushToast("Reset all keybindings to defaults", "success");
-        },
-      });
+      confirmResetAllKeybindings();
     }
   });
 
@@ -1848,28 +1892,13 @@ export function SettingsSurface(props: {
                             keyHint="e"
                             label="Edit"
                             color={c().accent}
-                            onPress={() => {
-                              const kbPath = ensureKeybindingsStarterFile(getTuiKeybindingsPath());
-                              void ui.openFileInEditor(kbPath);
-                            }}
+                            onPress={openKeybindingsInEditor}
                           />
                           <QuietAction
                             keyHint="Shift+R"
                             label="Reset"
                             color={c().error}
-                            onPress={() => {
-                              void ui.surfaceManager.openOverlay({
-                                kind: "confirm",
-                                title: "Reset All Keybindings",
-                                message:
-                                  "Clear all overrides in ~/.t3/userdata/tui-keybindings.json back to defaults?",
-                                confirmLabel: "Reset All",
-                                onConfirm: () => {
-                                  ui.appState.resetAllKeybindings();
-                                  ui.appState.pushToast("Reset all keybindings to defaults", "success");
-                                },
-                              });
-                            }}
+                            onPress={confirmResetAllKeybindings}
                           />
                         </box>
                       </box>
@@ -1920,22 +1949,11 @@ export function SettingsSurface(props: {
                         </box>
                       </Show>
                       <Show when={captureState().mode !== "none"}>
-                        {(() => {
-                          const cap = () => captureState();
-                          return (
-                            <RailBlock railColor={c().accent} bg={c().surfaceOverlay}>
-                              <text fg={c().accent}>
-                                <strong>
-                                  {cap().mode === "leader"
-                                    ? "Recording Leader Key… Press a key or combo like Ctrl+X (Esc cancels)"
-                                    : cap().mode === "chord"
-                                      ? `Recording chord for "${(cap() as Extract<ReturnType<typeof captureState>, { mode: "chord" }>).row.label}"… Press key combo (Esc cancels)`
-                                      : `Recording sequence for "${(cap() as Extract<ReturnType<typeof captureState>, { mode: "sequence" }>).row.label}": [${(cap() as Extract<ReturnType<typeof captureState>, { mode: "sequence" }>).chords.join(" ") || "…"}] (Enter saves · Backspace pops · Esc cancels)`}
-                                </strong>
-                              </text>
-                            </RailBlock>
-                          );
-                        })()}
+                        <RailBlock railColor={c().accent} bg={c().surfaceOverlay}>
+                          <text fg={c().accent}>
+                            <strong>{formatCapturePrompt(captureState())}</strong>
+                          </text>
+                        </RailBlock>
                       </Show>
                       <For each={keybindingRows()}>
                         {(row, idx) => {
@@ -1988,12 +2006,16 @@ export function SettingsSurface(props: {
                               paddingLeft={1}
                               paddingRight={1}
                               border={["left"]}
-                              borderColor={selected() ? c().accent : c().canvas}
+                              borderColor={selected() ? c().accent : c().border}
                               backgroundColor={selected() ? c().sidebarRowActive : undefined}
                               onMouseDown={() => {
                                 setPaneFocus("content");
                                 setContentIdx(idx());
-                                setCaptureState({ mode: "chord", row });
+                                if (row.command === null) {
+                                  ui.appState.pushToast("Press u to remove this unbind rule", "info");
+                                } else {
+                                  setCaptureState({ mode: "chord", row });
+                                }
                               }}
                             >
                               <box flexDirection="row" gap={1} flexShrink={1} overflow="hidden">
@@ -2141,7 +2163,7 @@ export function SettingsSurface(props: {
                 ]
               : [
                   { key: "j/k", label: "Option" },
-                  { key: "Enter/Space", label: "Toggle / Edit" },
+                  { key: "Enter", label: "Toggle / Edit" },
                   { key: "Tab/Esc", label: "Back to Nav" },
                   { key: "Alt+W", label: "Close" },
                 ]

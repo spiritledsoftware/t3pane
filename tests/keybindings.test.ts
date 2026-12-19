@@ -46,6 +46,8 @@ import {
   formatKeyEventChord,
   formatLeaderDisplay,
   getActiveContinuations,
+  getCheatsheetKeybindingRows,
+  getEffectiveKeybindingRows,
   normalizeRecordedSequence,
   parseTuiChord,
   parseTuiKeySequence,
@@ -448,7 +450,8 @@ describe("tui-keybindings.json JSONC persistence, migration, comment preservatio
       expect(fs.existsSync(kbPath)).toBe(true);
       expect(loadTuiKeybindingsFile({ filePath: kbPath, legacyPath }).ok).toBe(true);
 
-      // Directory watch reloads external edits
+      // Directory watch reloads external edits and does NOT re-migrate legacy file on external deletion
+      fs.writeFileSync(legacyPath, JSON.stringify([{ key: "ctrl+y", command: "chat.new" }]), "utf8");
       const updates: number[] = [];
       const stop = watchTuiKeybindings(
         (result) => {
@@ -460,9 +463,95 @@ describe("tui-keybindings.json JSONC persistence, migration, comment preservatio
         fs.writeFileSync(kbPath, `[{ "key": "ctrl+o", "command": "chat.new" }]\n`, "utf8");
         await Bun.sleep(150);
         expect(updates).toContain(1);
+
+        fs.unlinkSync(kbPath);
+        await Bun.sleep(150);
+        expect(updates.at(-1)).toBe(0);
+        expect(fs.existsSync(kbPath)).toBe(false);
       } finally {
         stop();
       }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("regression: bare '+', bare uppercase rejection, non-object JSONC items, tombstones, cheatsheet filtering, and terminalOpen/previewOpen", () => {
+    // 1. Bare '+' parses cleanly; bare uppercase 'G' is rejected with canonical shift+g error
+    const plus = parseTuiChord("+");
+    expect(plus).not.toBeNull();
+    expect(plus?.key).toBe("+");
+    expect(parseTuiChord("G")).toBeNull();
+    const upperSeq = parseTuiKeySequence("G");
+    expect(upperSeq.ok).toBe(false);
+    if (!upperSeq.ok) {
+      expect(upperSeq.error).toContain("shift+g");
+    }
+
+    // 2. terminalOpen & previewOpen Context Keys work in when evaluation
+    const compiledOpen = compileKeybindingTable([
+      { key: "ctrl+y", command: "terminal.close", when: "terminalOpen && !previewOpen" },
+    ]);
+    expect(
+      stepKeySequence([], fakeKey({ name: "y", ctrl: true }), compiledOpen.rules, ctx({ terminalOpen: true, previewOpen: false })),
+    ).toEqual({ kind: "command", command: "terminal.close" });
+    expect(
+      stepKeySequence([], fakeKey({ name: "y", ctrl: true }), compiledOpen.rules, ctx({ terminalOpen: false, previewOpen: false })),
+    ).toEqual({ kind: "none" });
+
+    // 3. getEffectiveKeybindingRows preserves conditional tombstones & tracks hasDefaultBinding
+    const compiledEff = compileKeybindingTable([
+      { key: "ctrl+b", command: null, when: "mux.tmux" },
+      { key: "ctrl+k", command: null, when: "!terminalFocus" },
+      { key: "g", command: "chat.new" },
+    ]);
+    const effRows = getEffectiveKeybindingRows(compiledEff.rules);
+    const condTombstone = effRows.find((r) => r.canonicalKey === "ctrl+b" && r.when === "mux.tmux");
+    expect(condTombstone?.command).toBeNull();
+    expect(condTombstone?.origin).toBe("unbound");
+
+    const tombstonedDefault = effRows.find(
+      (r) => r.canonicalKey === "ctrl+k" && r.command === "commandPalette.toggle",
+    );
+    expect(tombstonedDefault?.origin).toBe("unbound");
+    expect(tombstonedDefault?.hasDefaultBinding).toBe(true);
+
+    // 4. getCheatsheetKeybindingRows respects active mux context, tombstones, and exact-over-prefix shadowing
+    const tmuxSheet = getCheatsheetKeybindingRows(compiledEff.rules, ctx({ mux: "tmux" }));
+    expect(tmuxSheet.some((r) => r.canonicalKey === "ctrl+b")).toBe(false);
+    expect(tmuxSheet.some((r) => r.canonicalKey === "ctrl+k")).toBe(false);
+    // Exact rule "g" overrides longer "g d" prefix sequences in cheatsheet
+    expect(tmuxSheet.some((r) => r.canonicalKey === "g" && r.command === "chat.new")).toBe(true);
+    expect(tmuxSheet.some((r) => r.canonicalKey === "g d")).toBe(false);
+
+    const noneSheet = getCheatsheetKeybindingRows(compiledEff.rules, ctx({ mux: "none" }));
+    expect(noneSheet.some((r) => r.canonicalKey === "ctrl+b")).toBe(true);
+
+    // 5. Non-object JSONC array items don't crash file mutations and reset clears default tombstones
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-kb-reg-"));
+    try {
+      const kbPath = path.join(tmpDir, "tui-keybindings.json");
+      fs.writeFileSync(
+        kbPath,
+        `[\n  null,\n  42,\n  { "key": "ctrl+k", "command": null, "when": "!terminalFocus" },\n  { "key": "ctrl+b", "command": null, "when": "mux.tmux" }\n]\n`,
+        "utf8",
+      );
+      const resetDefault = resetCommandKeybindingOverrides("commandPalette.toggle", {
+        filePath: kbPath,
+      });
+      expect(resetDefault.ok).toBe(true);
+      const afterReset = loadTuiKeybindingsFile({ filePath: kbPath, allowLegacyMigration: false });
+      expect(afterReset.rules.some((r) => r && typeof r === "object" && r.key === "ctrl+k")).toBe(false);
+      // Conditional tombstone for ctrl+b remains until explicitly reset with command: null + slot
+      expect(afterReset.rules.some((r) => r && typeof r === "object" && r.key === "ctrl+b")).toBe(true);
+
+      const resetNull = resetCommandKeybindingOverrides(null, {
+        filePath: kbPath,
+        alsoRemoveSlot: { key: "ctrl+b", when: "mux.tmux" },
+      });
+      expect(resetNull.ok).toBe(true);
+      const afterNullReset = loadTuiKeybindingsFile({ filePath: kbPath, allowLegacyMigration: false });
+      expect(afterNullReset.rules.some((r) => r && typeof r === "object" && r.key === "ctrl+b")).toBe(false);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

@@ -35,7 +35,6 @@ export interface CompiledKeybindingRule {
   readonly origin: "default" | "user";
   readonly rawKey: string;
   readonly canonicalKey: string;
-  readonly chords: ReadonlyArray<KeybindingShortcut>;
   readonly chordKeys: ReadonlyArray<string>;
   readonly usesLeader: boolean;
   readonly command: TuiKeybindingCommand | null;
@@ -48,7 +47,9 @@ export interface TuiKeyContextInput {
   readonly composerFocus?: boolean;
   readonly composerEmpty?: boolean;
   readonly terminalFocus?: boolean;
+  readonly terminalOpen?: boolean;
   readonly previewFocus?: boolean;
+  readonly previewOpen?: boolean;
   readonly rightPanelOpen?: boolean;
   readonly turnRunning?: boolean;
   readonly draftThreadRoute?: boolean;
@@ -70,7 +71,6 @@ export interface TuiKeyContextInput {
 
 export interface TuiKeyContext {
   readonly values: Readonly<Record<string, boolean>>;
-  readonly isMac: boolean;
   readonly recordingKeybinding: boolean;
 }
 
@@ -98,6 +98,8 @@ function normalizeTuiKeyName(key: string): string {
 }
 
 function preprocessChordToken(token: string): string {
+  // Bare "+" is a literal plus key (upstream parseKeybindingShortcut("+") accepts it directly).
+  if (token === "+") return "+";
   // Upstream parseKeybindingShortcut does not recognize "super"; map whole modifier token to "meta".
   const parts = token.split("+");
   let trailingEmptyCount = 0;
@@ -112,6 +114,8 @@ function preprocessChordToken(token: string): string {
 export function parseTuiChord(token: string): KeybindingShortcut | null {
   const trimmed = token.trim();
   if (!trimmed || /\s/.test(trimmed)) return null;
+  // Require canonical "shift+<letter>" rather than ambiguous bare uppercase letters like "G"
+  if (/^[A-Z]$/.test(trimmed)) return null;
   const parsed = parseKeybindingShortcut(preprocessChordToken(trimmed));
   if (!parsed) return null;
 
@@ -199,6 +203,24 @@ export function formatLeaderDisplay(leaderKey: string): string {
     .join("+");
 }
 
+export function formatPrefixHeader(
+  chords: ReadonlyArray<string>,
+  leaderKey = DEFAULT_LEADER_KEY,
+): string {
+  if (chords.length === 0) return "";
+  const leaderCanonical = validateLeaderKeyChord(leaderKey) ?? DEFAULT_LEADER_KEY;
+  const leaderLabel = formatLeaderDisplay(leaderCanonical);
+  if (chords.length === 1) {
+    if (chords[0] === leaderCanonical) return `${leaderLabel} · Leader`;
+    if (chords[0] === "g") return "g · Go to";
+    return `${chords[0]} · Prefix`;
+  }
+  const formatted = chords
+    .map((ch) => (ch === leaderCanonical ? leaderLabel : ch))
+    .join(" ");
+  return `${formatted} · Prefix`;
+}
+
 export function parseTuiKeySequence(
   raw: string,
   leaderKey = DEFAULT_LEADER_KEY,
@@ -249,6 +271,12 @@ export function parseTuiKeySequence(
     }
     const parsed = parseTuiChord(token);
     if (!parsed) {
+      if (/^[A-Z]$/.test(token)) {
+        return {
+          ok: false,
+          error: `Use canonical "shift+${token.toLowerCase()}" instead of bare uppercase "${token}" in "${raw}"`,
+        };
+      }
       return { ok: false, error: `Invalid chord "${token}" in "${raw}"` };
     }
     chords.push(parsed);
@@ -338,7 +366,9 @@ export function createTuiKeyContext(
     composerFocus: Boolean(input.composerFocus),
     composerEmpty: Boolean(input.composerEmpty),
     terminalFocus,
+    terminalOpen: Boolean(input.terminalOpen) || terminalFocus,
     previewFocus: Boolean(input.previewFocus),
+    previewOpen: Boolean(input.previewOpen) || Boolean(input.previewFocus),
     rightPanelOpen: Boolean(input.rightPanelOpen),
     turnRunning: Boolean(input.turnRunning),
     draftThreadRoute: Boolean(input.draftThreadRoute),
@@ -367,7 +397,6 @@ export function createTuiKeyContext(
 
   return {
     values,
-    isMac,
     recordingKeybinding: Boolean(input.recordingKeybinding),
   };
 }
@@ -407,7 +436,7 @@ export const DEFAULT_TUI_KEYBINDINGS: ReadonlyArray<RawUserKeybindingRule> = [
   { key: "ctrl+shift+q", command: "session.detach" },
   { key: "ctrl+q", command: "session.quit" },
 
-  // Kitty Super shortcuts (active even inside terminalFocus)
+  // Kitty Super Chords (active even inside terminalFocus)
   { key: "super+k", command: "commandPalette.toggle" },
   { key: "super+p", command: "filePicker.toggle", when: "!overlayOpen" },
   { key: "super+b", command: "sidebar.toggle" },
@@ -607,7 +636,6 @@ export function compileKeybindingTable(
       origin,
       rawKey: raw.key.trim(),
       canonicalKey: parsedSeq.canonicalKey,
-      chords: parsedSeq.chords,
       chordKeys: parsedSeq.chordKeys,
       usesLeader: parsedSeq.usesLeader,
       command: raw.command,
@@ -788,12 +816,14 @@ export interface EffectiveKeybindingRow {
   readonly command: TuiKeybindingCommand | null;
   readonly when?: string;
   readonly origin: "default" | "custom" | "unbound";
+  readonly hasDefaultBinding?: boolean;
 }
 
 /**
- * Static (context-free) view of effective rules for Settings UI and Keymap Cheatsheet:
- * rules with matching `(canonicalKey, when)` supersede earlier ones; a `command: null`
- * tombstone with matching or broader (`undefined`) `when` marks earlier matching/child rules unbound.
+ * Static (context-free) view of effective rules for Settings UI:
+ * - Unconditional user rules (`when === undefined`) supersede earlier rules on the same sequence.
+ * - `command: null` tombstones mark matching defaults `"unbound"` (preserving conditional tombstones
+ *   as visible `"unbound"` rows when their `when` differs so users can inspect and reset them).
  */
 export function getEffectiveKeybindingRows(
   compiledRules: ReadonlyArray<CompiledKeybindingRule>,
@@ -801,22 +831,44 @@ export function getEffectiveKeybindingRows(
   const bySlot = new Map<string, EffectiveKeybindingRow>();
 
   for (const rule of compiledRules) {
-    const slotKey = `${rule.canonicalKey}\u0000${rule.when ?? ""}`;
+    const slotKey = JSON.stringify([rule.canonicalKey, rule.when ?? null]);
     if (rule.command === null) {
+      let matchedAny = false;
       for (const [k, existing] of bySlot) {
         const prefixMatch = startsWithPrefix(existing.chordKeys, rule.chordKeys);
         const whenMatches = rule.when === undefined || existing.when === rule.when;
         if (prefixMatch && whenMatches) {
-          if (existing.origin === "default") {
-            bySlot.set(k, { ...existing, origin: "unbound" });
+          matchedAny = true;
+          if (existing.origin === "default" || existing.hasDefaultBinding) {
+            bySlot.set(k, { ...existing, origin: "unbound", hasDefaultBinding: true });
           } else {
             bySlot.delete(k);
           }
         }
       }
+      if (!matchedAny) {
+        bySlot.set(slotKey, {
+          key: rule.rawKey,
+          canonicalKey: rule.canonicalKey,
+          chordKeys: rule.chordKeys,
+          usesLeader: rule.usesLeader,
+          command: null,
+          when: rule.when,
+          origin: "unbound",
+        });
+      }
       continue;
     }
 
+    if (rule.origin === "user" && rule.when === undefined) {
+      for (const [k, existing] of bySlot) {
+        if (existing.canonicalKey === rule.canonicalKey && k !== slotKey) {
+          bySlot.delete(k);
+        }
+      }
+    }
+
+    const prev = bySlot.get(slotKey);
     bySlot.set(slotKey, {
       key: rule.rawKey,
       canonicalKey: rule.canonicalKey,
@@ -825,8 +877,45 @@ export function getEffectiveKeybindingRows(
       command: rule.command,
       when: rule.when,
       origin: rule.origin === "user" ? "custom" : "default",
+      hasDefaultBinding: rule.origin === "default" || prev?.hasDefaultBinding,
     });
   }
 
   return [...bySlot.values()];
+}
+
+/**
+ * Context-aware surviving bindings for the Keymap Cheatsheet: evaluates `when` expressions
+ * (including `mux.*`, `isMac`, `singlePane`, `leaderReady`, etc.), applies tombstones, and omits
+ * longer prefix sequences shadowed by a later exact rule (e.g. binding `"g"` over `"g d"`).
+ */
+export function getCheatsheetKeybindingRows(
+  compiledRules: ReadonlyArray<CompiledKeybindingRule>,
+  ctx: TuiKeyContext,
+): ReadonlyArray<EffectiveKeybindingRow> {
+  const effective = computeSurvivingActiveRules(compiledRules, ctx);
+  const all = [...effective.values()];
+
+  return all
+    .filter((rule) => {
+      if (rule.command === null) return false;
+      // Exclude sequences whose prefix is beaten by a later exact-match rule
+      for (let len = 1; len < rule.chordKeys.length; len++) {
+        const prefixKey = rule.chordKeys.slice(0, len).join(" ");
+        const exact = effective.get(prefixKey);
+        if (exact && exact.index > rule.index) {
+          return false;
+        }
+      }
+      return true;
+    })
+    .map((rule) => ({
+      key: rule.rawKey,
+      canonicalKey: rule.canonicalKey,
+      chordKeys: rule.chordKeys,
+      usesLeader: rule.usesLeader,
+      command: rule.command,
+      when: rule.when,
+      origin: rule.origin === "user" ? ("custom" as const) : ("default" as const),
+    }));
 }

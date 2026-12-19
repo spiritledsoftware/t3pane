@@ -23,7 +23,7 @@ Unlike lightweight wrappers or partial CLI clients that reimplement wire protoco
 - **Runtime environment:** macOS and Linux terminals (local and remote SSH), running on Bun (`>= 1.5`) with Effect-TS and OpenTUI (`@opentui/core`, `@opentui/solid`). Recorded under `web` for Impeccable's non-mobile schema; actual delivery surface is a terminal UI (TUI), not a browser or mobile app.
 - **Multiplexer integration:** Auto-detects `rex`, `tmux`, `zellij`, `herdr`, and `herdr-app` to materialize real native split panes (with native floating layers on `rex`, `zellij`, and `tmux >= 3.7`, and in-pane modal overlays on `herdr`, `herdr-app`, and `tmux < 3.7`), falling back gracefully to `--single` mode in plain terminals or when explicitly requested.
 - **External tools & server topology:** Connects to an existing T3 Code server (local auto-discovery via `~/.t3/userdata/server-runtime.json` and `t3 auth session issue`, or paired remote/linked peer servers), opens drafts and `file:line` targets in `$VISUAL`/`$EDITOR`, and spawns local worktree shells or server-backed PTYs.
-- **Configuration paths:** `~/.t3/userdata/tui-settings.json` (TUI settings), `~/.config/t3pane/preferences.json` (UI preferences), `~/.config/t3pane/keybindings.json` (custom keybindings), and `~/.local/state/t3pane/` (runtime cache & DPoP key).
+- **Configuration paths:** `~/.t3/userdata/tui-settings.json` (TUI settings), `~/.t3/userdata/tui-keybindings.json` (custom keybindings), `~/.config/t3pane/preferences.json` (UI preferences), and `~/.local/state/t3pane/` (runtime cache & DPoP key).
 
 ## Capabilities and Constraints
 
@@ -61,4 +61,4 @@ Unlike lightweight wrappers or partial CLI clients that reimplement wire protoco
 - **Plain-ASCII / non-Nerd-Font support:** All icons, status indicators, and controls must remain clear with `nerdFontIcons: false` (default).
 - **Color & contrast flexibility:** Support both dark and light appearances, optional transparent terminal backgrounds, and an ANSI-16 terminal palette mode (`ansiColors: true`) so text and status semantics remain legible regardless of user terminal theme; never rely on color alone without distinct symbols or labels.
 - **Narrow-pane & constrained-terminal degradation:** Layouts and pickers must degrade cleanly on narrow terminal widths (e.g., 2-column pickers collapsing to 1 column below 90 cols) and plain terminals (`--single` mode).
-- **Universal keyboard access:** Maintain terminal-safe `Ctrl`/`Alt` equivalents alongside Kitty `Super` shortcuts and full user keybinding customization (`~/.config/t3pane/keybindings.json`).
+- **Universal keyboard access:** Maintain terminal-safe `Ctrl`/`Alt` equivalents alongside Kitty `Super` shortcuts and full user keybinding customization (`~/.t3/userdata/tui-keybindings.json`).

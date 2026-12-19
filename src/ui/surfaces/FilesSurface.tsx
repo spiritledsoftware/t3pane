@@ -1,7 +1,7 @@
 import { pathToFiletype } from "@opentui/core";
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { AsyncResult } from "effect/reactivity";
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import {
@@ -68,14 +68,20 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
   const activeFilePath = () => ui.appState.selectedFilePath();
 
   createEffect(() => {
-    if (!isFocused()) return;
     const rel = activeFilePath();
-    if (rel) {
+    if (isFocused() && rel) {
       ui.appState.setActiveReferenceHint({
         surface: "files",
         filePath: rel,
         citeText: rel,
       });
+    } else if (ui.appState.activeReferenceHint()?.surface === "files") {
+      ui.appState.setActiveReferenceHint(null);
+    }
+  });
+  onCleanup(() => {
+    if (ui.appState.activeReferenceHint()?.surface === "files") {
+      ui.appState.setActiveReferenceHint(null);
     }
   });
 
