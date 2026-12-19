@@ -12,7 +12,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import pkg from "../package.json";
+import pkg from "../packages/t3pane/package.json";
 import { runAttach, sendControlCommand } from "./attach/client.ts";
 
 const VERSION = pkg.version;

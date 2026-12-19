@@ -1,0 +1,41 @@
+{
+  "name": "t3pane",
+  "version": "0.1.0",
+  "description": "Terminal UI for T3 Code with native multiplexer split panes (Rex, tmux, zellij, herdr) and single-pane mode",
+  "license": "MIT",
+  "homepage": "https://github.com/spiritledsoftware/t3pane",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/spiritledsoftware/t3pane.git"
+  },
+  "bugs": {
+    "url": "https://github.com/spiritledsoftware/t3pane/issues"
+  },
+  "keywords": [
+    "t3code",
+    "tui",
+    "terminal",
+    "opentui",
+    "mux",
+    "rex",
+    "tmux",
+    "zellij",
+    "herdr",
+    "ai-agents"
+  ],
+  "type": "module",
+  "bin": {
+    "t3pane": "bin/t3pane.mjs"
+  },
+  "files": [
+    "bin",
+    "README.md",
+    "LICENSE"
+  ],
+  "dependencies": {
+    "@opentui/core": "0.9.19"
+  },
+  "engines": {
+    "bun": ">=1.3.0"
+  }
+}

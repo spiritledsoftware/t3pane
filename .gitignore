@@ -1,6 +1,9 @@
 node_modules/
 dist/
 stage/
+packages/t3pane/bin/
+packages/t3pane/README.md
+packages/t3pane/LICENSE
 .bun/
 *.log
 .DS_Store

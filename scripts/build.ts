@@ -8,7 +8,7 @@
 import solidPlugin from "@opentui/solid/bun-plugin";
 import fs from "node:fs";
 import path from "node:path";
-import pkg from "../package.json";
+import pkg from "../packages/t3pane/package.json";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 const args = process.argv.slice(2);

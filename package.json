@@ -1,5 +1,5 @@
 {
-  "name": "t3pane",
+  "name": "t3pane-workspace",
   "version": "0.1.0",
   "description": "Terminal UI for T3 Code with native multiplexer split panes (Rex, tmux, zellij, herdr) and single-pane mode",
   "license": "MIT",
@@ -33,12 +33,15 @@
     "start": "bun run src/cli.ts",
     "build:binary": "bun run scripts/build.ts --compile",
     "build:npm": "bun run scripts/build.ts --npm",
+    "changeset": "changeset",
+    "version-packages": "changeset version",
     "typecheck": "tsc --noEmit",
     "test": "bun test tests",
     "lint": "oxlint src tests"
   },
   "workspaces": {
     "packages": [
+      "packages/t3pane",
       "vendor/t3code/packages/client-runtime",
       "vendor/t3code/packages/contracts",
       "vendor/t3code/packages/effect-acp",
@@ -125,6 +128,8 @@
     "unified": "catalog:"
   },
   "devDependencies": {
+    "@changesets/changelog-github": "^2.0.1",
+    "@changesets/cli": "^3.2.0",
     "@types/bun": "latest",
     "@types/culori": "catalog:",
     "@types/mdast": "^4.0.4",
