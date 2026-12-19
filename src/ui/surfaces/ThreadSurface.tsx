@@ -240,7 +240,7 @@ export function ThreadSurface(props: {
     () => {
       const envId = threadRef()?.environmentId ?? ui.primaryEnvId();
       const dir = activeCwd();
-      if (!envId || !dir) return null;
+      if (!envId || !dir || !ui.runtime.atoms.vcs?.status) return null;
       return ui.runtime.atoms.vcs.status({
         environmentId: envId,
         input: { cwd: dir, omitWorkingTreeFiles: true },
@@ -290,7 +290,7 @@ export function ThreadSurface(props: {
       if (q === null) return null;
       const envId = threadRef()?.environmentId ?? ui.primaryEnvId();
       const dir = activeCwd();
-      if (!envId || !dir) return null;
+      if (!envId || !dir || !ui.runtime.atoms.projects?.searchEntries) return null;
       return ui.runtime.atoms.projects.searchEntries({
         environmentId: envId,
         input: { cwd: dir, query: q, limit: 12 },
@@ -2550,7 +2550,7 @@ export function ThreadSurface(props: {
                 wrapMode="none"
                 onMouseDown={() => void ui.dispatchCommand("keymap.open")}
               >
-                {paneWidth() >= 86 ? "SPC leader · ?" : "?"}
+                {paneWidth() >= 84 ? "Space leader · ?" : "? help"}
               </text>
             }
           >
