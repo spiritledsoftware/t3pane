@@ -34,7 +34,7 @@
     "build:binary": "bun run scripts/build.ts --compile",
     "build:npm": "bun run scripts/build.ts --npm",
     "typecheck": "tsc --noEmit",
-    "test": "bun test",
+    "test": "bun test tests",
     "lint": "oxlint src tests"
   },
   "workspaces": {
