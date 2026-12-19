@@ -53,6 +53,15 @@ const formatError = (error: unknown): string => (error instanceof Error ? error.
 
 const uniqueSuffix = (): string => `${process.pid}.${crypto.randomBytes(4).toString("hex")}`;
 
+/** Best-effort recursive removal for rollback paths so cleanup errors never mask the primary failure. */
+const safeRm = (target: string) => {
+  try {
+    fs.rmSync(target, { recursive: true, force: true });
+  } catch {
+    // Best-effort rollback cleanup.
+  }
+};
+
 /** Runs git with repository-scoped GIT_* variables stripped and submodule recursion off. */
 const git = (args: ReadonlyArray<string>) => {
   const result = spawnSync("git", ["-c", "submodule.recurse=false", ...args], {
@@ -223,7 +232,7 @@ const replaceFile = (file: string, content: string) => {
     fs.writeFileSync(staged, content);
     fs.renameSync(staged, file);
   } catch (error) {
-    fs.rmSync(staged, { force: true });
+    safeRm(staged);
     throw error;
   }
 };
@@ -231,15 +240,14 @@ const replaceFile = (file: string, content: string) => {
 const pointAtModuleDir = (layout: Layout) =>
   replaceFile(layout.gitfile, `gitdir: ${relativePath(layout.workTree, layout.moduleDir)}\n`);
 
-const isDirEmpty = (dir: string): boolean => {
-  if (!fs.existsSync(dir)) return true;
-  return fs.readdirSync(dir).length === 0;
-};
-
 const clearWorkTree = (workTree: string) => {
-  if (!fs.existsSync(workTree)) return;
-  for (const entry of fs.readdirSync(workTree)) {
-    fs.rmSync(path.join(workTree, entry), { recursive: true, force: true });
+  try {
+    if (!fs.existsSync(workTree)) return;
+    for (const entry of fs.readdirSync(workTree)) {
+      safeRm(path.join(workTree, entry));
+    }
+  } catch {
+    // Best-effort rollback cleanup.
   }
 };
 
@@ -259,22 +267,34 @@ const mergeShallowBoundaries = (sourceShallow: string, targetShallow: string) =>
   }
 };
 
-/** Ensures `repoDir` has `pin`, attempting a targeted single-commit fetch from `origin` if missing. */
+/**
+ * Ensures `repoDir` has `pin`, syncing shallow boundaries when borrowing from a shallow main repo and falling back to
+ * a targeted single-commit fetch from `origin` if missing.
+ */
 const ensurePinAvailable = (
   repoDir: string,
-  workTree: string,
   mainShallow: string,
   pin: string,
   hasOrigin: boolean,
 ): { readonly ok: boolean; readonly err: string } => {
-  const inRepo = (args: ReadonlyArray<string>) => git([`--git-dir=${repoDir}`, `--work-tree=${workTree}`, ...args]);
-  if (inRepo(["cat-file", "-e", `${pin}^{commit}`]).ok) return { ok: true, err: "" };
-  if (!hasOrigin) return { ok: false, err: `borrowed objects lack ${pin} and no submodule URL is configured` };
-  const fetched = inRepo(["fetch", "--quiet", "--no-tags", "--depth=1", "origin", pin]);
-  if (!fetched.ok) return fetched;
-  // `git fetch --depth=1` prunes unreachable shallow entries; restore main's boundaries so borrowed commits stay valid.
-  mergeShallowBoundaries(mainShallow, path.join(repoDir, "shallow"));
-  return { ok: true, err: "" };
+  try {
+    const inRepo = (args: ReadonlyArray<string>) => git(["-c", "core.bare=true", `--git-dir=${repoDir}`, ...args]);
+    const borrowsAlternates = fs.existsSync(path.join(repoDir, "objects", "info", "alternates"));
+    const targetShallow = path.join(repoDir, "shallow");
+
+    if (inRepo(["cat-file", "-e", `${pin}^{commit}`]).ok) {
+      if (borrowsAlternates) mergeShallowBoundaries(mainShallow, targetShallow);
+      return { ok: true, err: "" };
+    }
+    if (!hasOrigin) return { ok: false, err: `borrowed objects lack ${pin} and no submodule URL is configured` };
+    const fetched = inRepo(["fetch", "--quiet", "--no-tags", "--depth=1", "origin", pin]);
+    if (!fetched.ok) return fetched;
+    // `git fetch --depth=1` prunes unreachable shallow entries; restore main's boundaries when borrowing alternates.
+    if (borrowsAlternates) mergeShallowBoundaries(mainShallow, targetShallow);
+    return { ok: true, err: "" };
+  } catch (error) {
+    return { ok: false, err: formatError(error) };
+  }
 };
 
 /**
@@ -289,7 +309,9 @@ const stageBorrowedModuleDir = (
 ): { readonly ok: true; readonly staged: string } | { readonly ok: false; readonly err: string } => {
   const { root, subPath, workTree, moduleDir, mainModuleDir } = layout;
   const staged = `${moduleDir}.setup.${uniqueSuffix()}`;
-  const inStaged = (args: ReadonlyArray<string>) => git([`--git-dir=${staged}`, `--work-tree=${workTree}`, ...args]);
+  const inStagedRepo = (args: ReadonlyArray<string>) => git([`--git-dir=${staged}`, ...args]);
+  const inStagedWorkTree = (args: ReadonlyArray<string>) =>
+    git([`--git-dir=${staged}`, `--work-tree=${workTree}`, ...args]);
   const url = resolveSubmoduleUrl(root);
   const mainObjects = canonicalizePath(path.join(mainModuleDir, "objects"));
   const mainShallow = path.join(mainModuleDir, "shallow");
@@ -297,30 +319,35 @@ const stageBorrowedModuleDir = (
   const steps: ReadonlyArray<() => { readonly ok: boolean; readonly err: string }> = [
     () => {
       fs.mkdirSync(path.dirname(staged), { recursive: true });
-      return inStaged(["init", "--quiet"]);
+      // Bare init avoids touching `--work-tree` before `workTree` (or its parent) exists.
+      return inStagedRepo(["init", "--quiet", "--bare"]);
     },
     () => {
       fs.writeFileSync(path.join(staged, "objects", "info", "alternates"), `${mainObjects}\n`);
       mergeShallowBoundaries(mainShallow, path.join(staged, "shallow"));
-      // Match git submodule's relative layout so the checkout stays relocatable.
-      return inStaged(["config", "core.worktree", relativePath(moduleDir, workTree)]);
+      return { ok: true, err: "" };
     },
-    () => (url !== undefined ? inStaged(["remote", "add", "origin", "--", url]) : { ok: true, err: "" }),
+    () => (url !== undefined ? inStagedRepo(["remote", "add", "origin", "--", url]) : { ok: true, err: "" }),
     () => {
       if (mode === "populate") {
-        const available = ensurePinAvailable(staged, workTree, mainShallow, pin, url !== undefined);
+        const available = ensurePinAvailable(staged, mainShallow, pin, url !== undefined);
         if (!available.ok) return available;
       }
       // update-ref refuses a commit the borrowed objects lack.
-      return inStaged(["update-ref", "--no-deref", "HEAD", pin]);
+      return inStagedRepo(["update-ref", "--no-deref", "HEAD", pin]);
     },
     () => {
+      if (mode === "populate") fs.mkdirSync(workTree, { recursive: true });
+      const nonBare = inStagedRepo(["config", "core.bare", "false"]);
+      if (!nonBare.ok) return nonBare;
+      // Match git submodule's relative layout so the checkout stays relocatable.
+      const configured = inStagedRepo(["config", "core.worktree", relativePath(moduleDir, workTree)]);
+      if (!configured.ok) return configured;
       if (mode === "repair") {
         // Index only: leave the files on disk untouched.
-        return inStaged(["reset", "--quiet", "--mixed"]);
+        return inStagedWorkTree(["reset", "--quiet", "--mixed"]);
       }
-      fs.mkdirSync(workTree, { recursive: true });
-      return inStaged(["checkout", "--quiet", "--force", "HEAD"]);
+      return inStagedWorkTree(["checkout", "--quiet", "--force", "HEAD"]);
     },
   ];
 
@@ -332,7 +359,7 @@ const stageBorrowedModuleDir = (
       result = { ok: false, err: formatError(error) };
     }
     if (!result.ok) {
-      fs.rmSync(staged, { recursive: true, force: true });
+      safeRm(staged);
       if (mode === "populate") clearWorkTree(workTree);
       return { ok: false, err: result.err || `failed while setting up ${subPath}` };
     }
@@ -356,7 +383,7 @@ const installBorrowedModuleDir = (layout: Layout, pin: string, mode: "repair" | 
     renamed = true;
     pointAtModuleDir(layout);
   } catch (error) {
-    fs.rmSync(renamed ? moduleDir : stagedResult.staged, { recursive: true, force: true });
+    safeRm(renamed ? moduleDir : stagedResult.staged);
     if (mode === "populate") clearWorkTree(workTree);
     return { kind: "failed", message: `could not ${action} ${subPath} (${formatError(error)}); ${hint}` };
   }
@@ -364,7 +391,7 @@ const installBorrowedModuleDir = (layout: Layout, pin: string, mode: "repair" | 
   return mode === "repair"
     ? {
         kind: "repaired",
-        message: `${subPath}/.git pointed nowhere; gave this checkout its own ${moduleDir}, borrowing the main checkout's objects`,
+        message: `${subPath}/.git was invalid; gave this checkout its own ${moduleDir}, borrowing the main checkout's objects`,
       }
     : {
         kind: "populated",
@@ -378,7 +405,7 @@ const repair = ({ layout, pin }: { readonly layout: Layout; readonly pin: string
     if (!hasCommitAtHead(moduleDir)) {
       return {
         kind: "failed",
-        message: `${subPath}/.git points nowhere and this checkout's ${moduleDir} has no commit at HEAD; move both aside and run: ${INIT_COMMAND}`,
+        message: `${subPath}/.git is invalid and this checkout's ${moduleDir} has no commit at HEAD; move both aside and run: ${INIT_COMMAND}`,
       };
     }
     const configured = git([`--git-dir=${moduleDir}`, "config", "core.worktree", relativePath(moduleDir, workTree)]);
@@ -401,7 +428,7 @@ const repair = ({ layout, pin }: { readonly layout: Layout; readonly pin: string
   if (!fs.existsSync(path.join(mainModuleDir, "objects"))) {
     return {
       kind: "uninitialised",
-      message: `${subPath}/.git points nowhere and the main checkout has no ${SUBMODULE} objects to borrow; run: ${INIT_COMMAND}`,
+      message: `${subPath}/.git is invalid and the main checkout has no ${SUBMODULE} objects to borrow; run: ${INIT_COMMAND}`,
     };
   }
   return installBorrowedModuleDir(layout, pin, "repair");
@@ -410,7 +437,13 @@ const repair = ({ layout, pin }: { readonly layout: Layout; readonly pin: string
 const populateWorktree = ({ layout, pin }: { readonly layout: Layout; readonly pin: string }): WorktreeSetupResult => {
   const { subPath, workTree, moduleDir, mainModuleDir } = layout;
 
-  if (!isDirEmpty(workTree)) {
+  let empty: boolean;
+  try {
+    empty = !fs.existsSync(workTree) || fs.readdirSync(workTree).length === 0;
+  } catch (error) {
+    return { kind: "failed", message: `could not inspect ${subPath} (${formatError(error)})` };
+  }
+  if (!empty) {
     return {
       kind: "failed",
       message: `${subPath} has no .git file but is non-empty; move ${subPath} aside and run: ${INIT_COMMAND}`,
@@ -424,17 +457,10 @@ const populateWorktree = ({ layout, pin }: { readonly layout: Layout; readonly p
         message: `${subPath} is uninitialised and ${moduleDir} has no commit at HEAD; remove ${moduleDir} and re-run`,
       };
     }
-    const inModule = (args: ReadonlyArray<string>) =>
-      git([`--git-dir=${moduleDir}`, `--work-tree=${workTree}`, ...args]);
-    const configured = inModule(["config", "core.worktree", relativePath(moduleDir, workTree)]);
-    if (!configured.ok) {
-      return {
-        kind: "failed",
-        message: `could not update core.worktree in ${moduleDir} (${configured.err})`,
-      };
-    }
-    const hasOrigin = inModule(["remote", "get-url", "origin"]).ok;
-    const available = ensurePinAvailable(moduleDir, workTree, path.join(mainModuleDir, "shallow"), pin, hasOrigin);
+    const inModuleRepo = (args: ReadonlyArray<string>) =>
+      git(["-c", "core.bare=true", `--git-dir=${moduleDir}`, ...args]);
+    const hasOrigin = inModuleRepo(["remote", "get-url", "origin"]).ok;
+    const available = ensurePinAvailable(moduleDir, path.join(mainModuleDir, "shallow"), pin, hasOrigin);
     if (!available.ok) {
       return {
         kind: "failed",
@@ -443,7 +469,22 @@ const populateWorktree = ({ layout, pin }: { readonly layout: Layout; readonly p
     }
     try {
       fs.mkdirSync(workTree, { recursive: true });
-      const checkedOut = inModule(["checkout", "--quiet", "--force", "--detach", pin]);
+      const configured = inModuleRepo(["config", "core.worktree", relativePath(moduleDir, workTree)]);
+      if (!configured.ok) {
+        return {
+          kind: "failed",
+          message: `could not update core.worktree in ${moduleDir} (${configured.err})`,
+        };
+      }
+      const checkedOut = git([
+        `--git-dir=${moduleDir}`,
+        `--work-tree=${workTree}`,
+        "checkout",
+        "--quiet",
+        "--force",
+        "--detach",
+        pin,
+      ]);
       if (!checkedOut.ok) {
         clearWorkTree(workTree);
         return { kind: "failed", message: `could not check out ${pin} in ${subPath} (${checkedOut.err})` };

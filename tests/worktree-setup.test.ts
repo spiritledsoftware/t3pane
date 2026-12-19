@@ -105,9 +105,14 @@ const createSuperproject = (options?: { readonly shallow?: boolean }) => {
   return { dir, main, upstream, first, second, unfetched };
 };
 
+const addWorktree = (fixture: ReturnType<typeof createSuperproject>, name: string, targetPath?: string) => {
+  const worktree = targetPath ?? path.join(fixture.dir, "deep", name);
+  git(fixture.main, "-c", "submodule.recurse=false", "worktree", "add", "--quiet", "-b", name, worktree);
+  return worktree;
+};
+
 const createBrokenWorktree = (fixture: ReturnType<typeof createSuperproject>) => {
-  const worktree = path.join(fixture.dir, "deep", "linked");
-  git(fixture.main, "-c", "submodule.recurse=false", "worktree", "add", "--quiet", "-b", "linked", worktree);
+  const worktree = addWorktree(fixture, "linked");
   const sub = path.join(worktree, SUBMODULE);
   fs.rmSync(sub, { recursive: true, force: true });
   fs.mkdirSync(sub, { recursive: true });
@@ -122,8 +127,7 @@ describe("worktreeSetup", () => {
   test("populates an uninitialised linked worktree offline by borrowing main's objects", () => {
     runWithCleanGitEnv(() => {
       const fixture = createSuperproject();
-      const worktree = path.join(fixture.dir, "deep", "fresh");
-      git(fixture.main, "-c", "submodule.recurse=false", "worktree", "add", "--quiet", "-b", "fresh", worktree);
+      const worktree = addWorktree(fixture, "fresh");
       // Remove upstream to prove no network/upstream clone happens.
       fs.rmSync(fixture.upstream, { recursive: true });
 
@@ -150,12 +154,26 @@ describe("worktreeSetup", () => {
     });
   });
 
+  test("populates cleanly even when the submodule's parent directory (vendor/) does not exist", () => {
+    runWithCleanGitEnv(() => {
+      const fixture = createSuperproject();
+      const worktree = addWorktree(fixture, "no-vendor-dir");
+      fs.rmSync(path.join(worktree, "vendor"), { recursive: true, force: true });
+      fs.rmSync(fixture.upstream, { recursive: true });
+
+      const result = worktreeSetup(worktree);
+      expect(result.kind).toBe("populated");
+      expect(fs.readFileSync(path.join(worktree, SUBMODULE, "a.txt"), "utf8")).toBe("two\n");
+      expect(git(path.join(worktree, SUBMODULE), "rev-parse", "HEAD")).toBe(fixture.second);
+      expect(git(worktree, "status", "--porcelain")).toBe("");
+    });
+  });
+
   test("populates an uninitialised linked worktree even when the main submodule is shallow", () => {
     runWithCleanGitEnv(() => {
       const fixture = createSuperproject({ shallow: true });
       expect(git(path.join(fixture.main, SUBMODULE), "rev-parse", "--is-shallow-repository")).toBe("true");
-      const worktree = path.join(fixture.dir, "deep", "fresh-shallow");
-      git(fixture.main, "-c", "submodule.recurse=false", "worktree", "add", "--quiet", "-b", "fresh-shallow", worktree);
+      const worktree = addWorktree(fixture, "fresh-shallow");
       fs.rmSync(fixture.upstream, { recursive: true });
 
       const result = worktreeSetup(worktree);
@@ -172,8 +190,7 @@ describe("worktreeSetup", () => {
   test("preserves main's shallow boundary after targeted single-commit fallback fetch", () => {
     runWithCleanGitEnv(() => {
       const fixture = createSuperproject({ shallow: true });
-      const worktree = path.join(fixture.dir, "deep", "shallow-fetch");
-      git(fixture.main, "-c", "submodule.recurse=false", "worktree", "add", "--quiet", "-b", "shallow-fetch", worktree);
+      const worktree = addWorktree(fixture, "shallow-fetch");
       git(worktree, "-c", "submodule.recurse=false", "update-index", "--cacheinfo", `160000,${fixture.unfetched},${SUBMODULE}`);
       git(worktree, "-c", "submodule.recurse=false", "commit", "--quiet", "-m", "pin three");
 
@@ -205,8 +222,7 @@ describe("worktreeSetup", () => {
   test("re-populates cleanly after git submodule deinit (restores core.worktree)", () => {
     runWithCleanGitEnv(() => {
       const fixture = createSuperproject();
-      const worktree = path.join(fixture.dir, "deep", "deinit");
-      git(fixture.main, "-c", "submodule.recurse=false", "worktree", "add", "--quiet", "-b", "deinit", worktree);
+      const worktree = addWorktree(fixture, "deinit");
       expect(worktreeSetup(worktree).kind).toBe("populated");
 
       git(worktree, "submodule", "deinit", "-f", SUBMODULE);
@@ -225,8 +241,7 @@ describe("worktreeSetup", () => {
   test("computes accurate relative core.worktree when accessed through a symlinked directory", () => {
     runWithCleanGitEnv(() => {
       const fixture = createSuperproject();
-      const realWorktree = path.join(fixture.dir, "real-deep", "nested", "wt");
-      git(fixture.main, "-c", "submodule.recurse=false", "worktree", "add", "--quiet", "-b", "sym", realWorktree);
+      const realWorktree = addWorktree(fixture, "sym", path.join(fixture.dir, "real-deep", "nested", "wt"));
       const symlinkWorktree = path.join(fixture.dir, "wt-link");
       fs.symlinkSync(realWorktree, symlinkWorktree);
       fs.rmSync(fixture.upstream, { recursive: true });
@@ -277,8 +292,7 @@ describe("worktreeSetup", () => {
       }
 
       // Also verify populate fails cleanly and leaves workTree empty when upstream is unreachable.
-      const fresh = path.join(fixture.dir, "deep", "fresh-missing");
-      git(fixture.main, "-c", "submodule.recurse=false", "worktree", "add", "--quiet", "-b", "fresh-missing", fresh);
+      const fresh = addWorktree(fixture, "fresh-missing");
       git(fresh, "-c", "submodule.recurse=false", "update-index", "--cacheinfo", `160000,${fixture.unfetched},${SUBMODULE}`);
       git(fresh, "-c", "submodule.recurse=false", "commit", "--quiet", "-m", "pin three");
       fs.rmSync(fixture.upstream, { recursive: true });
@@ -294,8 +308,7 @@ describe("worktreeSetup", () => {
   test("handles symlinked .git and non-directory workTree without throwing", () => {
     runWithCleanGitEnv(() => {
       const fixture = createSuperproject();
-      const worktree = path.join(fixture.dir, "deep", "dangling-symlink");
-      git(fixture.main, "-c", "submodule.recurse=false", "worktree", "add", "--quiet", "-b", "dangling-symlink", worktree);
+      const worktree = addWorktree(fixture, "dangling-symlink");
       const sub = path.join(worktree, SUBMODULE);
       fs.mkdirSync(sub, { recursive: true });
       fs.symlinkSync(path.join(fixture.dir, "does-not-exist"), path.join(sub, ".git"));
@@ -305,8 +318,7 @@ describe("worktreeSetup", () => {
       expect(repaired.kind).toBe("repaired");
 
       // Non-directory `vendor/t3code` returns `{ kind: "failed" }` instead of throwing ENOTDIR.
-      const badTree = path.join(fixture.dir, "deep", "file-as-sub");
-      git(fixture.main, "-c", "submodule.recurse=false", "worktree", "add", "--quiet", "-b", "file-as-sub", badTree);
+      const badTree = addWorktree(fixture, "file-as-sub");
       fs.rmSync(path.join(badTree, SUBMODULE), { recursive: true, force: true });
       fs.writeFileSync(path.join(badTree, SUBMODULE), "not a dir\n");
       const failed = worktreeSetup(badTree);
@@ -315,6 +327,11 @@ describe("worktreeSetup", () => {
   });
 
   test("ignores inherited GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE without leaking them", () => {
+    const outer = {
+      GIT_DIR: process.env.GIT_DIR,
+      GIT_WORK_TREE: process.env.GIT_WORK_TREE,
+      GIT_INDEX_FILE: process.env.GIT_INDEX_FILE,
+    };
     runWithCleanGitEnv(() => {
       const fixture = createSuperproject();
       const worktree = createBrokenWorktree(fixture);
@@ -329,8 +346,8 @@ describe("worktreeSetup", () => {
       expect(git(worktree, "status", "--porcelain")).toBe("");
       expect(git(path.join(worktree, SUBMODULE), "rev-parse", "HEAD")).toBe(fixture.second);
     });
-    expect(process.env.GIT_DIR).toBeUndefined();
-    expect(process.env.GIT_WORK_TREE).toBeUndefined();
-    expect(process.env.GIT_INDEX_FILE).toBeUndefined();
+    expect(process.env.GIT_DIR).toBe(outer.GIT_DIR);
+    expect(process.env.GIT_WORK_TREE).toBe(outer.GIT_WORK_TREE);
+    expect(process.env.GIT_INDEX_FILE).toBe(outer.GIT_INDEX_FILE);
   });
 });
