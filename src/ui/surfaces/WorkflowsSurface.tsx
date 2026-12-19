@@ -2,7 +2,7 @@ import { useKeyboard } from "@opentui/solid";
 import { AsyncResult } from "effect/reactivity";
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
-import { formatRelativeTime, truncateText, useGlobalShortcuts, useT3Ui } from "../context.tsx";
+import { formatRelativeTime, truncateText, useT3Ui } from "../context.tsx";
 import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TabStrip, ToastStack } from "../components/Primitives.tsx";
 
 export function WorkflowsSurface(props: {
@@ -15,10 +15,6 @@ export function WorkflowsSurface(props: {
 
   const [viewMode, setViewMode] = createSignal<"all" | "queue">("all");
   const [selectedIdx, setSelectedIdx] = createSignal(0);
-
-  if (props.standalone) {
-    useGlobalShortcuts({ inEditor: () => false });
-  }
 
   const envId = () => ui.primaryEnvId();
 
@@ -61,8 +57,8 @@ export function WorkflowsSurface(props: {
   };
 
   useKeyboard((key) => {
+    if (key.defaultPrevented || ui.pendingChords().length > 0) return;
     if (!isFocused() || ui.appState.overlay().kind !== "none") return;
-    if (ui.appState.leaderPrefix() !== null) return;
     const list = runs();
     if (key.name === "down" || key.name === "j") {
       if (list.length > 0) setSelectedIdx((i) => Math.min(list.length - 1, i + 1));

@@ -8,7 +8,7 @@ import {
 import { AsyncResult } from "effect/reactivity";
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
-import { formatRelativeTime, truncateText, useGlobalShortcuts, useT3Ui } from "../context.tsx";
+import { formatRelativeTime, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
 
 function formatSchedule(schedule: ScheduledTaskSchedule): string {
@@ -44,9 +44,10 @@ export function ScheduledTasksSurface(props: {
   const [newSchedule, setNewSchedule] = createSignal("60m");
   const [newPrompt, setNewPrompt] = createSignal("");
 
-  if (props.standalone) {
-    useGlobalShortcuts({ inEditor: () => createOpen() });
-  }
+  useSurfaceKeyContext("scheduled-tasks", () => ({
+    active: isFocused(),
+    editableFocus: isFocused() && createOpen(),
+  }));
 
   const envId = () => ui.primaryEnvId();
 
@@ -169,8 +170,8 @@ export function ScheduledTasksSurface(props: {
   };
 
   useKeyboard((key) => {
+    if (key.defaultPrevented || ui.pendingChords().length > 0) return;
     if (!isFocused() || ui.appState.overlay().kind !== "none") return;
-    if (ui.appState.leaderPrefix() !== null) return;
 
     if (createOpen()) {
       if (key.name === "escape") {

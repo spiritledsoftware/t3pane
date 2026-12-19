@@ -37,6 +37,14 @@ export function getTuiSettingsPath(): string {
   return path.join(getT3UserdataDir(), "tui-settings.json");
 }
 
+export function getTuiKeybindingsPath(): string {
+  return path.join(getT3UserdataDir(), "tui-keybindings.json");
+}
+
+export function getLegacyUserKeybindingsPath(): string {
+  return path.join(getT3PaneConfigDir(), "keybindings.json");
+}
+
 export function getDefaultSocketPath(sessionName = "default"): string {
   const safe = sessionName.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 48) || "default";
   const uid = typeof process.getuid === "function" ? process.getuid() : 0;
@@ -65,7 +73,7 @@ export function getUserPreferencesPath(): string {
 }
 
 export function getUserKeybindingsPath(): string {
-  return path.join(getT3PaneConfigDir(), "keybindings.json");
+  return getTuiKeybindingsPath();
 }
 
 export function writeFileAtomicSecure(filePath: string, content: string, mode = 0o600): void {

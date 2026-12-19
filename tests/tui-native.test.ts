@@ -8,7 +8,13 @@ import {
   buildOscTitle,
   formatSurfacePaneTitle,
 } from "../src/runtime/osc.ts";
-import { getLeaderBindings, resolveLeaderChord } from "../src/state/leader.ts";
+import type { KeyEvent } from "@opentui/core";
+import {
+  compileKeybindingTable,
+  createTuiKeyContext,
+  getActiveContinuations,
+  stepKeySequence,
+} from "../src/state/keybindings.ts";
 import {
   buildModelPreviewInfo,
   shouldUseSplitPicker,
@@ -26,37 +32,56 @@ import {
 } from "../src/ui/thread/timeline.ts";
 import { UNICODE_ICONS } from "../src/ui/theme/icons.ts";
 
-describe("which-key leader router", () => {
-  test("resolves all g go-to surface chords and gg scroll-top", () => {
-    expect(resolveLeaderChord("g", "d")?.command).toBe("diff.toggle");
-    expect(resolveLeaderChord("g", "f")?.command).toBe("files.toggle");
-    expect(resolveLeaderChord("g", "p")?.command).toBe("pullRequests.open");
-    expect(resolveLeaderChord("g", "i")?.command).toBe("issues.open");
-    expect(resolveLeaderChord("g", "t")?.command).toBe("terminal.toggle");
-    expect(resolveLeaderChord("g", "u")?.command).toBe("usage.open");
-    expect(resolveLeaderChord("g", "w")?.command).toBe("workflows.open");
-    expect(resolveLeaderChord("g", "c")?.command).toBe("connections.open");
-    expect(resolveLeaderChord("g", "s")?.command).toBe("settings.open");
-    expect(resolveLeaderChord("g", "m")?.command).toBe("preview.toggle");
-    expect(resolveLeaderChord("g", "g")?.special).toBe("scroll-top");
-    expect(resolveLeaderChord("g", "q")).toBeNull();
+describe("which-key unified Chord Prefix router", () => {
+  const { rules } = compileKeybindingTable([], "space");
+  const normalCtx = createTuiKeyContext({ isMac: true, mux: "none", singlePane: true }, "space");
+  const press = (prefix: string, next: string) =>
+    stepKeySequence(
+      [prefix],
+      {
+        name: next,
+        ctrl: false,
+        meta: false,
+        option: false,
+        shift: false,
+        super: false,
+        sequence: next,
+        preventDefault() {},
+      } as unknown as KeyEvent,
+      rules,
+      normalCtx,
+    );
+
+  test("resolves all g go-to surface sequences and gg scroll-top", () => {
+    expect(press("g", "d")).toEqual({ kind: "command", command: "diff.toggle" });
+    expect(press("g", "f")).toEqual({ kind: "command", command: "thread.goToFile" });
+    expect(press("g", "p")).toEqual({ kind: "command", command: "pullRequests.open" });
+    expect(press("g", "i")).toEqual({ kind: "command", command: "issues.open" });
+    expect(press("g", "t")).toEqual({ kind: "command", command: "terminal.toggle" });
+    expect(press("g", "u")).toEqual({ kind: "command", command: "usage.open" });
+    expect(press("g", "w")).toEqual({ kind: "command", command: "workflows.open" });
+    expect(press("g", "c")).toEqual({ kind: "command", command: "connections.open" });
+    expect(press("g", "s")).toEqual({ kind: "command", command: "settings.open" });
+    expect(press("g", "m")).toEqual({ kind: "command", command: "preview.toggle" });
+    expect(press("g", "g")).toEqual({ kind: "command", command: "thread.scrollTop" });
+    expect(press("g", "q")).toEqual({ kind: "cancel" });
   });
 
-  test("resolves all Space workspace & Telescope picker chords", () => {
-    expect(resolveLeaderChord("space", "m")?.command).toBe("modelPicker.toggle");
-    expect(resolveLeaderChord("space", "e")?.command).toBe("composer.effort");
-    expect(resolveLeaderChord("space", "x")?.command).toBe("composer.workspace");
-    expect(resolveLeaderChord("space", "b")?.command).toBe("composer.branch");
-    expect(resolveLeaderChord("space", "p")?.command).toBe("commandPalette.toggle");
-    expect(resolveLeaderChord("space", "n")?.command).toBe("chat.new");
-    expect(resolveLeaderChord("space", "z")?.command).toBe("zenMode.toggle");
-    expect(resolveLeaderChord("space", "t")?.overlay).toBe("thread-switcher");
-    expect(resolveLeaderChord("space", "f")?.overlay).toBe("file-picker");
-    expect(resolveLeaderChord("space", "/")?.overlay).toBe("content-search");
-    expect(resolveLeaderChord("space", "r")?.overlay).toBe("pr-picker");
-    expect(resolveLeaderChord("space", "?")?.overlay).toBe("keymap-cheatsheet");
-    expect(getLeaderBindings("space").length).toBeGreaterThanOrEqual(10);
-    expect(getLeaderBindings("g").length).toBeGreaterThanOrEqual(10);
+  test("resolves all <leader> workspace & Telescope picker sequences", () => {
+    expect(press("space", "m")).toEqual({ kind: "command", command: "modelPicker.toggle" });
+    expect(press("space", "e")).toEqual({ kind: "command", command: "composer.effort" });
+    expect(press("space", "x")).toEqual({ kind: "command", command: "composer.workspace" });
+    expect(press("space", "b")).toEqual({ kind: "command", command: "composer.branch" });
+    expect(press("space", "p")).toEqual({ kind: "command", command: "commandPalette.toggle" });
+    expect(press("space", "n")).toEqual({ kind: "command", command: "chat.new" });
+    expect(press("space", "z")).toEqual({ kind: "command", command: "zenMode.toggle" });
+    expect(press("space", "t")).toEqual({ kind: "command", command: "threadSwitcher.toggle" });
+    expect(press("space", "f")).toEqual({ kind: "command", command: "filePicker.toggle" });
+    expect(press("space", "/")).toEqual({ kind: "command", command: "projectSearch.toggle" });
+    expect(press("space", "r")).toEqual({ kind: "command", command: "prPicker.toggle" });
+    expect(press("space", "?")).toEqual({ kind: "command", command: "keymap.open" });
+    expect(getActiveContinuations(["space"], rules, normalCtx).length).toBeGreaterThanOrEqual(10);
+    expect(getActiveContinuations(["g"], rules, normalCtx).length).toBeGreaterThanOrEqual(10);
   });
 });
 

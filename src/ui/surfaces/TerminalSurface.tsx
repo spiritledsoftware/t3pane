@@ -5,7 +5,7 @@ import { ThreadId } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
-import { useGlobalShortcuts, useT3Ui } from "../context.tsx";
+import { useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { KeyHintsBar, QuietAction, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
 import { VtScreen, keyEventToPtySequence } from "../terminal/vtScreen.ts";
 
@@ -25,9 +25,11 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
   const [captureInput, setCaptureInput] = createSignal(true);
   const [renderTick, setRenderTick] = createSignal(0);
 
-  if (props.standalone) {
-    useGlobalShortcuts({ inEditor: captureInput });
-  }
+  useSurfaceKeyContext("terminal", () => ({
+    active: isFocused(),
+    terminalFocus: isFocused() && captureInput(),
+    editableFocus: isFocused() && captureInput(),
+  }));
 
   const envId = () => ui.activeThreadShell()?.environmentId ?? ui.primaryEnvId();
   const threadId = createMemo(
@@ -179,16 +181,74 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
     });
   };
 
-  const spawnNewTab = () => {
+  const spawnNewTab = (initialCommand?: string) => {
     const nextId = `term-${tabs().length + 1}`;
     setTabs((prev) => [...prev, nextId]);
     setTerminalId(nextId);
+    if (initialCommand) {
+      setTimeout(() => {
+        const e = envId();
+        if (!e) return;
+        void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.terminal.write, {
+          environmentId: e,
+          input: { threadId: threadId(), terminalId: nextId, data: initialCommand },
+        });
+      }, 250);
+    }
   };
 
+  const closeActiveTab = () => {
+    const e = envId();
+    const cur = terminalId();
+    if (e) {
+      void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.terminal.close, {
+        environmentId: e,
+        input: { threadId: threadId(), terminalId: cur },
+      });
+    }
+    const list = tabs();
+    if (list.length <= 1) {
+      void ui.dispatchCommand("rightPanel.close");
+      return;
+    }
+    const nextList = list.filter((id) => id !== cur);
+    setTabs(nextList);
+    setTerminalId(nextList[nextList.length - 1] ?? "default");
+  };
+
+  const cycleTab = (delta: 1 | -1) => {
+    const list = tabs();
+    if (list.length <= 1) return;
+    const idx = Math.max(0, list.indexOf(terminalId()));
+    setTerminalId(list[(idx + delta + list.length) % list.length]!);
+  };
+
+  let lastTermActionSeq = 0;
+  createEffect(() => {
+    const act = ui.appState.terminalAction();
+    if (!act || act.seq === lastTermActionSeq) return;
+    lastTermActionSeq = act.seq;
+    switch (act.kind) {
+      case "new":
+        spawnNewTab(act.commandText);
+        break;
+      case "close":
+        if (isFocused()) closeActiveTab();
+        break;
+      case "previous":
+        if (isFocused()) cycleTab(-1);
+        break;
+      case "next":
+        if (isFocused()) cycleTab(1);
+        break;
+    }
+  });
+
   useKeyboard((key) => {
+    if (key.defaultPrevented || ui.pendingChords().length > 0) return;
     if (!isFocused() || ui.appState.overlay().kind !== "none") return;
 
-    // Ctrl+] or F6 releases direct PTY capture so global navigation keys work cleanly
+    // Ctrl+] releases direct PTY capture so normal navigation keys work cleanly
     if (key.ctrl && key.name === "]") {
       key.preventDefault();
       setCaptureInput((v) => !v);
@@ -232,15 +292,6 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
       return;
     }
 
-    // Allow critical global shell hotkeys (F6 pane focus, Ctrl+K palette, Alt+W close, Ctrl+Q quit)
-    if (
-      key.name === "f6" ||
-      (key.ctrl && (key.name === "k" || key.name === "q")) ||
-      ((key.option || key.meta) && key.name === "w")
-    ) {
-      return;
-    }
-
     // Forward raw VT100 sequence directly to server PTY
     const seq = keyEventToPtySequence(key, vt.applicationCursorKeys);
     if (seq !== null) {
@@ -272,7 +323,7 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
                 </text>
               )}
             </For>
-            <QuietAction label={ui.icons().plus} color={c().accent} onPress={spawnNewTab} />
+            <QuietAction label={ui.icons().plus} color={c().accent} onPress={() => spawnNewTab()} />
             <QuietAction
               label="clr"
               onPress={() => {

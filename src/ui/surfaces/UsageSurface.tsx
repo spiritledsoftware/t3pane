@@ -4,12 +4,11 @@ import { UsageDay, type UsageBucket } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
-import { formatRelativeTime, truncateText, useGlobalShortcuts, useT3Ui } from "../context.tsx";
+import { formatRelativeTime, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { KeyHintsBar, RailBlock, SurfaceHeader, TabStrip, ToastStack } from "../components/Primitives.tsx";
 import { renderFractionalBar, renderSparkline } from "../visuals.ts";
 
-type UsageTab = "cost" | "tokens" | "limits";
-type UsageWindow = "24h" | "7d" | "30d" | "90d";
+import type { UsageWindow } from "../../state/appState.ts";
 
 const WINDOWS: ReadonlyArray<UsageWindow> = ["24h", "7d", "30d", "90d"];
 
@@ -61,13 +60,16 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
   const c = () => ui.theme().colors;
   const isFocused = () => props.standalone || props.focused === true;
 
-  const [tab, setTab] = createSignal<UsageTab>("cost");
-  const [win, setWin] = createSignal<UsageWindow>("7d");
+  const tab = () => ui.appState.usageTab();
+  const setTab = ui.appState.setUsageTab;
+  const win = () => ui.appState.usageWindow();
+  const setWin = ui.appState.setUsageWindow;
   const [refreshTick, setRefreshTick] = createSignal(0);
 
-  if (props.standalone) {
-    useGlobalShortcuts({ inEditor: () => false });
-  }
+  useSurfaceKeyContext("usage", () => ({
+    active: isFocused(),
+    usagePageOpen: isFocused(),
+  }));
 
   const envId = () => ui.primaryEnvId();
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
@@ -256,18 +258,9 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
   };
 
   useKeyboard((key) => {
+    if (key.defaultPrevented || ui.pendingChords().length > 0) return;
     if (!isFocused() || ui.appState.overlay().kind !== "none") return;
-    if (ui.appState.leaderPrefix() !== null) return;
-    if (key.name === "1" || key.name === "c") {
-      setTab("cost");
-    } else if (key.name === "2" || key.name === "t") {
-      setTab("tokens");
-    } else if (key.name === "3" || key.name === "l") {
-      setTab("limits");
-    } else if (key.name === "w") {
-      const idx = WINDOWS.indexOf(win());
-      setWin(WINDOWS[(idx + 1) % WINDOWS.length]!);
-    } else if (key.name === "r") {
+    if (key.name === "r") {
       refreshUsage();
     }
   });

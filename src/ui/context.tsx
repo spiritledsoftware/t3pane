@@ -1,4 +1,4 @@
-import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/solid";
+import { useRenderer, useTerminalDimensions } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   CommandId,
@@ -19,6 +19,8 @@ import {
   createContext,
   createEffect,
   createMemo,
+  createSignal,
+  on,
   onCleanup,
   useContext,
   type Accessor,
@@ -32,15 +34,25 @@ import {
   formatSurfacePaneTitle,
 } from "../runtime/osc.ts";
 import { useAtom, useDynamicAtom } from "../runtime/solidBridge.ts";
-import { matchKeybinding, type TuiCommandId } from "../state/keybindings.ts";
-import { resolveLeaderChord } from "../state/leader.ts";
+import type { SurfaceKind } from "../state/appState.ts";
+import {
+  extractScriptCommandId,
+  getCommandMetadata,
+} from "../state/keybindingCommands.ts";
+import {
+  createTuiKeyContext,
+  stepKeySequence,
+  type TuiCommandId,
+  type TuiKeyContext,
+  type TuiKeyContextInput,
+} from "../state/keybindings.ts";
 import {
   buildSyntaxStyleForRenderer,
   resolveTuiTheme,
   type ResolvedTuiTheme,
 } from "./theme/palette.ts";
 import { getFileIcon, getIcons, UNICODE_ICONS, type TuiIcons } from "./theme/icons.ts";
-import type { ColorInput, SyntaxStyle } from "@opentui/core";
+import type { ColorInput, KeyEvent, SyntaxStyle } from "@opentui/core";
 
 export interface ScopedProject {
   readonly environmentId: EnvironmentId;
@@ -203,7 +215,15 @@ export interface T3UiContextValue extends SurfaceManagerContext {
     readonly text: string;
     readonly steer?: boolean;
     readonly queue?: boolean;
+    readonly background?: boolean;
   }) => Promise<boolean>;
+  readonly pendingChords: Accessor<ReadonlyArray<string>>;
+  readonly clearPendingChords: () => void;
+  readonly evaluateWhenContext: () => TuiKeyContext;
+  readonly registerSurfaceKeyContext: (
+    id: string,
+    getFlags: Accessor<Partial<TuiKeyContextInput> & { readonly active?: boolean }>,
+  ) => () => void;
 }
 
 const T3UiContext = createContext<T3UiContextValue>();
@@ -220,7 +240,7 @@ export const T3UiProvider: ParentComponent<{
 }> = (props) => {
   const renderer = useRenderer();
   const dims = useTerminalDimensions();
-  const { runtime, appState, surfaceManager } = props.managerContext;
+  const { runtime, appState, surfaceManager, mux } = props.managerContext;
 
   const catalog = useAtom(runtime.registry, runtime.atoms.catalog.catalogValueAtom);
 
@@ -579,6 +599,7 @@ export const T3UiProvider: ParentComponent<{
     readonly text: string;
     readonly steer?: boolean;
     readonly queue?: boolean;
+    readonly background?: boolean;
   }): Promise<boolean> => {
     const trimmed = options.text.trim();
     if (!trimmed) return false;
@@ -710,8 +731,9 @@ export const T3UiProvider: ParentComponent<{
 
     const newThreadId = ThreadId.make(crypto.randomUUID());
     const titleSeed = trimmed.slice(0, 64).replace(/\s+/g, " ");
-    const useWorktree = appState.workspaceMode() === "worktree";
-    const baseBranch = appState.baseBranch() ?? undefined;
+    const useWorktree = (draft?.workspaceMode ?? appState.workspaceMode()) === "worktree";
+    const baseBranch = (draft?.baseBranch ?? appState.baseBranch()) ?? undefined;
+    const explicitWorktreePath = draft?.worktreePath ?? null;
 
     const res = await runAtomCommand(runtime.registry, runtime.atoms.threadCommands.startTurn, {
       environmentId: targetProject.environmentId,
@@ -736,10 +758,10 @@ export const T3UiProvider: ParentComponent<{
             runtimeMode: appState.runtimeMode(),
             interactionMode: appState.interactionMode(),
             branch: useWorktree ? (baseBranch ?? null) : null,
-            worktreePath: null,
+            worktreePath: explicitWorktreePath,
             createdAt: new Date().toISOString(),
           },
-          ...(useWorktree
+          ...(useWorktree && !explicitWorktreePath
             ? {
                 prepareWorktree: {
                   requireWorktree: true,
@@ -758,11 +780,216 @@ export const T3UiProvider: ParentComponent<{
     appState.pushPromptHistory(trimmed);
     appState.setReplyQuote(null);
     appState.setComposerAttachments([]);
-    appState.selectThread(targetProject.environmentId, newThreadId);
+    if (options.background) {
+      appState.pushToast("Started background thread", "success");
+    } else {
+      appState.selectThread(targetProject.environmentId, newThreadId);
+    }
     return true;
   };
 
+  // Per-renderer pending Chord Prefix state & focused-surface Context Key aggregation
+  const [pendingChords, setPendingChords] = createSignal<ReadonlyArray<string>>([]);
+  const clearPendingChords = () => {
+    if (pendingChords().length > 0) setPendingChords([]);
+  };
+
+  const surfaceContextProviders = new Map<
+    string,
+    Accessor<Partial<TuiKeyContextInput> & { readonly active?: boolean }>
+  >();
+
+  const registerSurfaceKeyContext = (
+    id: string,
+    getFlags: Accessor<Partial<TuiKeyContextInput> & { readonly active?: boolean }>,
+  ): (() => void) => {
+    surfaceContextProviders.set(id, getFlags);
+    return () => {
+      if (surfaceContextProviders.get(id) === getFlags) {
+        surfaceContextProviders.delete(id);
+      }
+    };
+  };
+
+  const evaluateWhenContext = (): TuiKeyContext => {
+    const overlayKind = appState.overlay().kind;
+    const overlayOpen = overlayKind !== "none";
+    const activeThread = activeThreadShell();
+    const turnRunning = Boolean(
+      activeThread?.thread.activeRunId || activeThread?.thread.status === "running",
+    );
+    const rightPanelOpen = surfaceManager.isNativeSplitMode
+      ? props.surface.kind !== "thread" && props.surface.kind !== "sidebar"
+      : appState.singleRightSurface() !== null;
+
+    const merged: Record<string, unknown> = {
+      isMac: process.platform === "darwin",
+      singlePane: !surfaceManager.isNativeSplitMode,
+      mux: mux.name,
+      overlayOpen,
+      modelPickerOpen: overlayKind === "model-picker",
+      rightPanelOpen,
+      turnRunning,
+      draftThreadRoute: appState.activeDraft() !== null && activeThread === null,
+      usagePageOpen:
+        props.surface.kind === "usage" ||
+        (!surfaceManager.isNativeSplitMode &&
+          appState.focusedRegion() === "main" &&
+          appState.singleMainView() === "usage"),
+      threadFocus:
+        props.surface.kind === "thread" ||
+        (!surfaceManager.isNativeSplitMode &&
+          appState.focusedRegion() === "main" &&
+          appState.singleMainView() === "thread"),
+      sidebarFocus:
+        props.surface.kind === "sidebar" ||
+        (!surfaceManager.isNativeSplitMode && appState.focusedRegion() === "sidebar"),
+      diffFocus:
+        props.surface.kind === "diff" ||
+        (!surfaceManager.isNativeSplitMode &&
+          appState.focusedRegion() === "right" &&
+          appState.singleRightSurface() === "diff"),
+      filesFocus:
+        props.surface.kind === "files" ||
+        (!surfaceManager.isNativeSplitMode &&
+          appState.focusedRegion() === "right" &&
+          appState.singleRightSurface() === "files"),
+      previewFocus:
+        props.surface.kind === "preview" ||
+        (!surfaceManager.isNativeSplitMode &&
+          appState.focusedRegion() === "right" &&
+          appState.singleRightSurface() === "preview"),
+      settingsFocus:
+        props.surface.kind === "settings" ||
+        (!surfaceManager.isNativeSplitMode &&
+          appState.focusedRegion() === "main" &&
+          appState.singleMainView() === "settings"),
+      normalMode: appState.threadMode() === "normal",
+      insertMode: appState.threadMode() === "insert",
+    };
+
+    for (const getFlags of surfaceContextProviders.values()) {
+      const flags = getFlags();
+      if (flags.active === false) continue;
+      for (const [k, v] of Object.entries(flags)) {
+        if (k === "active" || v === undefined) continue;
+        if (k === "editableFocus" || k === "recordingKeybinding" || k === "terminalFocus") {
+          merged[k] = Boolean(merged[k]) || Boolean(v);
+        } else {
+          merged[k] = v;
+        }
+      }
+    }
+
+    if (
+      overlayKind === "command-palette" ||
+      overlayKind === "thread-switcher" ||
+      overlayKind === "file-picker" ||
+      overlayKind === "content-search" ||
+      overlayKind === "pr-picker" ||
+      overlayKind === "model-picker" ||
+      overlayKind === "branch-picker" ||
+      overlayKind === "theme-picker" ||
+      overlayKind === "add-project" ||
+      overlayKind === "environment-picker"
+    ) {
+      merged.editableFocus = true;
+    }
+
+    return createTuiKeyContext(merged as TuiKeyContextInput, appState.tuiSettings().leaderKey);
+  };
+
+  createEffect(
+    on(
+      () => appState.overlay().kind,
+      () => setPendingChords([]),
+      { defer: true },
+    ),
+  );
+
+  const stepEffort = (delta: 1 | -1) => {
+    const cfg = activeServerConfig();
+    const selProvider = appState.selectedProvider();
+    const selModel = appState.selectedModel();
+    let levels: ReadonlyArray<string> = ["low", "medium", "high", "xhigh"];
+    if (cfg && selProvider && selModel) {
+      const prov = cfg.providers.find((p) => p.instanceId === selProvider);
+      const model = prov?.models.find((m) => m.slug === selModel);
+      const effortDescriptor = model?.capabilities?.optionDescriptors?.find(
+        (d) => d.id === "effort" && d.type === "select",
+      );
+      if (effortDescriptor && effortDescriptor.type === "select" && effortDescriptor.options.length > 0) {
+        levels = effortDescriptor.options.map((o) => o.id);
+      }
+    }
+    const cur = appState.selectedEffort() ?? "medium";
+    const curIdx = levels.indexOf(cur);
+    const nextIdx =
+      curIdx < 0
+        ? delta > 0
+          ? levels.length - 1
+          : 0
+        : Math.max(0, Math.min(levels.length - 1, curIdx + delta));
+    const next = levels[nextIdx]!;
+    appState.setSelectedEffort(next);
+    appState.pushToast(`Effort: ${next}`, "info");
+  };
+
   const dispatchCommand = async (command: TuiCommandId): Promise<void> => {
+    const meta = getCommandMetadata(command);
+    if (meta.desktopOnlyReason) {
+      appState.pushToast(meta.desktopOnlyReason, "info");
+      return;
+    }
+
+    const scriptId = extractScriptCommandId(command);
+    if (scriptId) {
+      const proj = activeProject();
+      const script = proj?.project.scripts.find((s) => s.id === scriptId);
+      if (!proj || !script) {
+        appState.pushToast(`Project script "${scriptId}" is not configured in the active project`, "warning");
+        return;
+      }
+      const cwd =
+        activeThreadShell()?.thread.worktreePath ?? proj.project.workspaceRoot ?? process.cwd();
+      const isLocal = runtime.discovered?.source === "local-runtime";
+      if (surfaceManager.isNativeSplitMode && isLocal && mux.capabilities.nativeShell) {
+        try {
+          await mux.openShell(cwd, {
+            title: `Script: ${script.name}`,
+            direction: "down",
+            ratio: 0.32,
+          });
+        } catch {
+          await surfaceManager.openSurface("terminal");
+        }
+      } else {
+        await surfaceManager.openSurface("terminal");
+      }
+      appState.emitTerminalAction("new", `${script.command}\r`);
+      appState.pushToast(`Running script "${script.name}"`, "info");
+      return;
+    }
+
+    if (command.startsWith("thread.jump.")) {
+      const idx = Number(command.slice("thread.jump.".length)) - 1;
+      const target = allThreads()[idx];
+      if (target) {
+        appState.selectThread(target.environmentId, target.thread.id);
+      } else {
+        appState.pushToast(`No thread at position #${idx + 1}`, "info");
+      }
+      return;
+    }
+
+    if (command.startsWith("modelPicker.jump.")) {
+      const idx = Number(command.slice("modelPicker.jump.".length)) - 1;
+      if (appState.overlay().kind === "model-picker") {
+        appState.emitModelPickerAction("jump", idx);
+      }
+      return;
+    }
+
     switch (command) {
       case "commandPalette.toggle":
         if (appState.overlay().kind === "command-palette") {
@@ -776,6 +1003,12 @@ export const T3UiProvider: ParentComponent<{
         return;
       case "projectSearch.toggle":
         await surfaceManager.openOverlay({ kind: "content-search" });
+        return;
+      case "threadSwitcher.toggle":
+        await surfaceManager.openOverlay({ kind: "thread-switcher" });
+        return;
+      case "prPicker.toggle":
+        await surfaceManager.openOverlay({ kind: "pr-picker" });
         return;
       case "sidebar.toggle":
         await surfaceManager.openSurface("sidebar");
@@ -799,6 +1032,68 @@ export const T3UiProvider: ParentComponent<{
         }
         return;
       }
+      case "chat.newLocal": {
+        const envId = primaryEnvId();
+        if (envId) {
+          appState.setWorkspaceMode("local");
+          appState.startNewDraft(envId, activeProject()?.project.id ?? null, {
+            workspaceMode: "local",
+            baseBranch: null,
+          });
+          appState.pushToast("New local thread draft", "info");
+        }
+        return;
+      }
+      case "chat.newWithoutProject": {
+        const configs = serverConfigsByEnv();
+        const scratchEnvEntry = [...configs.entries()].find(
+          ([, cfg]) => Boolean((cfg as { scratchWorkspaceRoot?: string | null }).scratchWorkspaceRoot),
+        );
+        if (!scratchEnvEntry) {
+          appState.pushToast("No connected environment supports scratch workspaces", "warning");
+          return;
+        }
+        const [scratchEnvId] = scratchEnvEntry;
+        const res = await runAtomCommand(runtime.registry, runtime.atoms.projects.openScratch, {
+          environmentId: scratchEnvId,
+          input: {},
+        });
+        if (res._tag === "Failure") {
+          appState.pushToast(`Could not open scratch workspace: ${String(res.cause)}`, "error");
+          return;
+        }
+        const scratchProject = res.value;
+        appState.startNewDraft(scratchEnvId, scratchProject.id, {
+          workspaceMode: "local",
+          baseBranch: null,
+        });
+        appState.pushToast("New scratch thread", "info");
+        return;
+      }
+      case "chat.citeSelection": {
+        const refHint = appState.activeReferenceHint();
+        if (refHint && refHint.surface !== "thread" && refHint.citeText) {
+          appState.setReplyQuote(refHint.citeText);
+          appState.pushToast("Cited into composer", "success");
+          return;
+        }
+        appState.emitThreadAction("citeSelection");
+        return;
+      }
+      case "editor.openFavorite": {
+        const refHint = appState.activeReferenceHint();
+        const target =
+          refHint?.filePath ??
+          appState.selectedFilePath() ??
+          activeThreadShell()?.thread.worktreePath ??
+          activeProject()?.project.workspaceRoot;
+        if (!target) {
+          appState.pushToast("No workspace or file available to open in $EDITOR", "warning");
+          return;
+        }
+        await openFileInEditor(target, refHint?.line);
+        return;
+      }
       case "diff.toggle":
         await surfaceManager.openSurface("diff");
         return;
@@ -818,6 +1113,40 @@ export const T3UiProvider: ParentComponent<{
         });
         return;
       }
+      case "terminal.split":
+      case "terminal.splitVertical": {
+        const cwd =
+          activeThreadShell()?.thread.worktreePath ??
+          activeProject()?.project.workspaceRoot ??
+          process.cwd();
+        const isLocal = runtime.discovered?.source === "local-runtime";
+        if (surfaceManager.isNativeSplitMode && isLocal && mux.capabilities.nativeShell) {
+          try {
+            await mux.openShell(cwd, {
+              title: activeProject()?.project.title ?? "Terminal",
+              direction: command === "terminal.splitVertical" ? "down" : "right",
+              ratio: 0.4,
+            });
+            return;
+          } catch {}
+        }
+        await surfaceManager.openSurface("terminal");
+        appState.emitTerminalAction("new");
+        return;
+      }
+      case "terminal.new":
+        await surfaceManager.openSurface("terminal");
+        appState.emitTerminalAction("new");
+        return;
+      case "terminal.close":
+        appState.emitTerminalAction("close");
+        return;
+      case "terminal.previous":
+        appState.emitTerminalAction("previous");
+        return;
+      case "terminal.next":
+        appState.emitTerminalAction("next");
+        return;
       case "threadPanel.toggle":
         await surfaceManager.openSurface("details");
         return;
@@ -826,6 +1155,7 @@ export const T3UiProvider: ParentComponent<{
           if (appState.singleRightSurface()) {
             appState.recordClosedView(appState.singleRightSurface()!);
             appState.setSingleRightSurface(null);
+            appState.setRightPanelMaximized(false);
           } else {
             appState.setSingleRightSurface("diff");
           }
@@ -833,7 +1163,28 @@ export const T3UiProvider: ParentComponent<{
           await surfaceManager.openSurface("diff");
         }
         return;
+      case "rightPanel.new": {
+        const cycle: ReadonlyArray<SurfaceKind> = ["diff", "files", "terminal", "preview"];
+        const cur = appState.singleRightSurface();
+        const next = cur ? cycle[(cycle.indexOf(cur) + 1) % cycle.length]! : "diff";
+        await surfaceManager.openSurface(next);
+        return;
+      }
+      case "rightPanel.toggleMaximized":
+        if (!surfaceManager.isNativeSplitMode) {
+          if (!appState.singleRightSurface()) {
+            appState.setSingleRightSurface("diff");
+          }
+          const next = !appState.rightPanelMaximized();
+          appState.setRightPanelMaximized(next);
+          if (next) appState.setFocusedRegion("right");
+          appState.pushToast(next ? "Right panel maximized" : "Right panel restored", "info");
+        } else {
+          appState.pushToast("Use your terminal multiplexer's pane zoom in native split mode", "info");
+        }
+        return;
       case "rightPanel.close":
+        appState.setRightPanelMaximized(false);
         await surfaceManager.closeSurface(props.surface.id);
         return;
       case "view.reopenClosed": {
@@ -844,15 +1195,58 @@ export const T3UiProvider: ParentComponent<{
       case "preview.toggle":
         await surfaceManager.openSurface("preview");
         return;
+      case "preview.refresh":
+        appState.emitPreviewAction("refresh");
+        return;
+      case "preview.focusUrl":
+        await surfaceManager.openSurface("preview");
+        appState.emitPreviewAction("focusUrl");
+        return;
+      case "preview.find":
+        await surfaceManager.openSurface("preview");
+        appState.emitPreviewAction("find");
+        return;
       case "chat.find":
         appState.setThreadFindQuery((q) => (q === null ? "" : null));
         return;
       case "modelPicker.toggle":
-        await surfaceManager.openOverlay({ kind: "model-picker" });
+        if (appState.overlay().kind === "model-picker") {
+          await surfaceManager.closeOverlay();
+        } else {
+          await surfaceManager.openOverlay({ kind: "model-picker" });
+        }
+        return;
+      case "modelPicker.previousProvider":
+        appState.emitModelPickerAction("previousProvider");
+        return;
+      case "modelPicker.nextProvider":
+        appState.emitModelPickerAction("nextProvider");
         return;
       case "composer.effort":
         await surfaceManager.openOverlay({ kind: "effort-picker" });
         return;
+      case "composer.increaseEffort":
+        stepEffort(1);
+        return;
+      case "composer.decreaseEffort":
+        stepEffort(-1);
+        return;
+      case "composer.host":
+        await surfaceManager.openOverlay({ kind: "environment-picker" });
+        return;
+      case "composer.cycleHost": {
+        const ids = environmentIds();
+        if (ids.length <= 1) {
+          appState.pushToast("Only one environment connected", "info");
+          return;
+        }
+        const cur = primaryEnvId();
+        const nextIdx = cur ? (ids.indexOf(cur) + 1) % ids.length : 0;
+        const nextEnv = ids[nextIdx]!;
+        appState.setActiveEnvironmentId(nextEnv);
+        appState.pushToast(`Environment: ${environmentLabels().get(nextEnv) ?? nextEnv}`, "info");
+        return;
+      }
       case "composer.mode": {
         const order: ReadonlyArray<RuntimeMode> = [
           "approval-required",
@@ -879,6 +1273,36 @@ export const T3UiProvider: ParentComponent<{
         appState.pushToast(`Workspace mode: ${next}`, "info");
         return;
       }
+      case "composer.previousWorktree": {
+        const proj = activeProject();
+        if (!proj) {
+          appState.pushToast("No active project selected", "warning");
+          return;
+        }
+        const curWt = activeThreadShell()?.thread.worktreePath ?? appState.activeDraft()?.worktreePath ?? null;
+        const candidates = allThreads().filter(
+          (t) =>
+            t.project?.id === proj.project.id &&
+            Boolean(t.thread.worktreePath) &&
+            t.thread.worktreePath !== curWt,
+        );
+        const match =
+          candidates[0] ??
+          allThreads().find((t) => t.project?.id === proj.project.id && Boolean(t.thread.worktreePath));
+        if (!match?.thread.worktreePath) {
+          appState.pushToast("No previous worktree found for this project", "info");
+          return;
+        }
+        appState.setWorkspaceMode("worktree");
+        if (match.thread.branch) appState.setBaseBranch(match.thread.branch);
+        appState.startNewDraft(proj.environmentId, proj.project.id, {
+          workspaceMode: "worktree",
+          baseBranch: match.thread.branch ?? appState.baseBranch(),
+          worktreePath: match.thread.worktreePath,
+        });
+        appState.pushToast(`Reusing worktree: ${match.thread.branch ?? match.thread.worktreePath}`, "success");
+        return;
+      }
       case "composer.branch":
         await surfaceManager.openOverlay({ kind: "branch-picker" });
         return;
@@ -890,6 +1314,170 @@ export const T3UiProvider: ParentComponent<{
         } else {
           await surfaceManager.openOverlay({ kind: "stash-picker" });
         }
+        return;
+      }
+      case "composer.sendAlternate":
+        appState.emitThreadAction("sendAlternate");
+        return;
+      case "composer.sendBackground":
+        appState.emitThreadAction("sendBackground");
+        return;
+      case "composer.sendAndNewThread":
+        appState.emitThreadAction("sendAndNewThread");
+        return;
+      case "composer.sendAndNextThread":
+        appState.emitThreadAction("sendAndNextThread");
+        return;
+      case "thread.scrollTop":
+        appState.emitThreadAction("scrollTop");
+        return;
+      case "thread.scrollHalfPageDown":
+        appState.emitThreadAction("scrollHalfDown");
+        return;
+      case "thread.scrollHalfPageUp":
+        appState.emitThreadAction("scrollHalfUp");
+        return;
+      case "thread.previousTurn":
+        appState.emitThreadAction("prevTurn");
+        return;
+      case "thread.nextTurn":
+        appState.emitThreadAction("nextTurn");
+        return;
+      case "thread.goToFile": {
+        const isThreadContext =
+          props.surface.kind === "thread" ||
+          (!surfaceManager.isNativeSplitMode &&
+            appState.focusedRegion() === "main" &&
+            appState.singleMainView() === "thread" &&
+            appState.threadMode() === "normal");
+        if (isThreadContext) {
+          appState.emitThreadAction("goToFile");
+        } else {
+          await surfaceManager.openSurface("files");
+        }
+        return;
+      }
+      case "thread.recent.next":
+        appState.stepRecentThread(1);
+        return;
+      case "thread.recent.previous":
+        appState.stepRecentThread(-1);
+        return;
+      case "thread.steerQueuedMessage": {
+        const t = activeThreadShell();
+        if (!t) return;
+        const wf = runtime.registry.get(
+          runtime.atoms.threadDetails.queueWorkflowAtom({
+            environmentId: t.environmentId,
+            threadId: t.thread.id,
+          }),
+        );
+        const activeRun = wf?.activeRun;
+        const queued = wf?.queuedRuns[0];
+        if (!activeRun || !queued) {
+          appState.pushToast("No queued follow-up message to steer", "info");
+          return;
+        }
+        await runAtomCommand(runtime.registry, runtime.atoms.threadCommands.promoteQueuedRun, {
+          environmentId: t.environmentId,
+          input: {
+            threadId: t.thread.id,
+            queuedRunId: queued.run.id,
+            targetRunId: activeRun.id,
+          },
+        });
+        appState.pushToast("Steering queued follow-up now", "info");
+        return;
+      }
+      case "thread.editQueuedMessage":
+        appState.emitThreadAction("editQueuedMessage");
+        return;
+      case "thread.copyReference": {
+        const refHint = appState.activeReferenceHint();
+        if (refHint?.url) {
+          copyToClipboard(refHint.url, "Copied active URL");
+          return;
+        }
+        if (refHint?.filePath) {
+          const text = refHint.line ? `${refHint.filePath}:${refHint.line}` : refHint.filePath;
+          copyToClipboard(text, "Copied file reference");
+          return;
+        }
+        const t = activeThreadShell();
+        if (!t) {
+          appState.pushToast("No active reference to copy", "info");
+          return;
+        }
+        const linkedPr = (t.thread as { linkedPullRequest?: { url?: string } | null }).linkedPullRequest;
+        if (linkedPr?.url) {
+          copyToClipboard(linkedPr.url, "Copied linked PR URL");
+          return;
+        }
+        copyToClipboard(t.thread.id, "Copied thread reference");
+        return;
+      }
+      case "pullRequest.copyNumber": {
+        const refHint = appState.activeReferenceHint();
+        if (refHint?.prNumber) {
+          copyToClipboard(`#${refHint.prNumber}`, `Copied #${refHint.prNumber}`);
+          return;
+        }
+        const t = activeThreadShell();
+        const linkedPr = (t?.thread as { linkedPullRequest?: { number?: number } | null } | undefined)
+          ?.linkedPullRequest;
+        if (linkedPr?.number) {
+          copyToClipboard(`#${linkedPr.number}`, `Copied #${linkedPr.number}`);
+          return;
+        }
+        appState.pushToast("No active pull request selected", "info");
+        return;
+      }
+      case "thread.toggleRead": {
+        const t = activeThreadShell();
+        if (!t) return;
+        const threadMeta = t.thread as {
+          readonly latestRunCompletedAt?: string | null;
+          readonly lastVisitedAt?: string | null;
+        };
+        const completedAt = threadMeta.latestRunCompletedAt ? Date.parse(threadMeta.latestRunCompletedAt) : 0;
+        const visitedAt = threadMeta.lastVisitedAt ? Date.parse(threadMeta.lastVisitedAt) : 0;
+        const isUnread = completedAt > visitedAt;
+        if (isUnread) {
+          await runAtomCommand(runtime.registry, runtime.atoms.threadCommands.visit, {
+            environmentId: t.environmentId,
+            input: { threadId: t.thread.id, visitedAt: new Date().toISOString() },
+          });
+          appState.pushToast("Marked thread read", "info");
+        } else {
+          await runAtomCommand(runtime.registry, runtime.atoms.threadCommands.markUnread, {
+            environmentId: t.environmentId,
+            input: { threadId: t.thread.id },
+          });
+          appState.pushToast("Marked thread unread", "info");
+        }
+        return;
+      }
+      case "thread.regenerateTitle": {
+        const t = activeThreadShell();
+        if (!t) return;
+        await runAtomCommand(runtime.registry, runtime.atoms.threadCommands.armTitleRegeneration, {
+          environmentId: t.environmentId,
+          input: { threadId: t.thread.id },
+        });
+        appState.pushToast("Title regeneration requested", "info");
+        return;
+      }
+      case "thread.popout": {
+        const t = activeThreadShell();
+        if (!t) return;
+        if (!surfaceManager.isNativeSplitMode) {
+          appState.pushToast("Pop-out panes require a native multiplexer (rex, tmux, zellij, herdr)", "info");
+          return;
+        }
+        await surfaceManager.openSurface("thread", {
+          params: { environmentId: t.environmentId, threadId: t.thread.id },
+          title: t.thread.title || "Thread",
+        });
         return;
       }
       case "thread.settle": {
@@ -985,6 +1573,34 @@ export const T3UiProvider: ParentComponent<{
       case "usage.open":
         await surfaceManager.openSurface("usage");
         return;
+      case "usage.cost":
+        appState.setUsageTab("cost");
+        await surfaceManager.openSurface("usage");
+        return;
+      case "usage.tokens":
+        appState.setUsageTab("tokens");
+        await surfaceManager.openSurface("usage");
+        return;
+      case "usage.limits":
+        appState.setUsageTab("limits");
+        await surfaceManager.openSurface("usage");
+        return;
+      case "usage.period.day":
+        appState.setUsageWindow("24h");
+        await surfaceManager.openSurface("usage");
+        return;
+      case "usage.period.week":
+        appState.setUsageWindow("7d");
+        await surfaceManager.openSurface("usage");
+        return;
+      case "usage.period.month":
+        appState.setUsageWindow("30d");
+        await surfaceManager.openSurface("usage");
+        return;
+      case "usage.period.quarter":
+        appState.setUsageWindow("90d");
+        await surfaceManager.openSurface("usage");
+        return;
       case "pullRequests.open":
         await surfaceManager.openSurface("pull-requests");
         return;
@@ -1005,6 +1621,11 @@ export const T3UiProvider: ParentComponent<{
         return;
       case "theme.select":
         await surfaceManager.openOverlay({ kind: "theme-picker" });
+        return;
+      case "themeEditor.toggle":
+        appState.setSettingsSection("appearance");
+        await surfaceManager.openSurface("settings");
+        appState.pushToast("Opened Appearance settings (live CSS theme authoring is desktop-only)", "info");
         return;
       case "appearance.cycle": {
         const next = appState.preferences().appearance === "dark" ? "light" : "dark";
@@ -1060,6 +1681,42 @@ export const T3UiProvider: ParentComponent<{
     }
   };
 
+  // Global keybinding dispatch via prependListener so it runs deterministically BEFORE child surface useKeyboard hooks
+  const handleGlobalKeypress = (key: KeyEvent) => {
+    const ctx = evaluateWhenContext();
+    if (ctx.recordingKeybinding) {
+      clearPendingChords();
+      return;
+    }
+
+    const step = stepKeySequence(pendingChords(), key, appState.compiledKeybindings(), ctx);
+    switch (step.kind) {
+      case "command":
+        key.preventDefault();
+        clearPendingChords();
+        void dispatchCommand(step.command);
+        return;
+      case "prefix":
+        key.preventDefault();
+        setPendingChords(step.pendingChords);
+        return;
+      case "cancel":
+        key.preventDefault();
+        clearPendingChords();
+        return;
+      case "none":
+        return;
+    }
+  };
+
+  renderer.keyInput.prependListener("keypress", handleGlobalKeypress);
+  const handleRendererBlur = () => clearPendingChords();
+  renderer.on("blur", handleRendererBlur);
+  onCleanup(() => {
+    renderer.keyInput.off("keypress", handleGlobalKeypress);
+    renderer.off("blur", handleRendererBlur);
+  });
+
   const value: T3UiContextValue = {
     ...props.managerContext,
     surface: props.surface,
@@ -1085,115 +1742,24 @@ export const T3UiProvider: ParentComponent<{
     openFileInEditor,
     editDraftInExternalEditor,
     sendPrompt,
+    pendingChords,
+    clearPendingChords,
+    evaluateWhenContext,
+    registerSurfaceKeyContext,
   };
 
   return <T3UiContext.Provider value={value}>{props.children}</T3UiContext.Provider>;
 };
 
 /**
- * Global keyboard shortcut & leader-key (`Space` / `g` / `?`) binder for any surface.
+ * Registers a focused surface's live Context Keys (e.g. `editableFocus`, `terminalFocus`,
+ * `recordingKeybinding`) into the renderer's `T3UiProvider` keybinding context.
  */
-export function useGlobalShortcuts(options: {
-  readonly inEditor: Accessor<boolean>;
-  readonly onGoFile?: () => boolean;
-  readonly allowHalfPageScroll?: Accessor<boolean>;
-}) {
+export function useSurfaceKeyContext(
+  id: string,
+  getFlags: Accessor<Partial<TuiKeyContextInput> & { readonly active?: boolean }>,
+): void {
   const ui = useT3Ui();
-
-  useKeyboard((key) => {
-    // Let Thread NORMAL mode handle Vim Ctrl+d / Ctrl+u half-page scroll before global shortcuts
-    if (
-      options.allowHalfPageScroll?.() &&
-      key.ctrl &&
-      !key.option &&
-      !key.meta &&
-      !key.shift &&
-      (key.name === "d" || key.name === "u")
-    ) {
-      return;
-    }
-
-    const activeLeader = ui.appState.leaderPrefix();
-    if (activeLeader !== null) {
-      key.preventDefault();
-      if (key.name === "escape") {
-        ui.appState.setLeaderPrefix(null);
-        return;
-      }
-      const keyChar = key.sequence === "?" || (key.name === "/" && key.shift) ? "?" : key.name;
-      const binding = resolveLeaderChord(activeLeader, keyChar);
-      ui.appState.setLeaderPrefix(null);
-      if (!binding) return;
-
-      if (binding.special === "scroll-top") {
-        ui.appState.setScrollTopTick((n) => n + 1);
-        return;
-      }
-      // `gf` in Thread NORMAL mode: jump to referenced file if focused block has one, else open Files pane
-      if (activeLeader === "g" && binding.key === "f") {
-        if (options.onGoFile?.()) return;
-        const inSingleThreadNormal =
-          ui.surface.kind === "single-shell" &&
-          ui.appState.focusedRegion() === "main" &&
-          ui.appState.singleMainView() === "thread" &&
-          ui.appState.threadMode() === "normal";
-        if (inSingleThreadNormal) {
-          ui.appState.setGoFileTick((n) => n + 1);
-          return;
-        }
-      }
-      if (binding.overlay) {
-        void ui.surfaceManager.openOverlay({ kind: binding.overlay });
-        return;
-      }
-      if (binding.command) {
-        void ui.dispatchCommand(binding.command);
-      }
-      return;
-    }
-
-    // Trigger `Space` or `g` leader bar or `?` keymap overlay when not typing in an editor/input
-    if (!options.inEditor() && ui.appState.overlay().kind === "none" && !key.ctrl && !key.option && !key.meta && !key.super) {
-      if (key.name === "space") {
-        key.preventDefault();
-        ui.appState.setLeaderPrefix("space");
-        return;
-      }
-      if (key.name === "g" && !key.shift) {
-        key.preventDefault();
-        ui.appState.setLeaderPrefix("g");
-        return;
-      }
-      if (key.sequence === "?" || key.name === "?" || (key.name === "/" && key.shift)) {
-        key.preventDefault();
-        void ui.surfaceManager.openOverlay({ kind: "keymap-cheatsheet" });
-        return;
-      }
-    }
-
-    // Allow Alt+1..9 quick jump to visible threads when no overlay is open
-    if (
-      (key.option || key.meta) &&
-      !key.ctrl &&
-      /^[1-9]$/.test(key.name) &&
-      ui.appState.overlay().kind === "none"
-    ) {
-      const idx = Number(key.name) - 1;
-      const list = ui.allThreads();
-      const target = list[idx];
-      if (target) {
-        key.preventDefault();
-        ui.appState.selectThread(target.environmentId, target.thread.id);
-        return;
-      }
-    }
-
-    const cmd = matchKeybinding(key, ui.appState.keybindings(), {
-      inEditor: options.inEditor(),
-    });
-    if (cmd) {
-      key.preventDefault();
-      void ui.dispatchCommand(cmd);
-    }
-  });
+  const unregister = ui.registerSurfaceKeyContext(id, getFlags);
+  onCleanup(unregister);
 }

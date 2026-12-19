@@ -6,7 +6,6 @@ import {
   resolveThreadStatusBadge,
   toneColor,
   truncateText,
-  useGlobalShortcuts,
   useT3Ui,
 } from "../context.tsx";
 import { QuietAction, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
@@ -14,10 +13,6 @@ import { QuietAction, SurfaceHeader, ToastStack } from "../components/Primitives
 export function DetailsSurface(props: { readonly focused?: boolean; readonly standalone?: boolean }) {
   const ui = useT3Ui();
   const c = () => ui.theme().colors;
-
-  if (props.standalone) {
-    useGlobalShortcuts({ inEditor: () => false });
-  }
 
   const thread = () => ui.activeThreadShell();
   const project = () => ui.activeProject();

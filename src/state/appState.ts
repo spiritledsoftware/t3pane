@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { createSignal } from "solid-js";
+import { createMemo, createSignal } from "solid-js";
 import type {
   EnvironmentId,
   ProjectId,
@@ -9,12 +9,26 @@ import type {
 import type { ThemeAppearance } from "@t3tools/shared/themePalettes";
 import { getUserPreferencesPath, writeFileAtomicSecure } from "../runtime/paths.ts";
 import {
+  loadTuiKeybindingsFile,
+  resetAllKeybindingOverrides,
+  resetCommandKeybindingOverrides,
+  unbindKeybindingRule,
+  upsertUserKeybindingRule,
+  watchTuiKeybindings,
+} from "../runtime/tuiKeybindings.ts";
+import {
   loadTuiSettings,
   saveTuiSettings,
   watchTuiSettings,
   type TuiSettings,
 } from "../runtime/tuiSettings.ts";
-import { buildKeybindingTable, type KeyBindingRule } from "./keybindings.ts";
+import type { TuiKeybindingCommand } from "./keybindingCommands.ts";
+import {
+  compileKeybindingTable,
+  type CompiledKeybindingRule,
+  type KeybindingDiagnostic,
+  type RawUserKeybindingRule,
+} from "./keybindings.ts";
 
 export type SurfaceKind =
   | "single-shell"
@@ -34,6 +48,36 @@ export type SurfaceKind =
   | "scheduled-tasks"
   | "overlay";
 
+export type UsageTab = "cost" | "tokens" | "limits";
+export type UsageWindow = "24h" | "7d" | "30d" | "90d";
+
+export type ThreadActionKind =
+  | "scrollTop"
+  | "scrollHalfDown"
+  | "scrollHalfUp"
+  | "prevTurn"
+  | "nextTurn"
+  | "goToFile"
+  | "citeSelection"
+  | "sendAlternate"
+  | "sendBackground"
+  | "sendAndNewThread"
+  | "sendAndNextThread"
+  | "editQueuedMessage";
+
+export type TerminalActionKind = "new" | "close" | "previous" | "next";
+export type ModelPickerActionKind = "previousProvider" | "nextProvider" | "jump";
+export type PreviewActionKind = "refresh" | "focusUrl" | "find";
+
+export interface ActiveReferenceHint {
+  readonly surface: SurfaceKind;
+  readonly url?: string;
+  readonly filePath?: string;
+  readonly line?: number;
+  readonly prNumber?: number;
+  readonly citeText?: string;
+}
+
 export type OverlayMode =
   | { readonly kind: "none" }
   | { readonly kind: "command-palette"; readonly initialQuery?: string }
@@ -44,6 +88,7 @@ export type OverlayMode =
   | { readonly kind: "model-picker" }
   | { readonly kind: "effort-picker" }
   | { readonly kind: "branch-picker" }
+  | { readonly kind: "environment-picker" }
   | { readonly kind: "stash-picker" }
   | { readonly kind: "theme-picker" }
   | { readonly kind: "keymap-cheatsheet" }
@@ -139,23 +184,120 @@ export interface LocalDraftThread {
   readonly workspaceMode: "local" | "worktree";
   readonly baseBranch: string | null;
   readonly prompt: string;
+  readonly worktreePath?: string | null;
 }
 
 export function createAppState() {
   const [preferences, setPreferencesSignal] = createSignal<PersistedPreferences>(loadPreferences());
   const [tuiSettings, setTuiSettingsSignal] = createSignal<TuiSettings>(loadTuiSettings());
-  const [keybindings, setKeybindings] = createSignal<ReadonlyArray<KeyBindingRule>>(
-    buildKeybindingTable(),
+  const [toasts, setToasts] = createSignal<ReadonlyArray<ToastNotice>>([]);
+
+  const pushToast = (message: string, level: ToastNotice["level"] = "info") => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const notice: ToastNotice = { id, level, message, createdAt: Date.now() };
+    setToasts((prev) => [...prev.slice(-3), notice]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4000);
+  };
+
+  // Keybindings: lazy load from `~/.t3/userdata/tui-keybindings.json` (with one-time legacy migration)
+  const initialKbLoad = loadTuiKeybindingsFile();
+  const [rawUserKeybindings, setRawUserKeybindings] = createSignal<
+    ReadonlyArray<RawUserKeybindingRule>
+  >(initialKbLoad.ok ? initialKbLoad.rules : []);
+  const [keybindingFileError, setKeybindingFileError] = createSignal<string | null>(
+    initialKbLoad.ok ? null : (initialKbLoad.error ?? "Invalid tui-keybindings.json"),
   );
+
+  const compiledKeybindingsBundle = createMemo<{
+    readonly rules: ReadonlyArray<CompiledKeybindingRule>;
+    readonly diagnostics: ReadonlyArray<KeybindingDiagnostic>;
+  }>(() => compileKeybindingTable(rawUserKeybindings(), tuiSettings().leaderKey));
+
+  const compiledKeybindings = () => compiledKeybindingsBundle().rules;
+  const keybindingDiagnostics = createMemo<ReadonlyArray<KeybindingDiagnostic>>(() => {
+    const fileErr = keybindingFileError();
+    const ruleDiags = compiledKeybindingsBundle().diagnostics;
+    return fileErr ? [{ message: fileErr }, ...ruleDiags] : ruleDiags;
+  });
 
   // Live-reload `~/.t3/userdata/tui-settings.json` when edited externally
   watchTuiSettings((next) => {
     setTuiSettingsSignal(next);
   });
 
+  // Live-reload `~/.t3/userdata/tui-keybindings.json` with debounced syntax error fallback
+  watchTuiKeybindings((result) => {
+    if (!result.ok) {
+      const msg = result.error ?? "Invalid tui-keybindings.json";
+      setKeybindingFileError(msg);
+      pushToast(`Keybindings syntax error (keeping previous rules): ${msg}`, "warning");
+      return;
+    }
+    setKeybindingFileError(null);
+    setRawUserKeybindings(result.rules);
+    const diags = compiledKeybindingsBundle().diagnostics;
+    if (diags.length > 0) {
+      pushToast(
+        `Reloaded tui-keybindings.json with ${diags.length} invalid rule${diags.length === 1 ? "" : "s"} skipped`,
+        "warning",
+      );
+    }
+  });
+
   const updateTuiSettings = (patch: Partial<TuiSettings>) => {
     const next = saveTuiSettings(patch);
     setTuiSettingsSignal(next);
+  };
+
+  const upsertKeybindingOverride = (
+    rule: RawUserKeybindingRule,
+    replaceSlot?: { readonly key: string; readonly when?: string; readonly isDefault: boolean },
+  ): { readonly ok: boolean; readonly error?: string } => {
+    const res = upsertUserKeybindingRule(rule, { replaceSlot });
+    if (!res.ok) {
+      pushToast(res.error ?? "Failed to save keybinding", "error");
+      return { ok: false, error: res.error };
+    }
+    setKeybindingFileError(null);
+    setRawUserKeybindings(res.rules ?? []);
+    return { ok: true };
+  };
+
+  const unbindKeybinding = (target: {
+    readonly key: string;
+    readonly when?: string;
+    readonly isDefault?: boolean;
+  }): { readonly ok: boolean; readonly error?: string } => {
+    const res = unbindKeybindingRule(target);
+    if (!res.ok) {
+      pushToast(res.error ?? "Failed to unbind keybinding", "error");
+      return { ok: false, error: res.error };
+    }
+    setKeybindingFileError(null);
+    setRawUserKeybindings(res.rules ?? []);
+    return { ok: true };
+  };
+
+  const resetCommandKeybindings = (
+    command: TuiKeybindingCommand,
+    alsoRemoveSlot?: { readonly key: string; readonly when?: string },
+  ): { readonly ok: boolean; readonly error?: string } => {
+    const res = resetCommandKeybindingOverrides(command, { alsoRemoveSlot });
+    if (!res.ok) {
+      pushToast(res.error ?? "Failed to reset keybinding", "error");
+      return { ok: false, error: res.error };
+    }
+    setKeybindingFileError(null);
+    setRawUserKeybindings(res.rules ?? []);
+    return { ok: true };
+  };
+
+  const resetAllKeybindings = (): void => {
+    resetAllKeybindingOverrides();
+    setKeybindingFileError(null);
+    setRawUserKeybindings([]);
   };
 
   const updatePreferences = (patch: Partial<PersistedPreferences>) => {
@@ -174,6 +316,7 @@ export function createAppState() {
   // Single-pane layout & focus state
   const [sidebarVisible, setSidebarVisible] = createSignal(true);
   const [singleRightSurface, setSingleRightSurface] = createSignal<SurfaceKind | null>(null);
+  const [rightPanelMaximized, setRightPanelMaximized] = createSignal(false);
   const [singleMainView, setSingleMainView] = createSignal<SurfaceKind>("thread");
   const [focusedRegion, setFocusedRegion] = createSignal<"sidebar" | "main" | "right" | "details">("main");
   const [focusedSurfaceId, setFocusedSurfaceId] = createSignal<string>("main-thread");
@@ -187,9 +330,11 @@ export function createAppState() {
   const [settledVisibleCount, setSettledVisibleCount] = createSignal(25);
   const [pinnedThreadIds, setPinnedThreadIds] = createSignal<ReadonlySet<string>>(new Set());
 
-  // Navigation history & recently closed views
+  // Navigation history, MRU thread recents, & recently closed views
   const [history, setHistory] = createSignal<ReadonlyArray<NavigationEntry>>([]);
   const [historyIndex, setHistoryIndex] = createSignal(-1);
+  const [recentThreads, setRecentThreads] = createSignal<ReadonlyArray<ActiveThreadSelection>>([]);
+  const [recentThreadIndex, setRecentThreadIndex] = createSignal(-1);
   const [closedViews, setClosedViews] = createSignal<ReadonlyArray<SurfaceKind>>([]);
 
   // Composer state (per-thread draft text, model/effort/mode/worktree overrides, stashes, history)
@@ -211,26 +356,48 @@ export function createAppState() {
 
   // Settings / secondary surface shared selection
   const [settingsSection, setSettingsSection] = createSignal<string>("general");
+  const [usageTab, setUsageTab] = createSignal<UsageTab>("cost");
+  const [usageWindow, setUsageWindow] = createSignal<UsageWindow>("7d");
   const [selectedPrUrl, setSelectedPrUrl] = createSignal<string | null>(null);
   const [selectedIssueId, setSelectedIssueId] = createSignal<string | null>(null);
   const [selectedFilePath, setSelectedFilePath] = createSignal<string | null>(null);
   const [diffScope, setDiffScope] = createSignal<"branch" | "unstaged" | "latest">("branch");
+  const [activeReferenceHint, setActiveReferenceHint] = createSignal<ActiveReferenceHint | null>(null);
 
-  // Overlays, leader-key state, & toasts
+  // Overlays & surface action channels
   const [overlay, setOverlay] = createSignal<OverlayMode>({ kind: "none" });
-  const [leaderPrefix, setLeaderPrefix] = createSignal<"space" | "g" | null>(null);
   const [threadMode, setThreadMode] = createSignal<"normal" | "insert">("insert");
-  const [scrollTopTick, setScrollTopTick] = createSignal(0);
-  const [goFileTick, setGoFileTick] = createSignal(0);
-  const [toasts, setToasts] = createSignal<ReadonlyArray<ToastNotice>>([]);
+  const [threadAction, setThreadAction] = createSignal<{
+    readonly seq: number;
+    readonly kind: ThreadActionKind;
+  } | null>(null);
+  const [terminalAction, setTerminalAction] = createSignal<{
+    readonly seq: number;
+    readonly kind: TerminalActionKind;
+    readonly commandText?: string;
+  } | null>(null);
+  const [modelPickerAction, setModelPickerAction] = createSignal<{
+    readonly seq: number;
+    readonly kind: ModelPickerActionKind;
+    readonly index?: number;
+  } | null>(null);
+  const [previewAction, setPreviewAction] = createSignal<{
+    readonly seq: number;
+    readonly kind: PreviewActionKind;
+  } | null>(null);
 
-  const pushToast = (message: string, level: ToastNotice["level"] = "info") => {
-    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const notice: ToastNotice = { id, level, message, createdAt: Date.now() };
-    setToasts((prev) => [...prev.slice(-3), notice]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4000);
+  let actionSeq = 0;
+  const emitThreadAction = (kind: ThreadActionKind) => {
+    setThreadAction({ seq: ++actionSeq, kind });
+  };
+  const emitTerminalAction = (kind: TerminalActionKind, commandText?: string) => {
+    setTerminalAction({ seq: ++actionSeq, kind, commandText });
+  };
+  const emitModelPickerAction = (kind: ModelPickerActionKind, index?: number) => {
+    setModelPickerAction({ seq: ++actionSeq, kind, index });
+  };
+  const emitPreviewAction = (kind: PreviewActionKind) => {
+    setPreviewAction({ seq: ++actionSeq, kind });
   };
 
   const pushHistory = (entry: NavigationEntry) => {
@@ -252,7 +419,23 @@ export function createAppState() {
     });
   };
 
-  const selectThread = (environmentId: EnvironmentId, threadId: ThreadId, recordHistory = true) => {
+  const recordRecentThread = (environmentId: EnvironmentId, threadId: ThreadId) => {
+    setRecentThreads((prev) => {
+      const filtered = prev.filter(
+        (t) => !(t.environmentId === environmentId && t.threadId === threadId),
+      );
+      const next = [{ environmentId, threadId }, ...filtered].slice(0, 30);
+      setRecentThreadIndex(0);
+      return next;
+    });
+  };
+
+  const selectThread = (
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+    recordHistory = true,
+    recordRecent = true,
+  ) => {
     setActiveEnvironmentId(environmentId);
     setActiveDraft(null);
     setActiveThread({ environmentId, threadId });
@@ -260,19 +443,45 @@ export function createAppState() {
     if (recordHistory) {
       pushHistory({ kind: "thread", environmentId, threadId });
     }
+    if (recordRecent) {
+      recordRecentThread(environmentId, threadId);
+    }
   };
 
-  const startNewDraft = (environmentId: EnvironmentId, projectId: ProjectId | null) => {
+  const stepRecentThread = (delta: 1 | -1) => {
+    const list = recentThreads();
+    if (list.length <= 1) return;
+    const cur = recentThreadIndex();
+    const nextIdx = Math.max(0, Math.min(list.length - 1, (cur < 0 ? 0 : cur) + delta));
+    if (nextIdx === cur) return;
+    const target = list[nextIdx];
+    if (!target) return;
+    setRecentThreadIndex(nextIdx);
+    selectThread(target.environmentId, target.threadId, true, false);
+  };
+
+  const startNewDraft = (
+    environmentId: EnvironmentId,
+    projectId: ProjectId | null,
+    options?: {
+      readonly workspaceMode?: "local" | "worktree";
+      readonly baseBranch?: string | null;
+      readonly worktreePath?: string | null;
+    },
+  ) => {
     const draftId = `draft-${Date.now()}`;
+    const mode = options?.workspaceMode ?? workspaceMode();
+    const branch = options?.baseBranch !== undefined ? options.baseBranch : baseBranch();
     setActiveEnvironmentId(environmentId);
     setActiveThread(null);
     setActiveDraft({
       draftId,
       environmentId,
       projectId,
-      workspaceMode: workspaceMode(),
-      baseBranch: baseBranch(),
+      workspaceMode: mode,
+      baseBranch: branch,
       prompt: "",
+      worktreePath: options?.worktreePath ?? null,
     });
     setSingleMainView("thread");
     pushHistory({ kind: "draft", environmentId, draftId });
@@ -355,8 +564,14 @@ export function createAppState() {
     updatePreferences,
     tuiSettings,
     updateTuiSettings,
-    keybindings,
-    setKeybindings,
+    rawUserKeybindings,
+    compiledKeybindings,
+    keybindingDiagnostics,
+    keybindingFileError,
+    upsertKeybindingOverride,
+    unbindKeybinding,
+    resetCommandKeybindings,
+    resetAllKeybindings,
     activeEnvironmentId,
     setActiveEnvironmentId,
     activeThread,
@@ -367,6 +582,8 @@ export function createAppState() {
     setSidebarVisible,
     singleRightSurface,
     setSingleRightSurface,
+    rightPanelMaximized,
+    setRightPanelMaximized,
     singleMainView,
     setSingleMainView,
     focusedRegion,
@@ -391,6 +608,8 @@ export function createAppState() {
     historyIndex,
     goBack,
     goForward,
+    recentThreads,
+    stepRecentThread,
     selectThread,
     startNewDraft,
     recordClosedView,
@@ -424,6 +643,10 @@ export function createAppState() {
     setThreadFindQuery,
     settingsSection,
     setSettingsSection,
+    usageTab,
+    setUsageTab,
+    usageWindow,
+    setUsageWindow,
     selectedPrUrl,
     setSelectedPrUrl,
     selectedIssueId,
@@ -432,16 +655,20 @@ export function createAppState() {
     setSelectedFilePath,
     diffScope,
     setDiffScope,
+    activeReferenceHint,
+    setActiveReferenceHint,
     overlay,
     setOverlay,
-    leaderPrefix,
-    setLeaderPrefix,
     threadMode,
     setThreadMode,
-    scrollTopTick,
-    setScrollTopTick,
-    goFileTick,
-    setGoFileTick,
+    threadAction,
+    emitThreadAction,
+    terminalAction,
+    emitTerminalAction,
+    modelPickerAction,
+    emitModelPickerAction,
+    previewAction,
+    emitPreviewAction,
     toasts,
     pushToast,
   };

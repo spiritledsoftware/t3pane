@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { DEFAULT_LEADER_KEY, validateLeaderKeyChord } from "../state/keybindings.ts";
 import { getTuiSettingsPath, writeFileAtomicSecure } from "./paths.ts";
 
 export type CompactChromeMode = "auto" | "always" | "never";
@@ -9,6 +10,7 @@ export interface TuiSettings {
   readonly transparentBackground: boolean;
   readonly compactChrome: CompactChromeMode;
   readonly ansiColors: boolean;
+  readonly leaderKey: string;
 }
 
 export const DEFAULT_TUI_SETTINGS: TuiSettings = {
@@ -16,6 +18,7 @@ export const DEFAULT_TUI_SETTINGS: TuiSettings = {
   transparentBackground: false,
   compactChrome: "auto",
   ansiColors: false,
+  leaderKey: DEFAULT_LEADER_KEY,
 };
 
 function parseCompactChrome(raw: unknown): CompactChromeMode {
@@ -23,6 +26,10 @@ function parseCompactChrome(raw: unknown): CompactChromeMode {
   if (raw === true) return "always";
   if (raw === false) return "never";
   return DEFAULT_TUI_SETTINGS.compactChrome;
+}
+
+function parseLeaderKey(raw: unknown): string {
+  return validateLeaderKeyChord(raw) ?? DEFAULT_TUI_SETTINGS.leaderKey;
 }
 
 function parseTuiSettingsObject(raw: unknown): TuiSettings {
@@ -39,6 +46,7 @@ function parseTuiSettingsObject(raw: unknown): TuiSettings {
     obj.transparentBg;
   const rawCompact = obj.compactChrome ?? obj.compact_chrome;
   const rawAnsi = obj.ansiColors ?? obj.ansi_colors ?? obj.ansiPalette;
+  const rawLeader = obj.leaderKey ?? obj.leader_key ?? obj.leader;
 
   return {
     nerdFontIcons: typeof rawNerd === "boolean" ? rawNerd : DEFAULT_TUI_SETTINGS.nerdFontIcons,
@@ -48,6 +56,7 @@ function parseTuiSettingsObject(raw: unknown): TuiSettings {
         : DEFAULT_TUI_SETTINGS.transparentBackground,
     compactChrome: parseCompactChrome(rawCompact),
     ansiColors: typeof rawAnsi === "boolean" ? rawAnsi : DEFAULT_TUI_SETTINGS.ansiColors,
+    leaderKey: parseLeaderKey(rawLeader),
   };
 }
 
@@ -99,6 +108,10 @@ export function saveTuiSettings(
   const next: TuiSettings = {
     ...current,
     ...patch,
+    leaderKey:
+      patch.leaderKey !== undefined
+        ? parseLeaderKey(patch.leaderKey)
+        : current.leaderKey,
   };
 
   // Preserve any unknown future keys while writing canonical camelCase fields
@@ -111,6 +124,8 @@ export function saveTuiSettings(
   delete existingObj.compact_chrome;
   delete existingObj.ansi_colors;
   delete existingObj.ansiPalette;
+  delete existingObj.leader_key;
+  delete existingObj.leader;
 
   const toWrite = {
     ...existingObj,
@@ -118,6 +133,7 @@ export function saveTuiSettings(
     transparentBackground: next.transparentBackground,
     compactChrome: next.compactChrome,
     ansiColors: next.ansiColors,
+    leaderKey: next.leaderKey,
   };
 
   writeFileAtomicSecure(filePath, `${JSON.stringify(toWrite, null, 2)}\n`, 0o600);

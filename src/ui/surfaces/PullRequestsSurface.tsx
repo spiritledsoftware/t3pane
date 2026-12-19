@@ -11,7 +11,7 @@ import type {
 import { AsyncResult } from "effect/reactivity";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
-import { formatRelativeTime, truncateText, useGlobalShortcuts, useT3Ui } from "../context.tsx";
+import { formatRelativeTime, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { KeyHintsBar, QuietAction, SurfaceHeader, TabStrip, ToastStack } from "../components/Primitives.tsx";
 import {
   lineToPullRequestReviewPosition,
@@ -68,9 +68,10 @@ export function PullRequestsSurface(props: {
     inlineDraftOpen() ||
     reviewSubmitOpen();
 
-  if (props.standalone) {
-    useGlobalShortcuts({ inEditor: anyModalInput });
-  }
+  useSurfaceKeyContext("pull-requests", () => ({
+    active: isFocused(),
+    editableFocus: isFocused() && anyModalInput(),
+  }));
 
   const envId = () => ui.primaryEnvId();
 
@@ -107,7 +108,7 @@ export function PullRequestsSurface(props: {
 
   const selectedPr = () => items()[selectedIdx()] ?? null;
 
-  // Clear inline draft state when switching PRs
+  // Clear inline draft state when switching PRs & publish active PR reference hint
   createEffect(() => {
     const pr = selectedPr();
     void pr?.url;
@@ -116,6 +117,14 @@ export function PullRequestsSurface(props: {
     setSelectedThreadIdx(0);
     setDraftComments([]);
     setActionsMenuOpen(false);
+    if (isFocused() && pr) {
+      ui.appState.setActiveReferenceHint({
+        surface: "pull-requests",
+        url: pr.url,
+        prNumber: pr.number,
+        citeText: `PR #${pr.number}: ${pr.title} (${pr.url})`,
+      });
+    }
   });
 
   const prDetailRes = useDynamicAtom(
@@ -394,8 +403,8 @@ export function PullRequestsSurface(props: {
   };
 
   useKeyboard((key) => {
+    if (key.defaultPrevented || ui.pendingChords().length > 0) return;
     if (!isFocused() || ui.appState.overlay().kind !== "none") return;
-    if (ui.appState.leaderPrefix() !== null) return;
 
     if (commentOpen()) {
       if (key.name === "escape") {
