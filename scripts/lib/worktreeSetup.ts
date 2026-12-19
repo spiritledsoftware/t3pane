@@ -5,6 +5,7 @@
 //
 // Plain Node/Bun built-ins only: runs before `bun install`.
 import { spawnSync } from "node:child_process";
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -20,26 +21,50 @@ export type WorktreeSetupResult =
   | { readonly kind: "failed"; readonly message: string };
 
 /**
- * The child environment: the caller's, without the GIT_* variables that point git at a repository, index, work tree or
- * object store (a git hook exports GIT_DIR and GIT_INDEX_FILE, and `reset` would then write the superproject's index).
- * Config file selectors and commit identity are kept: they name no repository.
+ * Repository-scoped GIT_* variables (matching `git rev-parse --local-env-vars` plus prefix/config overrides) that a
+ * git hook or parent git command can export. Stripping only these prevents mutating the superproject's index while
+ * preserving transport/auth/prompt variables (`GIT_SSH_COMMAND`, `GIT_TERMINAL_PROMPT`, `GIT_SSL_CAINFO`, etc.).
  */
-const KEPT_GIT_VARIABLES = /^GIT_(CONFIG_GLOBAL|CONFIG_SYSTEM|CONFIG_NOSYSTEM|AUTHOR_\w+|COMMITTER_\w+)$/;
-const childEnv = (): NodeJS.ProcessEnv =>
-  Object.fromEntries(
-    Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_") || KEPT_GIT_VARIABLES.test(key)),
-  );
+const STRIPPED_GIT_VARIABLES = new Set([
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_COMMON_DIR",
+  "GIT_CONFIG",
+  "GIT_CONFIG_COUNT",
+  "GIT_CONFIG_PARAMETERS",
+  "GIT_DIR",
+  "GIT_GRAFT_FILE",
+  "GIT_IMPLICIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_NAMESPACE",
+  "GIT_NO_REPLACE_OBJECTS",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_PREFIX",
+  "GIT_QUARANTINE_PATH",
+  "GIT_REPLACE_REF_BASE",
+  "GIT_SHALLOW_FILE",
+  "GIT_SUPER_PREFIX",
+  "GIT_WORK_TREE",
+]);
 
-/** Runs git with repository-naming GIT_* variables stripped and submodule recursion off. */
-export const git = (args: ReadonlyArray<string>) => {
+const childEnv = (): NodeJS.ProcessEnv =>
+  Object.fromEntries(Object.entries(process.env).filter(([key]) => !STRIPPED_GIT_VARIABLES.has(key)));
+
+const formatError = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+const uniqueSuffix = (): string => `${process.pid}.${crypto.randomBytes(4).toString("hex")}`;
+
+/** Runs git with repository-scoped GIT_* variables stripped and submodule recursion off. */
+const git = (args: ReadonlyArray<string>) => {
   const result = spawnSync("git", ["-c", "submodule.recurse=false", ...args], {
     encoding: "utf8",
     env: childEnv(),
   });
+  const stderr = (result.stderr ?? "").trim();
+  const spawnErr = result.error ? formatError(result.error) : "";
   return {
-    ok: result.status === 0,
+    ok: result.status === 0 && !result.error,
     out: (result.stdout ?? "").trim(),
-    err: (result.stderr ?? "").trim(),
+    err: stderr || spawnErr,
   };
 };
 
@@ -51,14 +76,43 @@ const realpath = (target: string): string | undefined => {
   }
 };
 
+/** Resolves the deepest existing ancestor of `target` through symlinks, then re-joins any non-existent trailing segments. */
+const canonicalizePath = (target: string): string => {
+  const absolute = path.resolve(target);
+  const direct = realpath(absolute);
+  if (direct !== undefined) return direct;
+
+  const trailing: string[] = [];
+  let cursor = absolute;
+  while (true) {
+    const parent = path.dirname(cursor);
+    if (parent === cursor) return absolute;
+    trailing.push(path.basename(cursor));
+    cursor = parent;
+    const resolved = realpath(cursor);
+    if (resolved !== undefined) {
+      return path.join(resolved, ...trailing.reverse());
+    }
+  }
+};
+
+/** Relative path from `from` to `to` that survives symlinked ancestors even when either leaf does not exist yet. */
+const relativePath = (from: string, to: string): string => path.relative(canonicalizePath(from), canonicalizePath(to));
+
 /** Whether `dir` is a git dir whose HEAD names a commit it has: an unborn or dangling HEAD is not usable. */
 const hasCommitAtHead = (dir: string) =>
   git([`--git-dir=${dir}`, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).ok;
 
 /** The directory a gitfile names, resolved against the file's own directory as git does; undefined if it names none. */
 export const gitfileTarget = (gitfile: string): string | undefined => {
-  const match = /^gitdir: (.+)$/m.exec(fs.readFileSync(gitfile, "utf8"));
-  return match === null ? undefined : path.resolve(path.dirname(gitfile), match[1]!.trim());
+  try {
+    const match = /^gitdir: (.+)$/m.exec(fs.readFileSync(gitfile, "utf8"));
+    const raw = match?.[1]?.trim();
+    if (!raw) return undefined;
+    return path.resolve(path.dirname(gitfile), raw);
+  } catch {
+    return undefined;
+  }
 };
 
 /** Where a checkout's submodule lives and the module dirs it may use. */
@@ -82,14 +136,21 @@ type Inspection =
   | { readonly kind: "broken"; readonly layout: Layout; readonly pin: string };
 
 const readPinnedCommit = (root: string, subPath: string): string | undefined =>
-  /^160000 commit ([0-9a-f]+)\t/.exec(git(["-C", root, "ls-tree", "HEAD", subPath]).out)?.[1];
+  /^160000 commit ([0-9a-f]+)\t/.exec(git(["-C", root, "ls-tree", "HEAD", "--", subPath]).out)?.[1];
+
+const resolveSubmoduleUrl = (root: string): string | undefined => {
+  const configured = git(["-C", root, "config", "--get", `submodule.${SUBMODULE}.url`]);
+  if (configured.ok && configured.out.length > 0) return configured.out;
+  const fromGitmodules = git(["-C", root, "config", "--file", ".gitmodules", "--get", `submodule.${SUBMODULE}.url`]);
+  return fromGitmodules.ok && fromGitmodules.out.length > 0 ? fromGitmodules.out : undefined;
+};
 
 /**
  * Reads the checkout at `root` without writing. Healthy: the submodule's `.git` is a directory, or a gitfile naming
  * this checkout's own module dir, and either has a commit at HEAD. The pointer is read as a file, never through git:
  * with it broken, `git -C <submodule>` acts on the superproject.
  */
-export const inspectCheckout = (root: string): Inspection => {
+const inspectCheckout = (root: string): Inspection => {
   const gitDir = git(["-C", root, "rev-parse", "--absolute-git-dir"]);
   const commonDir = git(["-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"]);
   if (!gitDir.ok || !commonDir.ok) {
@@ -101,7 +162,7 @@ export const inspectCheckout = (root: string): Inspection => {
   const gitfile = path.join(workTree, ".git");
   const moduleDir = path.join(gitDir.out, "modules", SUBMODULE);
   const mainModuleDir = path.join(commonDir.out, "modules", SUBMODULE);
-  const isLinkedWorktree = (realpath(gitDir.out) ?? gitDir.out) !== (realpath(commonDir.out) ?? commonDir.out);
+  const isLinkedWorktree = canonicalizePath(gitDir.out) !== canonicalizePath(commonDir.out);
   const layout: Layout = {
     root,
     subPath,
@@ -112,7 +173,13 @@ export const inspectCheckout = (root: string): Inspection => {
     isLinkedWorktree,
   };
 
-  const stat = fs.lstatSync(gitfile, { throwIfNoEntry: false });
+  let stat: fs.Stats | undefined;
+  try {
+    stat = fs.lstatSync(gitfile, { throwIfNoEntry: false });
+  } catch (error) {
+    return { kind: "failed", message: `could not inspect ${subPath}/.git (${formatError(error)})` };
+  }
+
   if (stat === undefined) {
     if (isLinkedWorktree && fs.existsSync(path.join(mainModuleDir, "objects"))) {
       const pin = readPinnedCommit(root, subPath);
@@ -130,10 +197,18 @@ export const inspectCheckout = (root: string): Inspection => {
       message: `${subPath}/.git is a repository with no commit at HEAD; move ${subPath} aside and run: ${INIT_COMMAND}`,
     };
   }
-
-  const target = gitfileTarget(gitfile);
-  if (target !== undefined && realpath(target) === realpath(moduleDir) && hasCommitAtHead(target)) {
-    return { kind: "healthy" };
+  if (stat.isFile()) {
+    const target = gitfileTarget(gitfile);
+    const resolvedTarget = target === undefined ? undefined : realpath(target);
+    const resolvedModuleDir = realpath(moduleDir);
+    if (
+      target !== undefined &&
+      resolvedTarget !== undefined &&
+      resolvedTarget === resolvedModuleDir &&
+      hasCommitAtHead(target)
+    ) {
+      return { kind: "healthy" };
+    }
   }
 
   const pin = readPinnedCommit(root, subPath);
@@ -141,20 +216,65 @@ export const inspectCheckout = (root: string): Inspection => {
   return { kind: "broken", layout, pin };
 };
 
-/** Writes `content` to `file` through a sibling and a rename, so a reader sees old or new, never half. */
+/** Writes `content` to `file` through a unique sibling and rename, so a reader sees old or new, never half. */
 const replaceFile = (file: string, content: string) => {
-  const staged = `${file}.setup`;
-  fs.writeFileSync(staged, content);
-  fs.renameSync(staged, file);
+  const staged = `${file}.setup.${uniqueSuffix()}`;
+  try {
+    fs.writeFileSync(staged, content);
+    fs.renameSync(staged, file);
+  } catch (error) {
+    fs.rmSync(staged, { force: true });
+    throw error;
+  }
 };
 
-/** A relative link from `from` to `to` that survives symlinked paths to either. */
-const relativeLink = (from: string, to: string) =>
-  path.relative(realpath(from) ?? from, path.join(realpath(path.dirname(to)) ?? path.dirname(to), path.basename(to)));
+const pointAtModuleDir = (layout: Layout) =>
+  replaceFile(layout.gitfile, `gitdir: ${relativePath(layout.workTree, layout.moduleDir)}\n`);
 
 const isDirEmpty = (dir: string): boolean => {
   if (!fs.existsSync(dir)) return true;
   return fs.readdirSync(dir).length === 0;
+};
+
+const clearWorkTree = (workTree: string) => {
+  if (!fs.existsSync(workTree)) return;
+  for (const entry of fs.readdirSync(workTree)) {
+    fs.rmSync(path.join(workTree, entry), { recursive: true, force: true });
+  }
+};
+
+/** Unions shallow boundary SHAs from `sourceShallow` into `targetShallow` so borrowed shallow commits keep their grafts. */
+const mergeShallowBoundaries = (sourceShallow: string, targetShallow: string) => {
+  if (!fs.existsSync(sourceShallow)) return;
+  const lines = new Set<string>();
+  for (const file of [targetShallow, sourceShallow]) {
+    if (!fs.existsSync(file)) continue;
+    for (const line of fs.readFileSync(file, "utf8").split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (trimmed.length > 0) lines.add(trimmed);
+    }
+  }
+  if (lines.size > 0) {
+    replaceFile(targetShallow, `${[...lines].join("\n")}\n`);
+  }
+};
+
+/** Ensures `repoDir` has `pin`, attempting a targeted single-commit fetch from `origin` if missing. */
+const ensurePinAvailable = (
+  repoDir: string,
+  workTree: string,
+  mainShallow: string,
+  pin: string,
+  hasOrigin: boolean,
+): { readonly ok: boolean; readonly err: string } => {
+  const inRepo = (args: ReadonlyArray<string>) => git([`--git-dir=${repoDir}`, `--work-tree=${workTree}`, ...args]);
+  if (inRepo(["cat-file", "-e", `${pin}^{commit}`]).ok) return { ok: true, err: "" };
+  if (!hasOrigin) return { ok: false, err: `borrowed objects lack ${pin} and no submodule URL is configured` };
+  const fetched = inRepo(["fetch", "--quiet", "--no-tags", "--depth=1", "origin", pin]);
+  if (!fetched.ok) return fetched;
+  // `git fetch --depth=1` prunes unreachable shallow entries; restore main's boundaries so borrowed commits stay valid.
+  mergeShallowBoundaries(mainShallow, path.join(repoDir, "shallow"));
+  return { ok: true, err: "" };
 };
 
 /**
@@ -168,34 +288,28 @@ const stageBorrowedModuleDir = (
   mode: "repair" | "populate",
 ): { readonly ok: true; readonly staged: string } | { readonly ok: false; readonly err: string } => {
   const { root, subPath, workTree, moduleDir, mainModuleDir } = layout;
-  const staged = `${moduleDir}.setup`;
+  const staged = `${moduleDir}.setup.${uniqueSuffix()}`;
   const inStaged = (args: ReadonlyArray<string>) => git([`--git-dir=${staged}`, `--work-tree=${workTree}`, ...args]);
-  const url = git(["-C", root, "config", "--file", ".gitmodules", "--get", `submodule.${SUBMODULE}.url`]);
-  const mainObjects = path.join(mainModuleDir, "objects");
-  const resolvedMainObjects = realpath(mainObjects) ?? mainObjects;
+  const url = resolveSubmoduleUrl(root);
+  const mainObjects = canonicalizePath(path.join(mainModuleDir, "objects"));
   const mainShallow = path.join(mainModuleDir, "shallow");
 
-  const steps: ReadonlyArray<() => { ok: boolean; err: string }> = [
+  const steps: ReadonlyArray<() => { readonly ok: boolean; readonly err: string }> = [
     () => {
-      fs.rmSync(staged, { recursive: true, force: true });
       fs.mkdirSync(path.dirname(staged), { recursive: true });
       return inStaged(["init", "--quiet"]);
     },
     () => {
-      fs.writeFileSync(path.join(staged, "objects", "info", "alternates"), `${resolvedMainObjects}\n`);
-      if (fs.existsSync(mainShallow)) {
-        fs.copyFileSync(mainShallow, path.join(staged, "shallow"));
-      }
+      fs.writeFileSync(path.join(staged, "objects", "info", "alternates"), `${mainObjects}\n`);
+      mergeShallowBoundaries(mainShallow, path.join(staged, "shallow"));
       // Match git submodule's relative layout so the checkout stays relocatable.
-      return inStaged(["config", "core.worktree", relativeLink(moduleDir, workTree)]);
+      return inStaged(["config", "core.worktree", relativePath(moduleDir, workTree)]);
     },
-    () => (url.ok && url.out.length > 0 ? inStaged(["remote", "add", "origin", url.out]) : { ok: true, err: "" }),
+    () => (url !== undefined ? inStaged(["remote", "add", "origin", "--", url]) : { ok: true, err: "" }),
     () => {
-      // If the pinned commit isn't in the borrowed objects yet (e.g. a branch bumping the submodule), try a
-      // targeted fetch of just that commit when populating. Repairs stay strictly offline.
-      if (mode === "populate" && !inStaged(["cat-file", "-e", `${pin}^{commit}`]).ok && url.ok && url.out.length > 0) {
-        const fetched = inStaged(["fetch", "--quiet", "--no-tags", "--depth=1", "origin", pin]);
-        if (!fetched.ok) return fetched;
+      if (mode === "populate") {
+        const available = ensurePinAvailable(staged, workTree, mainShallow, pin, url !== undefined);
+        if (!available.ok) return available;
       }
       // update-ref refuses a commit the borrowed objects lack.
       return inStaged(["update-ref", "--no-deref", "HEAD", pin]);
@@ -211,29 +325,55 @@ const stageBorrowedModuleDir = (
   ];
 
   for (const step of steps) {
-    let result: { ok: boolean; err: string };
+    let result: { readonly ok: boolean; readonly err: string };
     try {
       result = step();
     } catch (error) {
-      result = { ok: false, err: error instanceof Error ? error.message : String(error) };
+      result = { ok: false, err: formatError(error) };
     }
     if (!result.ok) {
       fs.rmSync(staged, { recursive: true, force: true });
-      if (mode === "populate") {
-        // Clean up any partial checkout written into the previously empty workTree.
-        for (const entry of fs.existsSync(workTree) ? fs.readdirSync(workTree) : []) {
-          fs.rmSync(path.join(workTree, entry), { recursive: true, force: true });
-        }
-      }
+      if (mode === "populate") clearWorkTree(workTree);
       return { ok: false, err: result.err || `failed while setting up ${subPath}` };
     }
   }
   return { ok: true, staged };
 };
 
+const installBorrowedModuleDir = (layout: Layout, pin: string, mode: "repair" | "populate"): WorktreeSetupResult => {
+  const { subPath, workTree, moduleDir } = layout;
+  const action = mode === "repair" ? "repair" : "populate";
+  const hint = mode === "repair" ? `move ${subPath} aside and run: ${INIT_COMMAND}` : `run: ${INIT_COMMAND}`;
+
+  const stagedResult = stageBorrowedModuleDir(layout, pin, mode);
+  if (!stagedResult.ok) {
+    return { kind: "failed", message: `could not ${action} ${subPath} (${stagedResult.err}); ${hint}` };
+  }
+
+  let renamed = false;
+  try {
+    fs.renameSync(stagedResult.staged, moduleDir);
+    renamed = true;
+    pointAtModuleDir(layout);
+  } catch (error) {
+    fs.rmSync(renamed ? moduleDir : stagedResult.staged, { recursive: true, force: true });
+    if (mode === "populate") clearWorkTree(workTree);
+    return { kind: "failed", message: `could not ${action} ${subPath} (${formatError(error)}); ${hint}` };
+  }
+
+  return mode === "repair"
+    ? {
+        kind: "repaired",
+        message: `${subPath}/.git pointed nowhere; gave this checkout its own ${moduleDir}, borrowing the main checkout's objects`,
+      }
+    : {
+        kind: "populated",
+        message: `populated ${subPath} in ${moduleDir}, borrowing the main checkout's objects`,
+      };
+};
+
 const repair = ({ layout, pin }: { readonly layout: Layout; readonly pin: string }): WorktreeSetupResult => {
-  const { subPath, workTree, gitfile, moduleDir, mainModuleDir } = layout;
-  const pointAtModuleDir = () => replaceFile(gitfile, `gitdir: ${relativeLink(workTree, moduleDir)}\n`);
+  const { subPath, workTree, moduleDir, mainModuleDir } = layout;
   if (fs.existsSync(moduleDir)) {
     if (!hasCommitAtHead(moduleDir)) {
       return {
@@ -241,7 +381,21 @@ const repair = ({ layout, pin }: { readonly layout: Layout; readonly pin: string
         message: `${subPath}/.git points nowhere and this checkout's ${moduleDir} has no commit at HEAD; move both aside and run: ${INIT_COMMAND}`,
       };
     }
-    pointAtModuleDir();
+    const configured = git([`--git-dir=${moduleDir}`, "config", "core.worktree", relativePath(moduleDir, workTree)]);
+    if (!configured.ok) {
+      return {
+        kind: "failed",
+        message: `could not update core.worktree in ${moduleDir} (${configured.err}); move ${subPath} aside and run: ${INIT_COMMAND}`,
+      };
+    }
+    try {
+      pointAtModuleDir(layout);
+    } catch (error) {
+      return {
+        kind: "failed",
+        message: `could not repair ${subPath}/.git (${formatError(error)}); move ${subPath} aside and run: ${INIT_COMMAND}`,
+      };
+    }
     return { kind: "repaired", message: `re-pointed ${subPath}/.git at this checkout's ${moduleDir}` };
   }
   if (!fs.existsSync(path.join(mainModuleDir, "objects"))) {
@@ -250,33 +404,11 @@ const repair = ({ layout, pin }: { readonly layout: Layout; readonly pin: string
       message: `${subPath}/.git points nowhere and the main checkout has no ${SUBMODULE} objects to borrow; run: ${INIT_COMMAND}`,
     };
   }
-
-  const stagedResult = stageBorrowedModuleDir(layout, pin, "repair");
-  if (!stagedResult.ok) {
-    return {
-      kind: "failed",
-      message: `could not repair ${subPath}/.git (${stagedResult.err}); move ${subPath} aside and run: ${INIT_COMMAND}`,
-    };
-  }
-  try {
-    fs.renameSync(stagedResult.staged, moduleDir);
-    pointAtModuleDir();
-  } catch (error) {
-    fs.rmSync(stagedResult.staged, { recursive: true, force: true });
-    return {
-      kind: "failed",
-      message: `could not repair ${subPath}/.git (${error instanceof Error ? error.message : String(error)}); move ${subPath} aside and run: ${INIT_COMMAND}`,
-    };
-  }
-  return {
-    kind: "repaired",
-    message: `${subPath}/.git pointed nowhere; gave this checkout its own ${moduleDir}, borrowing the main checkout's objects`,
-  };
+  return installBorrowedModuleDir(layout, pin, "repair");
 };
 
 const populateWorktree = ({ layout, pin }: { readonly layout: Layout; readonly pin: string }): WorktreeSetupResult => {
-  const { subPath, workTree, gitfile, moduleDir } = layout;
-  const pointAtModuleDir = () => replaceFile(gitfile, `gitdir: ${relativeLink(workTree, moduleDir)}\n`);
+  const { subPath, workTree, moduleDir, mainModuleDir } = layout;
 
   if (!isDirEmpty(workTree)) {
     return {
@@ -292,39 +424,39 @@ const populateWorktree = ({ layout, pin }: { readonly layout: Layout; readonly p
         message: `${subPath} is uninitialised and ${moduleDir} has no commit at HEAD; remove ${moduleDir} and re-run`,
       };
     }
-    fs.mkdirSync(workTree, { recursive: true });
-    const checkedOut = git([`--git-dir=${moduleDir}`, `--work-tree=${workTree}`, "checkout", "--quiet", "--force", pin]);
-    if (!checkedOut.ok) {
+    const inModule = (args: ReadonlyArray<string>) =>
+      git([`--git-dir=${moduleDir}`, `--work-tree=${workTree}`, ...args]);
+    const configured = inModule(["config", "core.worktree", relativePath(moduleDir, workTree)]);
+    if (!configured.ok) {
       return {
         kind: "failed",
-        message: `could not check out ${pin} in ${subPath} (${checkedOut.err})`,
+        message: `could not update core.worktree in ${moduleDir} (${configured.err})`,
       };
     }
-    pointAtModuleDir();
+    const hasOrigin = inModule(["remote", "get-url", "origin"]).ok;
+    const available = ensurePinAvailable(moduleDir, workTree, path.join(mainModuleDir, "shallow"), pin, hasOrigin);
+    if (!available.ok) {
+      return {
+        kind: "failed",
+        message: `could not fetch ${pin} in ${subPath} (${available.err}); run: ${INIT_COMMAND}`,
+      };
+    }
+    try {
+      fs.mkdirSync(workTree, { recursive: true });
+      const checkedOut = inModule(["checkout", "--quiet", "--force", "--detach", pin]);
+      if (!checkedOut.ok) {
+        clearWorkTree(workTree);
+        return { kind: "failed", message: `could not check out ${pin} in ${subPath} (${checkedOut.err})` };
+      }
+      pointAtModuleDir(layout);
+    } catch (error) {
+      clearWorkTree(workTree);
+      return { kind: "failed", message: `could not populate ${subPath} (${formatError(error)})` };
+    }
     return { kind: "populated", message: `checked out ${subPath} using existing ${moduleDir}` };
   }
 
-  const stagedResult = stageBorrowedModuleDir(layout, pin, "populate");
-  if (!stagedResult.ok) {
-    return {
-      kind: "failed",
-      message: `could not populate ${subPath} (${stagedResult.err}); run: ${INIT_COMMAND}`,
-    };
-  }
-  try {
-    fs.renameSync(stagedResult.staged, moduleDir);
-    pointAtModuleDir();
-  } catch (error) {
-    fs.rmSync(stagedResult.staged, { recursive: true, force: true });
-    return {
-      kind: "failed",
-      message: `could not populate ${subPath} (${error instanceof Error ? error.message : String(error)}); run: ${INIT_COMMAND}`,
-    };
-  }
-  return {
-    kind: "populated",
-    message: `populated ${subPath} in ${moduleDir}, borrowing the main checkout's objects`,
-  };
+  return installBorrowedModuleDir(layout, pin, "populate");
 };
 
 /**

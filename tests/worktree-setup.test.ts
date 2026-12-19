@@ -6,20 +6,21 @@ import * as path from "node:path";
 
 import { SUBMODULE, gitfileTarget, worktreeSetup } from "../scripts/lib/worktreeSetup.ts";
 
+const TEST_GIT_ENV: Readonly<Record<string, string>> = {
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_AUTHOR_NAME: "t",
+  GIT_AUTHOR_EMAIL: "t@example.invalid",
+  GIT_COMMITTER_NAME: "t",
+  GIT_COMMITTER_EMAIL: "t@example.invalid",
+};
+
 const cleanGitEnv = (): NodeJS.ProcessEnv => {
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const key of Object.keys(env)) {
     if (key.startsWith("GIT_")) delete env[key];
   }
-  return {
-    ...env,
-    GIT_CONFIG_GLOBAL: "/dev/null",
-    GIT_CONFIG_NOSYSTEM: "1",
-    GIT_AUTHOR_NAME: "t",
-    GIT_AUTHOR_EMAIL: "t@example.invalid",
-    GIT_COMMITTER_NAME: "t",
-    GIT_COMMITTER_EMAIL: "t@example.invalid",
-  };
+  return { ...env, ...TEST_GIT_ENV };
 };
 
 const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-worktree-setup-")));
@@ -39,33 +40,24 @@ const git = (cwd: string, ...args: ReadonlyArray<string>) => {
 
 const runWithCleanGitEnv = <T>(fn: () => T): T => {
   const saved = new Map<string, string | undefined>();
-  const keys = [
+  const initialKeys = new Set([
     ...Object.keys(process.env).filter((k) => k.startsWith("GIT_")),
-    "GIT_CONFIG_GLOBAL",
-    "GIT_CONFIG_NOSYSTEM",
-    "GIT_AUTHOR_NAME",
-    "GIT_AUTHOR_EMAIL",
-    "GIT_COMMITTER_NAME",
-    "GIT_COMMITTER_EMAIL",
-  ];
-  for (const key of keys) {
+    ...Object.keys(TEST_GIT_ENV),
+  ]);
+  for (const key of initialKeys) {
     saved.set(key, process.env[key]);
     delete process.env[key];
   }
-  Object.assign(process.env, {
-    GIT_CONFIG_GLOBAL: "/dev/null",
-    GIT_CONFIG_NOSYSTEM: "1",
-    GIT_AUTHOR_NAME: "t",
-    GIT_AUTHOR_EMAIL: "t@example.invalid",
-    GIT_COMMITTER_NAME: "t",
-    GIT_COMMITTER_EMAIL: "t@example.invalid",
-  });
+  Object.assign(process.env, TEST_GIT_ENV);
   try {
     return fn();
   } finally {
+    // Clear any GIT_* keys added during fn() before restoring the original environment.
+    for (const key of Object.keys(process.env)) {
+      if (key.startsWith("GIT_")) delete process.env[key];
+    }
     for (const [key, value] of saved) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
+      if (value !== undefined) process.env[key] = value;
     }
   }
 };
@@ -177,6 +169,75 @@ describe("worktreeSetup", () => {
     });
   });
 
+  test("preserves main's shallow boundary after targeted single-commit fallback fetch", () => {
+    runWithCleanGitEnv(() => {
+      const fixture = createSuperproject({ shallow: true });
+      const worktree = path.join(fixture.dir, "deep", "shallow-fetch");
+      git(fixture.main, "-c", "submodule.recurse=false", "worktree", "add", "--quiet", "-b", "shallow-fetch", worktree);
+      git(worktree, "-c", "submodule.recurse=false", "update-index", "--cacheinfo", `160000,${fixture.unfetched},${SUBMODULE}`);
+      git(worktree, "-c", "submodule.recurse=false", "commit", "--quiet", "-m", "pin three");
+
+      // Allow file:// transport in the test's git config for the targeted fallback fetch.
+      git(fixture.main, "config", "protocol.file.allow", "always");
+      git(fixture.upstream, "config", "uploadpack.allowReachableSHA1InWant", "true");
+
+      const result = worktreeSetup(worktree);
+      expect(result.kind).toBe("populated");
+
+      const own = path.join(gitDirOf(worktree), "modules", SUBMODULE);
+      const shallowEntries = new Set(
+        fs
+          .readFileSync(path.join(own, "shallow"), "utf8")
+          .split(/\r?\n/)
+          .filter(Boolean),
+      );
+      expect(shallowEntries.has(fixture.second)).toBe(true);
+      expect(shallowEntries.has(fixture.unfetched)).toBe(true);
+      expect(git(path.join(worktree, SUBMODULE), "rev-parse", "HEAD")).toBe(fixture.unfetched);
+      expect(fs.readFileSync(path.join(worktree, SUBMODULE, "a.txt"), "utf8")).toBe("three\n");
+      // Switching back to main's shallow pin stays valid with its preserved shallow boundary.
+      git(worktree, "switch", "--quiet", "--detach", "HEAD~1");
+      expect(git(path.join(worktree, SUBMODULE), "rev-parse", "HEAD")).toBe(fixture.second);
+      expect(git(path.join(worktree, SUBMODULE), "rev-list", "--count", "HEAD")).toBe("1");
+    });
+  });
+
+  test("re-populates cleanly after git submodule deinit (restores core.worktree)", () => {
+    runWithCleanGitEnv(() => {
+      const fixture = createSuperproject();
+      const worktree = path.join(fixture.dir, "deep", "deinit");
+      git(fixture.main, "-c", "submodule.recurse=false", "worktree", "add", "--quiet", "-b", "deinit", worktree);
+      expect(worktreeSetup(worktree).kind).toBe("populated");
+
+      git(worktree, "submodule", "deinit", "-f", SUBMODULE);
+      expect(fs.existsSync(path.join(worktree, SUBMODULE, ".git"))).toBe(false);
+
+      const result = worktreeSetup(worktree);
+      expect(result.kind).toBe("populated");
+      expect(git(path.join(worktree, SUBMODULE), "rev-parse", "HEAD")).toBe(fixture.second);
+      expect(fs.readFileSync(path.join(worktree, SUBMODULE, "a.txt"), "utf8")).toBe("two\n");
+      const own = path.join(gitDirOf(worktree), "modules", SUBMODULE);
+      expect(git(worktree, "config", "--file", path.join(own, "config"), "--get", "core.worktree")).not.toBe("");
+      expect(git(worktree, "status", "--porcelain")).toBe("");
+    });
+  });
+
+  test("computes accurate relative core.worktree when accessed through a symlinked directory", () => {
+    runWithCleanGitEnv(() => {
+      const fixture = createSuperproject();
+      const realWorktree = path.join(fixture.dir, "real-deep", "nested", "wt");
+      git(fixture.main, "-c", "submodule.recurse=false", "worktree", "add", "--quiet", "-b", "sym", realWorktree);
+      const symlinkWorktree = path.join(fixture.dir, "wt-link");
+      fs.symlinkSync(realWorktree, symlinkWorktree);
+      fs.rmSync(fixture.upstream, { recursive: true });
+
+      const result = worktreeSetup(symlinkWorktree);
+      expect(result.kind).toBe("populated");
+      expect(git(path.join(realWorktree, SUBMODULE), "rev-parse", "HEAD")).toBe(fixture.second);
+      expect(git(realWorktree, "status", "--porcelain")).toBe("");
+    });
+  });
+
   test("repairs a dangling vendor/t3code/.git offline and keeps local edits on disk", () => {
     runWithCleanGitEnv(() => {
       const fixture = createSuperproject();
@@ -198,26 +259,62 @@ describe("worktreeSetup", () => {
     });
   });
 
-  test("fails atomically when borrowed objects lack the pinned commit", () => {
+  test("fails atomically in both repair and populate modes when borrowed objects lack the pinned commit", () => {
     runWithCleanGitEnv(() => {
       const fixture = createSuperproject();
-      const worktree = createBrokenWorktree(fixture);
-      git(worktree, "-c", "submodule.recurse=false", "update-index", "--cacheinfo", `160000,${fixture.unfetched},${SUBMODULE}`);
-      git(worktree, "-c", "submodule.recurse=false", "commit", "--quiet", "-m", "pin three");
-      const own = path.join(gitDirOf(worktree), "modules", SUBMODULE);
+      const broken = createBrokenWorktree(fixture);
+      git(broken, "-c", "submodule.recurse=false", "update-index", "--cacheinfo", `160000,${fixture.unfetched},${SUBMODULE}`);
+      git(broken, "-c", "submodule.recurse=false", "commit", "--quiet", "-m", "pin three");
+      const brokenOwn = path.join(gitDirOf(broken), "modules", SUBMODULE);
 
       for (const _run of [1, 2]) {
-        const result = worktreeSetup(worktree);
+        const result = worktreeSetup(broken);
         expect(result.kind).toBe("failed");
-        expect(fs.readFileSync(path.join(worktree, SUBMODULE, ".git"), "utf8")).toBe(
+        expect(fs.readFileSync(path.join(broken, SUBMODULE, ".git"), "utf8")).toBe(
           "gitdir: ../../../.git/worktrees/elsewhere/modules/vendor/t3code\n",
         );
-        expect(fs.existsSync(own)).toBe(false);
+        expect(fs.existsSync(brokenOwn)).toBe(false);
       }
+
+      // Also verify populate fails cleanly and leaves workTree empty when upstream is unreachable.
+      const fresh = path.join(fixture.dir, "deep", "fresh-missing");
+      git(fixture.main, "-c", "submodule.recurse=false", "worktree", "add", "--quiet", "-b", "fresh-missing", fresh);
+      git(fresh, "-c", "submodule.recurse=false", "update-index", "--cacheinfo", `160000,${fixture.unfetched},${SUBMODULE}`);
+      git(fresh, "-c", "submodule.recurse=false", "commit", "--quiet", "-m", "pin three");
+      fs.rmSync(fixture.upstream, { recursive: true });
+
+      const freshOwn = path.join(gitDirOf(fresh), "modules", SUBMODULE);
+      const popResult = worktreeSetup(fresh);
+      expect(popResult.kind).toBe("failed");
+      expect(fs.existsSync(freshOwn)).toBe(false);
+      expect(fs.readdirSync(path.join(fresh, SUBMODULE))).toEqual([]);
     });
   });
 
-  test("ignores inherited GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE", () => {
+  test("handles symlinked .git and non-directory workTree without throwing", () => {
+    runWithCleanGitEnv(() => {
+      const fixture = createSuperproject();
+      const worktree = path.join(fixture.dir, "deep", "dangling-symlink");
+      git(fixture.main, "-c", "submodule.recurse=false", "worktree", "add", "--quiet", "-b", "dangling-symlink", worktree);
+      const sub = path.join(worktree, SUBMODULE);
+      fs.mkdirSync(sub, { recursive: true });
+      fs.symlinkSync(path.join(fixture.dir, "does-not-exist"), path.join(sub, ".git"));
+      expect(gitfileTarget(path.join(sub, ".git"))).toBeUndefined();
+      // Dangling symlink `.git` is treated as broken and repaired cleanly.
+      const repaired = worktreeSetup(worktree);
+      expect(repaired.kind).toBe("repaired");
+
+      // Non-directory `vendor/t3code` returns `{ kind: "failed" }` instead of throwing ENOTDIR.
+      const badTree = path.join(fixture.dir, "deep", "file-as-sub");
+      git(fixture.main, "-c", "submodule.recurse=false", "worktree", "add", "--quiet", "-b", "file-as-sub", badTree);
+      fs.rmSync(path.join(badTree, SUBMODULE), { recursive: true, force: true });
+      fs.writeFileSync(path.join(badTree, SUBMODULE), "not a dir\n");
+      const failed = worktreeSetup(badTree);
+      expect(failed.kind).toBe("failed");
+    });
+  });
+
+  test("ignores inherited GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE without leaking them", () => {
     runWithCleanGitEnv(() => {
       const fixture = createSuperproject();
       const worktree = createBrokenWorktree(fixture);
@@ -232,5 +329,8 @@ describe("worktreeSetup", () => {
       expect(git(worktree, "status", "--porcelain")).toBe("");
       expect(git(path.join(worktree, SUBMODULE), "rev-parse", "HEAD")).toBe(fixture.second);
     });
+    expect(process.env.GIT_DIR).toBeUndefined();
+    expect(process.env.GIT_WORK_TREE).toBeUndefined();
+    expect(process.env.GIT_INDEX_FILE).toBeUndefined();
   });
 });
