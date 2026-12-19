@@ -709,14 +709,17 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
           <box
             flexDirection="row"
             alignItems="center"
-            height={1}
+            height={2}
+            flexShrink={0}
             paddingLeft={1}
             paddingRight={1}
             backgroundColor={c().surface}
             border={["bottom"]}
             borderColor={c().border}
           >
-            <text fg={c().accent}>{"> "}</text>
+            <text fg={c().accent} flexShrink={0}>
+              {"> "}
+            </text>
             <input
               focused={true}
               value={query()}
@@ -731,7 +734,13 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
             />
           </box>
 
-          <scrollbox flexGrow={1} width="100%" scrollbarOptions={{ visible: true }}>
+          <scrollbox
+            flexGrow={1}
+            width="100%"
+            scrollX={false}
+            horizontalScrollbarOptions={{ visible: false }}
+            verticalScrollbarOptions={{ visible: true }}
+          >
             <Show
               when={entries().length > 0}
               fallback={
@@ -786,6 +795,19 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
               </For>
             </Show>
           </scrollbox>
+
+          <box
+            flexDirection="row"
+            justifyContent="space-between"
+            height={1}
+            flexShrink={0}
+            paddingLeft={1}
+            paddingRight={1}
+            backgroundColor={c().chrome}
+          >
+            <text fg={c().textMuted}>↑↓ Navigate · Enter Select · &gt; Actions · Esc Close</text>
+            <text fg={c().textMuted}>{`${entries().length} item(s)`}</text>
+          </box>
         </Show>
       </box>
     </Show>

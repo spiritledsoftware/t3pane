@@ -266,28 +266,28 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
   return (
     <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>
       <SurfaceHeader
-        title="Diffs & Git"
-        subtitle={`${files().length} file(s) +${totals().add} -${totals().del}`}
+        title="Diffs"
+        subtitle={`${files().length}f +${totals().add} -${totals().del}`}
         active={isFocused()}
         right={
-          <box flexDirection="row" gap={1}>
+          <box flexDirection="row" gap={1} flexShrink={0}>
             <text
               fg={ui.appState.diffScope() === "branch" ? c().accent : c().textMuted}
               onMouseDown={() => ui.appState.setDiffScope("branch")}
             >
-              [1:Changes]
+              [1:Branch]
             </text>
             <text
               fg={ui.appState.diffScope() === "unstaged" ? c().accent : c().textMuted}
               onMouseDown={() => ui.appState.setDiffScope("unstaged")}
             >
-              [2:Uncommitted]
+              [2:Local]
             </text>
             <text
               fg={ui.appState.diffScope() === "latest" ? c().accent : c().textMuted}
               onMouseDown={() => ui.appState.setDiffScope("latest")}
             >
-              [3:Thread]
+              [3:Turn]
             </text>
             <text
               fg={c().textMuted}
@@ -298,7 +298,7 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
                 })
               }
             >
-              {`[${ui.appState.preferences().diffLayout}]`}
+              {`[${ui.appState.preferences().diffLayout === "unified" ? "uni" : "spl"}]`}
             </text>
           </box>
         }
@@ -308,31 +308,38 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
       <box
         flexDirection="row"
         justifyContent="space-between"
-        height={1}
+        height={2}
+        flexShrink={0}
         paddingLeft={1}
         paddingRight={1}
         backgroundColor={c().surfaceRaised}
         border={["bottom"]}
         borderColor={c().border}
+        overflow="hidden"
       >
-        <box flexDirection="row" gap={2}>
-          <text fg={c().textMuted}>
-            {`⎇ ${thread()?.thread.branch ?? (vcsStatusRes()._tag === "Success" ? (vcsStatusRes() as { readonly value: { readonly branchChanges?: { readonly baseRef: string | null } } }).value.branchChanges?.baseRef ?? "working tree" : "working tree")}`}
+        <box flexDirection="row" gap={1} flexShrink={1} overflow="hidden">
+          <text fg={c().textMuted} flexShrink={1} wrapMode="none">
+            {truncateText(
+              `⎇ ${thread()?.thread.branch ?? (vcsStatusRes()._tag === "Success" ? (vcsStatusRes() as { readonly value: { readonly branchChanges?: { readonly baseRef: string | null } } }).value.branchChanges?.baseRef ?? "working" : "working")}`,
+              14,
+            )}
           </text>
-          <text fg={c().accent} onMouseDown={() => void runGitLocal(["add", "-A"], "Staged all")}>
+          <text fg={c().accent} flexShrink={0} wrapMode="none" onMouseDown={() => void runGitLocal(["add", "-A"], "Staged all")}>
             [s:Stage]
           </text>
-          <text fg={c().textMuted} onMouseDown={() => void runGitLocal(["reset"], "Unstaged all")}>
+          <text fg={c().textMuted} flexShrink={0} wrapMode="none" onMouseDown={() => void runGitLocal(["reset"], "Unstaged all")}>
             [u:Unstage]
           </text>
-          <text fg={c().accent} onMouseDown={() => setCommitOpen(true)}>
+          <text fg={c().accent} flexShrink={0} wrapMode="none" onMouseDown={() => setCommitOpen(true)}>
             [m:Commit]
           </text>
-          <text fg={c().accent} onMouseDown={() => void runGitLocal(["push"], "Pushed")}>
+          <text fg={c().accent} flexShrink={0} wrapMode="none" onMouseDown={() => void runGitLocal(["push"], "Pushed")}>
             [p:Push]
           </text>
           <text
             fg={c().textMuted}
+            flexShrink={0}
+            wrapMode="none"
             onMouseDown={() => {
               const e = envId();
               const dir = cwd();
@@ -347,7 +354,7 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
             [Pull]
           </text>
         </box>
-        <text fg={c().textMuted} onMouseDown={() => setRefreshTick((t) => t + 1)}>
+        <text fg={c().textMuted} flexShrink={0} wrapMode="none" onMouseDown={() => setRefreshTick((t) => t + 1)}>
           [r:Refresh]
         </text>
       </box>
@@ -394,7 +401,7 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
           borderColor={c().border}
           backgroundColor={c().sidebar}
         >
-          <scrollbox flexGrow={1} width="100%">
+          <scrollbox flexGrow={1} width="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }}>
             <Show
               when={files().length > 0}
               fallback={
@@ -432,7 +439,7 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
           </scrollbox>
         </box>
 
-        <scrollbox flexGrow={1} height="100%" scrollbarOptions={{ visible: true }}>
+        <scrollbox flexGrow={1} height="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }} verticalScrollbarOptions={{ visible: true }}>
           <Show
             when={activeFile()}
             fallback={

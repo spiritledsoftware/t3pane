@@ -291,8 +291,8 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
   return (
     <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>
       <SurfaceHeader
-        title="Usage & Quotas"
-        subtitle={`${dateRange().sinceDay} → ${dateRange().untilDay} (${tz})`}
+        title="Usage"
+        subtitle={`${dateRange().sinceDay.slice(5)}→${dateRange().untilDay.slice(5)}`}
         active={isFocused()}
         right={
           <box flexDirection="row" gap={1}>
@@ -321,7 +321,7 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
         }
       />
 
-      <scrollbox flexGrow={1} width="100%" scrollbarOptions={{ visible: true }}>
+      <scrollbox flexGrow={1} width="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }} verticalScrollbarOptions={{ visible: true }}>
         <box flexDirection="column" padding={1} gap={1}>
           {/* Hero KPI Strip */}
           <box flexDirection="row" gap={1} width="100%">
@@ -421,7 +421,8 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
                 border={true}
                 borderStyle="rounded"
                 borderColor={c().border}
-                padding={1}
+                paddingLeft={1}
+                paddingRight={1}
               >
                 <text fg={c().text}>
                   <strong>{tab() === "tokens" ? "Tokens by Provider" : "Spend by Provider"}</strong>
@@ -457,7 +458,8 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
                 border={true}
                 borderStyle="rounded"
                 borderColor={c().border}
-                padding={1}
+                paddingLeft={1}
+                paddingRight={1}
               >
                 <text fg={c().text}>
                   <strong>{win() === "24h" ? "Hourly Activity" : "Daily Activity"}</strong>
@@ -486,7 +488,8 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
                 border={true}
                 borderStyle="rounded"
                 borderColor={c().border}
-                padding={1}
+                paddingLeft={1}
+                paddingRight={1}
               >
                 <text fg={c().text}>
                   <strong>Models Breakdown</strong>

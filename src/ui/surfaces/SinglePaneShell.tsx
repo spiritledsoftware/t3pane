@@ -93,7 +93,7 @@ export function SinglePaneShell() {
         <box
           width={Math.max(42, Math.floor(dims().width * 0.42))}
           height="100%"
-          border={["left"]}
+          border={rightSurface() === "details" ? false : ["left"]}
           borderColor={c().border}
           onMouseDown={() => ui.appState.setFocusedRegion("right")}
         >
@@ -122,8 +122,6 @@ export function SinglePaneShell() {
         <box
           width={32}
           height="100%"
-          border={["left"]}
-          borderColor={c().border}
           onMouseDown={() => ui.appState.setFocusedRegion("details")}
         >
           <DetailsSurface focused={ui.appState.focusedRegion() === "details"} />

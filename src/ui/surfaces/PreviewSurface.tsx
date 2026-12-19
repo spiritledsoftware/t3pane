@@ -104,7 +104,7 @@ export function PreviewSurface(props: { readonly focused?: boolean; readonly sta
         }
       />
 
-      <scrollbox flexGrow={1} width="100%" scrollbarOptions={{ visible: true }}>
+      <scrollbox flexGrow={1} width="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }} verticalScrollbarOptions={{ visible: true }}>
         <box flexDirection="column" padding={1} gap={1}>
           <text fg={c().text}>
             <strong>Active Browser Previews</strong>

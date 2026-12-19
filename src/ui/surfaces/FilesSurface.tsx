@@ -194,7 +194,7 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
             </Show>
           </box>
 
-          <scrollbox flexGrow={1} width="100%">
+          <scrollbox flexGrow={1} width="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }}>
             <For each={entries()}>
               {(entry, idx) => {
                 const selected = () => cursorIdx() === idx() || activeFilePath() === entry.path;
@@ -221,7 +221,7 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
         </box>
 
         {/* Right Syntax-Highlighted Code Preview */}
-        <scrollbox flexGrow={1} height="100%" scrollbarOptions={{ visible: true }}>
+        <scrollbox flexGrow={1} height="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }} verticalScrollbarOptions={{ visible: true }}>
           <Show
             when={fileContent()}
             fallback={

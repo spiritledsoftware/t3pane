@@ -339,7 +339,7 @@ export function ConnectionsSurface(props: {
         </box>
       </Show>
 
-      <scrollbox flexGrow={1} width="100%" scrollbarOptions={{ visible: true }}>
+      <scrollbox flexGrow={1} width="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }} verticalScrollbarOptions={{ visible: true }}>
         <box flexDirection="column" padding={1} gap={1}>
           {/* ENVIRONMENTS TAB */}
           <Show when={tab() === "environments"}>

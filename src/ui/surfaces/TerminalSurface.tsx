@@ -184,7 +184,9 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
         width="100%"
         stickyScroll={true}
         stickyStart="bottom"
-        scrollbarOptions={{ visible: true }}
+        scrollX={false}
+        horizontalScrollbarOptions={{ visible: false }}
+        verticalScrollbarOptions={{ visible: true }}
       >
         <box padding={1} width="100%">
           <text fg={c().terminalForeground}>
@@ -197,7 +199,8 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
       <box
         flexDirection="row"
         alignItems="center"
-        height={1}
+        height={2}
+        flexShrink={0}
         paddingLeft={1}
         paddingRight={1}
         backgroundColor={c().surface}

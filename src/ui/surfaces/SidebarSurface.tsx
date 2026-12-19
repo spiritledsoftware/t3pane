@@ -558,7 +558,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
   return (
     <box
       flexDirection="column"
-      width={props.standalone ? "100%" : 32}
+      width="100%"
       height="100%"
       backgroundColor={c().sidebar}
       border={props.standalone ? false : ["right"]}
@@ -662,7 +662,13 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
       </box>
 
       {/* Thread List Scroll Area */}
-      <scrollbox flexGrow={1} width="100%" scrollbarOptions={{ visible: true }}>
+      <scrollbox
+        flexGrow={1}
+        width="100%"
+        scrollX={false}
+        horizontalScrollbarOptions={{ visible: false }}
+        verticalScrollbarOptions={{ visible: true }}
+      >
         <Show
           when={rows().length > 0}
           fallback={
@@ -784,8 +790,10 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
                 >
                   {/* Line 1: Status icon + Title + relative time */}
                   <box flexDirection="row" justifyContent="space-between" width="100%" height={1}>
-                    <box flexDirection="row" gap={1} flexShrink={1}>
-                      <text fg={toneColor(ui.theme(), badge().tone)}>{badge().icon}</text>
+                    <box flexDirection="row" gap={1} flexShrink={1} overflow="hidden">
+                      <text fg={toneColor(ui.theme(), badge().tone)} flexShrink={0}>
+                        {badge().icon}
+                      </text>
                       <Show
                         when={isRenaming()}
                         fallback={
@@ -794,13 +802,13 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
                               <strong>
                                 {truncateText(
                                   `${item.thread.pinnedAt ? "★ " : ""}${item.thread.title}`,
-                                  Math.max(10, width() - 10 - row.indent),
+                                  Math.max(8, width() - 6 - row.indent - relTime().length),
                                 )}
                               </strong>
                             ) : (
                               truncateText(
                                 `${item.thread.pinnedAt ? "★ " : ""}${item.thread.title}`,
-                                Math.max(10, width() - 10 - row.indent),
+                                Math.max(8, width() - 6 - row.indent - relTime().length),
                               )
                             )}
                           </text>
@@ -819,7 +827,9 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
                         />
                       </Show>
                     </box>
-                    <text fg={c().sidebarMutedForeground}>{relTime()}</text>
+                    <text fg={c().sidebarMutedForeground} flexShrink={0}>
+                      {` ${relTime()}`}
+                    </text>
                   </box>
 
                   {/* Line 2: Project · Status label (if urgent/working) · PR badge · Worktree · Jump hint */}
@@ -859,7 +869,8 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
         justifyContent="space-around"
         alignItems="center"
         width="100%"
-        height={1}
+        height={2}
+        flexShrink={0}
         backgroundColor={c().chrome}
         border={["top"]}
         borderColor={c().sidebarBorder}

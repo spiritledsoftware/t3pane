@@ -16,12 +16,19 @@ import type { T3ClientRuntime } from "../src/runtime/clientRuntime.ts";
 import { createAppState } from "../src/state/appState.ts";
 import { mountSurface } from "../src/ui/mountSurface.tsx";
 
+const ESC = String.fromCharCode(0x1b);
+const BEL = String.fromCharCode(0x07);
+const OSC_RE = new RegExp(`${ESC}\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\)`, "g");
+const CSI_RE = new RegExp(`${ESC}\\[[0-?]*[ -/]*[@-~]`, "g");
+const DCS_RE = new RegExp(`${ESC}[P_^][^${ESC}]*${ESC}\\\\`, "g");
+const ESC_SINGLE_RE = new RegExp(`${ESC}[@-Z\\\\-_]`, "g");
+
 function stripAnsi(text: string): string {
   return text
-    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
-    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
-    .replace(/\x1b[P_^][^\x1b]*\x1b\\/g, "")
-    .replace(/\x1b[@-Z\\-_]/g, "");
+    .replace(OSC_RE, "")
+    .replace(CSI_RE, "")
+    .replace(DCS_RE, "")
+    .replace(ESC_SINGLE_RE, "");
 }
 
 function makeStubRuntime(): T3ClientRuntime {

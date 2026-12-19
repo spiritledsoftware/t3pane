@@ -125,7 +125,7 @@ export function WorkflowsSurface(props: {
           borderColor={c().border}
           backgroundColor={c().sidebar}
         >
-          <scrollbox flexGrow={1} width="100%">
+          <scrollbox flexGrow={1} width="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }}>
             <Show
               when={runs().length > 0}
               fallback={
@@ -165,7 +165,7 @@ export function WorkflowsSurface(props: {
         </box>
 
         {/* Right Run Detail */}
-        <scrollbox flexGrow={1} height="100%" scrollbarOptions={{ visible: true }}>
+        <scrollbox flexGrow={1} height="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }} verticalScrollbarOptions={{ visible: true }}>
           <Show
             when={selectedRun()}
             fallback={

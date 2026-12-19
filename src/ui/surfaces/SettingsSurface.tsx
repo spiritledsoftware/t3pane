@@ -232,7 +232,8 @@ export function SettingsSurface(props: {
         >
           <box
             flexDirection="row"
-            height={1}
+            height={2}
+            flexShrink={0}
             paddingLeft={1}
             paddingRight={1}
             backgroundColor={searchFocused() ? c().surfaceRaised : c().surface}
@@ -260,7 +261,7 @@ export function SettingsSurface(props: {
             </Show>
           </box>
 
-          <scrollbox flexGrow={1} width="100%">
+          <scrollbox flexGrow={1} width="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }}>
             <For each={filteredSections()}>
               {(s) => {
                 const active = () => section() === s.id;
@@ -283,7 +284,7 @@ export function SettingsSurface(props: {
         </box>
 
         {/* Right Section Content */}
-        <scrollbox flexGrow={1} height="100%" scrollbarOptions={{ visible: true }}>
+        <scrollbox flexGrow={1} height="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }} verticalScrollbarOptions={{ visible: true }}>
           <box flexDirection="column" padding={1} gap={1}>
             <Switch>
               {/* GENERAL */}

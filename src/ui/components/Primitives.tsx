@@ -17,20 +17,24 @@ export function SurfaceHeader(props: {
       alignItems="center"
       width="100%"
       height={1}
+      flexShrink={0}
       paddingLeft={1}
       paddingRight={1}
       backgroundColor={c().toolbar}
+      overflow="hidden"
     >
-      <box flexDirection="row" gap={1} flexShrink={1}>
-        <text fg={props.active ? c().accent : c().toolbarForeground}>
+      <box flexDirection="row" gap={1} flexShrink={1} overflow="hidden">
+        <text fg={props.active ? c().accent : c().toolbarForeground} flexShrink={0} wrapMode="none">
           <strong>{props.title}</strong>
         </text>
         <Show when={props.subtitle}>
-          <text fg={c().textMuted}>{props.subtitle}</text>
+          <text fg={c().textMuted} flexShrink={1} wrapMode="none">
+            {props.subtitle}
+          </text>
         </Show>
       </box>
       <Show when={props.right}>
-        <box flexDirection="row" gap={1}>
+        <box flexDirection="row" gap={1} flexShrink={0}>
           {props.right}
         </box>
       </Show>
@@ -90,22 +94,30 @@ export function KeyHintsBar(props: {
       justifyContent="space-between"
       width="100%"
       height={1}
+      flexShrink={0}
       paddingLeft={1}
       paddingRight={1}
       backgroundColor={c().chrome}
+      overflow="hidden"
     >
-      <box flexDirection="row" gap={2} flexShrink={1}>
+      <box flexDirection="row" gap={2} flexShrink={1} overflow="hidden">
         <For each={props.hints}>
           {(hint) => (
-            <box flexDirection="row" gap={0}>
-              <text fg={c().accent}>{hint.key}</text>
-              <text fg={c().textMuted}>{` ${hint.label}`}</text>
+            <box flexDirection="row" gap={0} flexShrink={0}>
+              <text fg={c().accent} flexShrink={0}>
+                {hint.key}
+              </text>
+              <text fg={c().textMuted} flexShrink={0}>
+                {` ${hint.label}`}
+              </text>
             </box>
           )}
         </For>
       </box>
       <Show when={props.statusRight}>
-        <text fg={c().textMuted}>{props.statusRight}</text>
+        <text fg={c().textMuted} flexShrink={0}>
+          {` ${props.statusRight}`}
+        </text>
       </Show>
     </box>
   );

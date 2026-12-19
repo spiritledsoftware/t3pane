@@ -111,12 +111,19 @@ export function formatRelativeTime(input: DateTime.Utc | string | number | null 
         ? Date.parse(input)
         : DateTime.toEpochMillis(input);
   if (!Number.isFinite(ms)) return "";
-  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
-  if (diffSec < 45) return "now";
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h`;
-  if (diffSec < 86400 * 14) return `${Math.floor(diffSec / 86400)}d`;
-  return `${Math.floor(diffSec / (86400 * 7))}w`;
+  const rawDiffSec = Math.floor((Date.now() - ms) / 1000);
+  if (rawDiffSec < 0) {
+    const ahead = -rawDiffSec;
+    if (ahead < 60) return "in <1m";
+    if (ahead < 3600) return `in ${Math.floor(ahead / 60)}m`;
+    if (ahead < 86400) return `in ${Math.floor(ahead / 3600)}h`;
+    return `in ${Math.floor(ahead / 86400)}d`;
+  }
+  if (rawDiffSec < 45) return "now";
+  if (rawDiffSec < 3600) return `${Math.floor(rawDiffSec / 60)}m`;
+  if (rawDiffSec < 86400) return `${Math.floor(rawDiffSec / 3600)}h`;
+  if (rawDiffSec < 86400 * 14) return `${Math.floor(rawDiffSec / 86400)}d`;
+  return `${Math.floor(rawDiffSec / (86400 * 7))}w`;
 }
 
 export function formatDuration(ms: number): string {

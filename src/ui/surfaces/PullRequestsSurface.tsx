@@ -279,7 +279,8 @@ export function PullRequestsSurface(props: {
       {/* Search Bar */}
       <box
         flexDirection="row"
-        height={1}
+        height={2}
+        flexShrink={0}
         paddingLeft={1}
         paddingRight={1}
         backgroundColor={searchFocused() ? c().surfaceRaised : c().surface}
@@ -317,7 +318,7 @@ export function PullRequestsSurface(props: {
           borderColor={c().border}
           backgroundColor={c().sidebar}
         >
-          <scrollbox flexGrow={1} width="100%">
+          <scrollbox flexGrow={1} width="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }}>
             <Show
               when={items().length > 0}
               fallback={
@@ -456,7 +457,7 @@ export function PullRequestsSurface(props: {
                   </box>
                 </Show>
 
-                <scrollbox flexGrow={1} width="100%" scrollbarOptions={{ visible: true }}>
+                <scrollbox flexGrow={1} width="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }} verticalScrollbarOptions={{ visible: true }}>
                   <box flexDirection="column" padding={1} gap={1}>
                     <Show when={detailTab() === "summary"}>
                       <text fg={c().textMuted}>

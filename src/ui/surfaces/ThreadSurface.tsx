@@ -197,7 +197,7 @@ export function ThreadSurface(props: {
   // Bind to explicit split-pane thread params if provided, else track active workspace selection
   const threadRef = createMemo<ScopedThreadRef | null>(() => {
     if (props.boundThread) return props.boundThread;
-    if (ui.surface.params.environmentId && ui.surface.params.threadId) {
+    if (ui.surface.params?.environmentId && ui.surface.params?.threadId) {
       return {
         environmentId: EnvironmentId.make(ui.surface.params.environmentId),
         threadId: ThreadId.make(ui.surface.params.threadId),
@@ -594,6 +594,18 @@ export function ThreadSurface(props: {
     return t ? resolveThreadStatusBadge(t) : null;
   });
 
+  const approxHeaderBudget = () => {
+    if (props.standalone) return Math.max(16, dims().width - 44);
+    const sidebarW = ui.appState.sidebarVisible() ? (dims().width < 90 ? 24 : 30) : 0;
+    const rightW =
+      ui.appState.singleRightSurface() !== null
+        ? Math.max(42, Math.floor(dims().width * 0.42))
+        : ui.appState.preferences().detailsRailOpen && dims().width >= 132
+          ? 32
+          : 0;
+    return Math.max(10, dims().width - sidebarW - rightW - 44);
+  };
+
   return (
     <box
       flexDirection="column"
@@ -608,33 +620,47 @@ export function ThreadSurface(props: {
         justifyContent="space-between"
         alignItems="center"
         width="100%"
-        height={1}
+        height={2}
+        flexShrink={0}
         paddingLeft={1}
         paddingRight={1}
         backgroundColor={c().toolbar}
         border={["bottom"]}
         borderColor={c().toolbarBorder}
+        overflow="hidden"
       >
-        <box flexDirection="row" gap={1} flexShrink={1}>
-          <text
-            fg={c().textMuted}
-            onMouseDown={() => void ui.dispatchCommand("chat.new")}
-          >
-            {truncateText(headerProjectTitle(), 22)}
-          </text>
-          <text fg={c().border}>/</text>
-          <Show when={statusBadge()}>
-            {(b) => <text fg={toneColor(ui.theme(), b().tone)}>{b().icon}</text>}
+        <box flexDirection="row" gap={1} flexShrink={1} overflow="hidden">
+          <Show when={approxHeaderBudget() >= 22}>
+            <text
+              fg={c().textMuted}
+              flexShrink={0}
+              wrapMode="none"
+              onMouseDown={() => void ui.dispatchCommand("chat.new")}
+            >
+              {truncateText(headerProjectTitle(), 14)}
+            </text>
+            <text fg={c().border} flexShrink={0} wrapMode="none">
+              /
+            </text>
           </Show>
-          <text fg={c().toolbarForeground}>
-            <strong>{truncateText(headerThreadTitle(), Math.max(16, dims().width - 54))}</strong>
+          <Show when={statusBadge()}>
+            {(b) => (
+              <text fg={toneColor(ui.theme(), b().tone)} flexShrink={0} wrapMode="none">
+                {b().icon}
+              </text>
+            )}
+          </Show>
+          <text fg={c().toolbarForeground} flexShrink={1} wrapMode="none">
+            <strong>{truncateText(headerThreadTitle(), Math.max(10, approxHeaderBudget() - (approxHeaderBudget() >= 22 ? 18 : 2)))}</strong>
           </text>
-          <Show when={branchBadge()}>
-            <text fg={c().textMuted}>{`⎇ ${truncateText(branchBadge()!, 20)}`}</text>
+          <Show when={branchBadge() && approxHeaderBudget() >= 36}>
+            <text fg={c().textMuted} flexShrink={0} wrapMode="none">
+              {`⎇ ${truncateText(branchBadge()!, 14)}`}
+            </text>
           </Show>
         </box>
 
-        <box flexDirection="row" gap={1}>
+        <box flexDirection="row" gap={1} flexShrink={0}>
           <text fg={c().textMuted} onMouseDown={() => void ui.dispatchCommand("diff.toggle")}>
             [Diff]
           </text>
@@ -656,7 +682,8 @@ export function ThreadSurface(props: {
           flexDirection="row"
           justifyContent="space-between"
           alignItems="center"
-          height={1}
+          height={2}
+          flexShrink={0}
           paddingLeft={1}
           paddingRight={1}
           backgroundColor={c().surfaceRaised}
@@ -684,7 +711,9 @@ export function ThreadSurface(props: {
         width="100%"
         stickyScroll={true}
         stickyStart="bottom"
-        scrollbarOptions={{ visible: true }}
+        scrollX={false}
+        horizontalScrollbarOptions={{ visible: false }}
+        verticalScrollbarOptions={{ visible: true }}
         onMouseDown={() => setComposerFocused(false)}
       >
         <box flexDirection="column" width="100%" paddingLeft={2} paddingRight={2} paddingTop={1} gap={1}>
@@ -1448,6 +1477,8 @@ export function ThreadSurface(props: {
       {/* Composer Box (matching stock T3 Code Desktop composer dock) */}
       <box
         flexDirection="column"
+        flexShrink={0}
+        height={5}
         marginLeft={1}
         marginRight={1}
         border={true}
@@ -1466,11 +1497,10 @@ export function ThreadSurface(props: {
           initialValue={composerText()}
           placeholder={
             isRunning()
-              ? "Queue follow-up or Ctrl+Enter to steer… (@ files/threads, / commands)"
-              : "Ask anything… (@ files/threads, / commands, Enter send, Alt+Enter newline)"
+              ? "Queue follow-up or Ctrl+Enter to steer… (@ files, / commands)"
+              : "Ask anything… (@ files/threads, / commands, Enter send)"
           }
-          minHeight={2}
-          maxHeight={6}
+          height={2}
           textColor={c().text}
           backgroundColor={c().surface}
           onContentChange={() => {
@@ -1486,19 +1516,40 @@ export function ThreadSurface(props: {
         />
 
         {/* Composer Footer Controls Bar */}
-        <box flexDirection="row" justifyContent="space-between" alignItems="center" width="100%" height={1}>
-          <box flexDirection="row" gap={2} flexShrink={1}>
-            <text fg={c().accent} onMouseDown={() => void ui.dispatchCommand("modelPicker.toggle")}>
-              {`◈ ${truncateText(activeModelLabel(), 24)}`}
+        <box
+          flexDirection="row"
+          justifyContent="space-between"
+          alignItems="center"
+          width="100%"
+          height={1}
+          flexShrink={0}
+          overflow="hidden"
+        >
+          <box flexDirection="row" gap={2} flexShrink={1} overflow="hidden">
+            <text
+              fg={c().accent}
+              flexShrink={0}
+              onMouseDown={() => void ui.dispatchCommand("modelPicker.toggle")}
+            >
+              {`◈ ${truncateText(activeModelLabel(), 22)}`}
             </text>
-            <text fg={c().textMuted} onMouseDown={() => void ui.dispatchCommand("composer.effort")}>
+            <text
+              fg={c().textMuted}
+              flexShrink={0}
+              onMouseDown={() => void ui.dispatchCommand("composer.effort")}
+            >
               {`⚡ ${activeEffortLabel()}`}
             </text>
-            <text fg={c().textMuted} onMouseDown={() => void ui.dispatchCommand("composer.mode")}>
+            <text
+              fg={c().textMuted}
+              flexShrink={0}
+              onMouseDown={() => void ui.dispatchCommand("composer.mode")}
+            >
               {`🛡 ${ui.appState.runtimeMode()}`}
             </text>
             <text
               fg={ui.appState.interactionMode() === "plan" ? ui.theme().semantic.indigo : c().textMuted}
+              flexShrink={0}
               onMouseDown={() => {
                 const next = ui.appState.interactionMode() === "plan" ? "default" : "plan";
                 ui.appState.setInteractionMode(next);
@@ -1515,13 +1566,17 @@ export function ThreadSurface(props: {
               {ui.appState.interactionMode() === "plan" ? "[Plan]" : "[Default]"}
             </text>
             <Show when={ui.appState.stashes().length > 0}>
-              <text fg={c().textMuted} onMouseDown={() => void ui.surfaceManager.openOverlay({ kind: "stash-picker" })}>
+              <text
+                fg={c().textMuted}
+                flexShrink={0}
+                onMouseDown={() => void ui.surfaceManager.openOverlay({ kind: "stash-picker" })}
+              >
                 {`☰ ${ui.appState.stashes().length}`}
               </text>
             </Show>
           </box>
 
-          <box flexDirection="row" gap={2}>
+          <box flexDirection="row" gap={2} flexShrink={0}>
             <Show when={isRunning()}>
               <text fg={c().error} onMouseDown={() => void ui.dispatchCommand("thread.stop")}>
                 <strong>■ Stop</strong>
