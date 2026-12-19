@@ -1,0 +1,364 @@
+import { useKeyboard } from "@opentui/solid";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type { IssueInvolvement, IssueListState } from "@t3tools/contracts";
+import { AsyncResult } from "effect/reactivity";
+import { For, Show, createMemo, createSignal } from "solid-js";
+import { useDynamicAtom } from "../../runtime/solidBridge.ts";
+import { formatRelativeTime, truncateText, useGlobalShortcuts, useT3Ui } from "../context.tsx";
+import { KeyHintsBar, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
+
+export function IssuesSurface(props: { readonly focused?: boolean; readonly standalone?: boolean }) {
+  const ui = useT3Ui();
+  const c = () => ui.theme().colors;
+  const isFocused = () => props.standalone || props.focused === true;
+
+  const [issueState, setIssueState] = createSignal<IssueListState>("open");
+  const [involvement, setInvolvement] = createSignal<IssueInvolvement>("all");
+  const [search, setSearch] = createSignal("");
+  const [searchFocused, setSearchFocused] = createSignal(false);
+  const [selectedIdx, setSelectedIdx] = createSignal(0);
+  const [commentOpen, setCommentOpen] = createSignal(false);
+  const [commentBody, setCommentBody] = createSignal("");
+
+  if (props.standalone) {
+    useGlobalShortcuts({ inEditor: () => searchFocused() || commentOpen() });
+  }
+
+  const envId = () => ui.primaryEnvId();
+
+  const listRes = useDynamicAtom(
+    ui.runtime.registry,
+    () => {
+      const e = envId();
+      if (!e) return null;
+      return ui.runtime.atoms.issues.list({
+        environmentId: e,
+        input: {
+          state: issueState(),
+          involvement: involvement(),
+          limit: 60,
+          ...(search().trim() ? { query: search().trim() } : {}),
+        },
+      });
+    },
+    AsyncResult.initial(),
+  );
+
+  const items = createMemo(() => {
+    const r = listRes();
+    return r._tag === "Success" ? r.value.entries : [];
+  });
+
+  const selectedIssue = () => items()[selectedIdx()] ?? null;
+
+  const detailRes = useDynamicAtom(
+    ui.runtime.registry,
+    () => {
+      const e = envId();
+      const iss = selectedIssue();
+      if (!e || !iss) return null;
+      return ui.runtime.atoms.issues.detail({
+        environmentId: e,
+        input: {
+          projectId: iss.projectId,
+          tracker: iss.tracker,
+          scope: iss.scope,
+          key: iss.key,
+        },
+      });
+    },
+    AsyncResult.initial(),
+  );
+
+  const detail = createMemo(() => {
+    const r = detailRes();
+    return r._tag === "Success" ? r.value : null;
+  });
+
+  const launchThreadFromIssue = async () => {
+    const iss = selectedIssue();
+    const e = envId();
+    if (!iss || !e) return;
+    const prompt = `Work on issue ${iss.key}: ${iss.title}\n${iss.url}\n\n${detail()?.body ?? ""}`.trim();
+    ui.appState.startNewDraft(e, iss.projectId);
+    const key = ui.appState.activeDraft()?.draftId ?? "global";
+    ui.appState.setDraftText(key, prompt);
+    await ui.surfaceManager.openSurface("thread");
+    ui.appState.pushToast(`Prepared draft thread for ${iss.key}`, "success");
+  };
+
+  const submitComment = async () => {
+    const e = envId();
+    const iss = selectedIssue();
+    const body = commentBody().trim();
+    setCommentOpen(false);
+    setCommentBody("");
+    if (!e || !iss || !body) return;
+    await runAtomCommand(ui.runtime.registry, ui.runtime.atoms.issues.comment, {
+      environmentId: e,
+      input: {
+        projectId: iss.projectId,
+        tracker: iss.tracker,
+        scope: iss.scope,
+        key: iss.key,
+        body,
+      },
+    });
+    ui.appState.pushToast(`Commented on ${iss.key}`, "success");
+  };
+
+  useKeyboard((key) => {
+    if (!isFocused() || ui.appState.overlay().kind !== "none") return;
+
+    if (commentOpen()) {
+      if (key.name === "escape") {
+        key.preventDefault();
+        setCommentOpen(false);
+      } else if (key.name === "return") {
+        key.preventDefault();
+        void submitComment();
+      }
+      return;
+    }
+
+    if (searchFocused()) {
+      if (key.name === "escape" || key.name === "return") {
+        key.preventDefault();
+        setSearchFocused(false);
+      }
+      return;
+    }
+
+    const list = items();
+    if (key.name === "down" || key.name === "j") {
+      key.preventDefault();
+      if (list.length > 0) setSelectedIdx((i) => Math.min(list.length - 1, i + 1));
+    } else if (key.name === "up" || key.name === "k") {
+      key.preventDefault();
+      setSelectedIdx((i) => Math.max(0, i - 1));
+    } else if (key.name === "/") {
+      key.preventDefault();
+      setSearchFocused(true);
+    } else if (key.name === "t" && selectedIssue()) {
+      key.preventDefault();
+      void launchThreadFromIssue();
+    } else if (key.name === "c" && selectedIssue()) {
+      key.preventDefault();
+      setCommentOpen(true);
+    } else if (key.name === "o" && selectedIssue()) {
+      ui.openExternalUrl(selectedIssue()!.url);
+    }
+  });
+
+  return (
+    <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>
+      <SurfaceHeader
+        title="Issues"
+        subtitle={`${items().length} issue(s)`}
+        active={isFocused()}
+        right={
+          <box flexDirection="row" gap={1}>
+            <For each={["open", "closed", "all"] as const}>
+              {(st) => (
+                <text
+                  fg={issueState() === st ? c().accent : c().textMuted}
+                  onMouseDown={() => setIssueState(st)}
+                >
+                  {`[${st}]`}
+                </text>
+              )}
+            </For>
+            <text fg={c().border}>|</text>
+            <For each={["all", "assigned", "authored"] as const}>
+              {(inv) => (
+                <text
+                  fg={involvement() === inv ? c().accent : c().textMuted}
+                  onMouseDown={() => setInvolvement(inv)}
+                >
+                  {`[${inv}]`}
+                </text>
+              )}
+            </For>
+          </box>
+        }
+      />
+
+      {/* Search Bar */}
+      <box
+        flexDirection="row"
+        height={1}
+        paddingLeft={1}
+        paddingRight={1}
+        backgroundColor={searchFocused() ? c().surfaceRaised : c().surface}
+        border={["bottom"]}
+        borderColor={c().border}
+        onMouseDown={() => setSearchFocused(true)}
+      >
+        <text fg={c().textMuted}>{"/ "}</text>
+        <Show
+          when={searchFocused()}
+          fallback={
+            <text fg={search() ? c().text : c().placeholder}>
+              {search() || "Filter Linear / Jira / GitHub issues…"}
+            </text>
+          }
+        >
+          <input
+            focused={true}
+            value={search()}
+            onInput={(v) => setSearch(v)}
+            width="100%"
+            textColor={c().text}
+            backgroundColor={c().surfaceRaised}
+          />
+        </Show>
+      </box>
+
+      <box flexDirection="row" flexGrow={1} width="100%">
+        {/* Left Issue List */}
+        <box
+          flexDirection="column"
+          width={38}
+          height="100%"
+          border={["right"]}
+          borderColor={c().border}
+          backgroundColor={c().sidebar}
+        >
+          <scrollbox flexGrow={1} width="100%">
+            <Show
+              when={items().length > 0}
+              fallback={
+                <box padding={1}>
+                  <text fg={c().textMuted}>
+                    {listRes()._tag === "Initial" ? "Loading issues…" : "No issues found."}
+                  </text>
+                </box>
+              }
+            >
+              <For each={items()}>
+                {(iss, idx) => {
+                  const active = () => selectedIdx() === idx();
+                  return (
+                    <box
+                      flexDirection="column"
+                      width="100%"
+                      paddingLeft={1}
+                      paddingRight={1}
+                      backgroundColor={active() ? c().sidebarRowActive : undefined}
+                      onMouseDown={() => setSelectedIdx(idx())}
+                    >
+                      <box flexDirection="row" justifyContent="space-between">
+                        <text fg={c().accent}>
+                          <strong>{`${iss.displayKey} ${truncateText(iss.title, 24)}`}</strong>
+                        </text>
+                        <text fg={c().textMuted}>{formatRelativeTime(iss.updatedAt)}</text>
+                      </box>
+                      <text fg={c().sidebarMutedForeground}>
+                        {truncateText(`${iss.tracker} · ${iss.state.name}`, 34)}
+                      </text>
+                    </box>
+                  );
+                }}
+              </For>
+            </Show>
+          </scrollbox>
+        </box>
+
+        {/* Right Issue Detail */}
+        <box flexDirection="column" flexGrow={1} height="100%">
+          <Show
+            when={selectedIssue()}
+            fallback={
+              <box padding={2}>
+                <text fg={c().textMuted}>Select an issue to inspect or launch a thread.</text>
+              </box>
+            }
+          >
+            {(iss) => (
+              <box flexDirection="column" flexGrow={1}>
+                <box
+                  flexDirection="row"
+                  justifyContent="space-between"
+                  paddingLeft={1}
+                  paddingRight={1}
+                  backgroundColor={c().surfaceRaised}
+                  border={["bottom"]}
+                  borderColor={c().border}
+                >
+                  <text fg={c().text}>
+                    <strong>{`${iss().displayKey} · ${iss().title}`}</strong>
+                  </text>
+                  <box flexDirection="row" gap={2}>
+                    <text fg={ui.theme().semantic.success} onMouseDown={() => void launchThreadFromIssue()}>
+                      <strong>[t:Launch Thread]</strong>
+                    </text>
+                    <text fg={c().accent} onMouseDown={() => setCommentOpen(true)}>
+                      [c:Comment]
+                    </text>
+                    <text fg={c().accent} onMouseDown={() => ui.openExternalUrl(iss().url)}>
+                      [o:Browser]
+                    </text>
+                  </box>
+                </box>
+
+                <Show when={commentOpen()}>
+                  <box flexDirection="row" gap={1} paddingLeft={1} paddingRight={1} backgroundColor={c().surfaceOverlay}>
+                    <text fg={c().accent}>Comment:</text>
+                    <input
+                      focused={true}
+                      value={commentBody()}
+                      onInput={(v) => setCommentBody(v)}
+                      placeholder="Write comment (Enter to post, Esc to cancel)…"
+                      width="100%"
+                      textColor={c().text}
+                      backgroundColor={c().surface}
+                    />
+                  </box>
+                </Show>
+
+                <scrollbox flexGrow={1} width="100%" scrollbarOptions={{ visible: true }}>
+                  <box flexDirection="column" padding={1} gap={1}>
+                    <text fg={c().textMuted}>
+                      {`${iss().tracker} · ${iss().scope} · ${iss().state.name}`}
+                    </text>
+                    <Show when={detail()?.body}>
+                      <markdown content={detail()!.body} syntaxStyle={ui.syntaxStyle()} conceal={false} />
+                    </Show>
+                    <Show when={(detail()?.comments.length ?? 0) > 0}>
+                      <text fg={c().textMuted}>
+                        <strong>{`Comments (${detail()!.comments.length})`}</strong>
+                      </text>
+                      <For each={detail()!.comments}>
+                        {(cm) => (
+                          <box flexDirection="column" border={["left"]} borderColor={c().border} paddingLeft={1}>
+                            <text fg={c().accent}>
+                              {`${cm.author?.name ?? cm.author?.login ?? "user"} · ${formatRelativeTime(cm.createdAt)}`}
+                            </text>
+                            <markdown content={cm.body} syntaxStyle={ui.syntaxStyle()} conceal={false} />
+                          </box>
+                        )}
+                      </For>
+                    </Show>
+                  </box>
+                </scrollbox>
+              </box>
+            )}
+          </Show>
+        </box>
+      </box>
+
+      <KeyHintsBar
+        hints={[
+          { key: "j/k", label: "Select" },
+          { key: "t", label: "Launch Thread" },
+          { key: "c", label: "Comment" },
+          { key: "o", label: "Browser" },
+        ]}
+      />
+
+      <Show when={props.standalone}>
+        <ToastStack />
+      </Show>
+    </box>
+  );
+}

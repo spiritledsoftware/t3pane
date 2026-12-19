@@ -469,6 +469,18 @@ export const T3UiProvider: ParentComponent<{
       await surfaceManager.openSurface("settings");
       return true;
     }
+    if (trimmed === "/connections") {
+      await surfaceManager.openSurface("connections");
+      return true;
+    }
+    if (trimmed === "/scheduled" || trimmed === "/schedule") {
+      await surfaceManager.openSurface("scheduled-tasks");
+      return true;
+    }
+    if (trimmed === "/preview") {
+      await surfaceManager.openSurface("preview");
+      return true;
+    }
     if (trimmed === "/clear") {
       const proj = activeProject();
       appState.startNewDraft(envId, proj?.project.id ?? null);

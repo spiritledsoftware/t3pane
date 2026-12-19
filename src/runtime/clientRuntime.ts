@@ -8,6 +8,7 @@ import {
 import {
   Connection,
   ConnectionBlockedError,
+  ConnectionOnboarding,
   Connectivity,
   PrimaryConnectionRegistration,
   PrimaryConnectionTarget,
@@ -34,7 +35,10 @@ import {
   createEnvironmentProjectAtoms,
   createProjectEnvironmentAtoms,
 } from "@t3tools/client-runtime/state/projects";
-import { createEnvironmentRpcQueryAtomFamily } from "@t3tools/client-runtime/state/runtime";
+import {
+  createEnvironmentRpcQueryAtomFamily,
+  createRuntimeCommand,
+} from "@t3tools/client-runtime/state/runtime";
 import {
   PullRequestDiffLoader,
   createPullRequestEnvironmentAtoms,
@@ -401,6 +405,13 @@ export async function createT3ClientRuntime(options: CreateT3RuntimeOptions = {}
   const handoff = createThreadHandoffEnvironmentAtoms(atomRuntime);
   const auth = createAuthEnvironmentAtoms(atomRuntime);
   const review = createReviewEnvironmentAtoms(atomRuntime);
+  const pairRemoteEnvironment = createRuntimeCommand(atomRuntime, {
+    label: "environment-catalog:pair-remote",
+    execute: (input: ConnectionOnboarding.PairingConnectionInput) =>
+      ConnectionOnboarding.ConnectionOnboarding.pipe(
+        Effect.flatMap((onboarding) => onboarding.registerPairing(input)),
+      ),
+  });
 
   return {
     discovered,
@@ -409,6 +420,7 @@ export async function createT3ClientRuntime(options: CreateT3RuntimeOptions = {}
     registry,
     atoms: {
       catalog,
+      pairRemoteEnvironment,
       session,
       server,
       shell,

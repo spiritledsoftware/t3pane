@@ -1,0 +1,511 @@
+import { useKeyboard } from "@opentui/solid";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { AsyncResult } from "effect/reactivity";
+import { For, Show, createMemo, createSignal } from "solid-js";
+import { useAtom, useDynamicAtom } from "../../runtime/solidBridge.ts";
+import { truncateText, useGlobalShortcuts, useT3Ui } from "../context.tsx";
+import { KeyHintsBar, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
+
+type ConnectionsTab = "environments" | "peers" | "access";
+
+function EnvironmentRow(props: {
+  readonly envId: import("@t3tools/contracts").EnvironmentId;
+  readonly label: string;
+  readonly enabled: boolean;
+  readonly pinned: boolean;
+  readonly isPrimary: boolean;
+  readonly active: boolean;
+  readonly onSelect: () => void;
+}) {
+  const ui = useT3Ui();
+  const c = () => ui.theme().colors;
+  const connStateRes = useAtom(ui.runtime.registry, ui.runtime.atoms.catalog.stateAtom(props.envId));
+  const phase = () => (connStateRes()._tag === "Success" ? (connStateRes() as { readonly value: { readonly phase: string } }).value.phase : "connecting");
+  const dotColor = () => {
+    const p = phase();
+    if (p === "connected" || p === "ready") return ui.theme().semantic.success;
+    if (p === "blocked" || p === "failed") return c().error;
+    return c().warning;
+  };
+
+  return (
+    <box
+      flexDirection="row"
+      justifyContent="space-between"
+      paddingLeft={1}
+      paddingRight={1}
+      backgroundColor={props.active ? c().sidebarRowActive : c().surfaceRaised}
+      border={true}
+      borderStyle="rounded"
+      borderColor={props.active ? c().accent : c().border}
+      onMouseDown={props.onSelect}
+    >
+      <box flexDirection="column">
+        <text fg={c().text}>
+          <strong>
+            {`${props.isPrimary ? "★ " : ""}${props.label || props.envId}${props.pinned ? " 📌" : ""}`}
+          </strong>
+        </text>
+        <text fg={c().textMuted}>{props.envId}</text>
+      </box>
+      <box flexDirection="row" gap={2}>
+        <text fg={dotColor()}>{`● ${phase()}`}</text>
+        <text fg={props.enabled ? ui.theme().semantic.success : c().textMuted}>
+          {props.enabled ? "enabled" : "disabled"}
+        </text>
+      </box>
+    </box>
+  );
+}
+
+export function ConnectionsSurface(props: {
+  readonly focused?: boolean;
+  readonly standalone?: boolean;
+}) {
+  const ui = useT3Ui();
+  const c = () => ui.theme().colors;
+  const isFocused = () => props.standalone || props.focused === true;
+
+  const [tab, setTab] = createSignal<ConnectionsTab>("environments");
+  const [selectedIdx, setSelectedIdx] = createSignal(0);
+  const [pairFormMode, setPairFormMode] = createSignal<"none" | "remote" | "peer">("none");
+  const [pairField, setPairField] = createSignal<"url" | "code">("url");
+  const [pairUrl, setPairUrl] = createSignal("");
+  const [pairCode, setPairCode] = createSignal("");
+  const [generatedPairing, setGeneratedPairing] = createSignal<string | null>(null);
+
+  if (props.standalone) {
+    useGlobalShortcuts({ inEditor: () => pairFormMode() !== "none" });
+  }
+
+  const envId = () => ui.primaryEnvId();
+  const catalog = useAtom(ui.runtime.registry, ui.runtime.atoms.catalog.catalogValueAtom);
+
+  const envEntries = createMemo(() =>
+    [...catalog().entries.entries()].map(([id, entry]) => ({ id, entry })),
+  );
+
+  const peerLinksRes = useDynamicAtom(
+    ui.runtime.registry,
+    () => {
+      const e = envId();
+      if (!e) return null;
+      return ui.runtime.atoms.peerLinks.list({ environmentId: e, input: {} });
+    },
+    AsyncResult.initial(),
+  );
+
+  const peers = createMemo(() => {
+    const r = peerLinksRes();
+    return r._tag === "Success" ? r.value.links : [];
+  });
+
+  const accessRes = useDynamicAtom(
+    ui.runtime.registry,
+    () => {
+      const e = envId();
+      if (!e) return null;
+      return ui.runtime.atoms.auth.accessChanges({ environmentId: e, input: null });
+    },
+    AsyncResult.initial(),
+  );
+
+  const accessSnapshot = createMemo(() => {
+    const r = accessRes();
+    if (r._tag !== "Success") return null;
+    return r.value.type === "snapshot" ? r.value.payload : null;
+  });
+
+  const submitPairForm = async () => {
+    const url = pairUrl().trim();
+    const code = pairCode().trim();
+    const mode = pairFormMode();
+    if (!url || !code) {
+      ui.appState.pushToast("Enter both URL and pairing code", "warning");
+      return;
+    }
+    setPairFormMode("none");
+    setPairUrl("");
+    setPairCode("");
+
+    try {
+      if (mode === "remote") {
+        const res = await runAtomCommand(
+          ui.runtime.registry,
+          ui.runtime.atoms.pairRemoteEnvironment,
+          { host: url, pairingCode: code },
+        );
+        if (res._tag === "Success") {
+          ui.appState.setActiveEnvironmentId(res.value);
+          ui.appState.pushToast(`Paired remote environment ${res.value}`, "success");
+        } else {
+          ui.appState.pushToast("Remote pairing failed", "error");
+        }
+      } else if (mode === "peer") {
+        const e = envId();
+        if (!e) return;
+        const res = await runAtomCommand(ui.runtime.registry, ui.runtime.atoms.peerLinks.link, {
+          environmentId: e,
+          input: { url, pairingCode: code, access: "full-access" },
+        });
+        if (res._tag === "Success") {
+          ui.appState.pushToast("Linked peer environment", "success");
+        } else {
+          ui.appState.pushToast("Peer linking failed", "error");
+        }
+      }
+    } catch (err) {
+      ui.appState.pushToast(
+        `Pairing failed: ${err instanceof Error ? err.message : String(err)}`,
+        "error",
+      );
+    }
+  };
+
+  const generatePairingCode = async () => {
+    const e = envId();
+    if (!e) return;
+    try {
+      const res = await runAtomCommand(
+        ui.runtime.registry,
+        ui.runtime.atoms.auth.createPairingCredential,
+        {
+          environmentId: e,
+          input: { label: "t3tui-paired-client" },
+        },
+      );
+      if (res._tag === "Success") {
+        setGeneratedPairing(res.value.credential);
+        ui.copyToClipboard(res.value.credential, "pairing credential");
+      } else {
+        ui.appState.pushToast("Could not mint pairing credential", "error");
+      }
+    } catch (err) {
+      ui.appState.pushToast(
+        `Could not mint pairing credential: ${err instanceof Error ? err.message : String(err)}`,
+        "error",
+      );
+    }
+  };
+
+  useKeyboard((key) => {
+    if (!isFocused() || ui.appState.overlay().kind !== "none") return;
+
+    if (pairFormMode() !== "none") {
+      if (key.name === "escape") {
+        key.preventDefault();
+        setPairFormMode("none");
+      } else if (key.name === "tab") {
+        key.preventDefault();
+        setPairField((f) => (f === "url" ? "code" : "url"));
+      } else if (key.name === "return" && pairField() === "code") {
+        key.preventDefault();
+        void submitPairForm();
+      }
+      return;
+    }
+
+    if (key.name === "1") {
+      setTab("environments");
+      setSelectedIdx(0);
+    } else if (key.name === "2") {
+      setTab("peers");
+      setSelectedIdx(0);
+    } else if (key.name === "3") {
+      setTab("access");
+      setSelectedIdx(0);
+    } else if (key.name === "down" || key.name === "j") {
+      const len =
+        tab() === "environments"
+          ? envEntries().length
+          : tab() === "peers"
+            ? peers().length
+            : (accessSnapshot()?.clientSessions.length ?? 0);
+      if (len > 0) setSelectedIdx((i) => Math.min(len - 1, i + 1));
+    } else if (key.name === "up" || key.name === "k") {
+      setSelectedIdx((i) => Math.max(0, i - 1));
+    } else if (key.name === "a") {
+      setPairField("url");
+      setPairFormMode("remote");
+    } else if (key.name === "l") {
+      setPairField("url");
+      setPairFormMode("peer");
+    } else if (key.name === "g") {
+      void generatePairingCode();
+    } else if (key.name === "return" && tab() === "environments") {
+      const row = envEntries()[selectedIdx()];
+      if (row) {
+        ui.appState.setActiveEnvironmentId(row.id);
+        ui.appState.pushToast(`Switched active environment to ${row.entry.target.label || row.id}`, "success");
+      }
+    } else if (key.name === "r" && tab() === "environments") {
+      const row = envEntries()[selectedIdx()];
+      if (row) {
+        void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.catalog.retryNow, row.id);
+        ui.appState.pushToast(`Retrying connection to ${row.entry.target.label || row.id}…`, "info");
+      }
+    } else if (key.name === "e" && tab() === "environments") {
+      const row = envEntries()[selectedIdx()];
+      if (row) {
+        void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.catalog.setEnabled, {
+          environmentId: row.id,
+          enabled: !row.entry.enabled,
+        });
+      }
+    } else if (key.name === "u" && tab() === "peers") {
+      const peer = peers()[selectedIdx()];
+      const e = envId();
+      if (peer && e) {
+        void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.peerLinks.unlink, {
+          environmentId: e,
+          input: { environmentId: peer.environmentId },
+        });
+        ui.appState.pushToast(`Unlinked peer ${peer.label}`, "info");
+      }
+    } else if (key.name === "x" && tab() === "access") {
+      const sess = accessSnapshot()?.clientSessions[selectedIdx()];
+      const e = envId();
+      if (sess && e && !sess.current) {
+        void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.auth.revokeClient, {
+          environmentId: e,
+          input: { sessionId: sess.sessionId },
+        });
+        ui.appState.pushToast(`Revoked client session ${sess.sessionId.slice(0, 8)}`, "info");
+      }
+    }
+  });
+
+  return (
+    <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>
+      <SurfaceHeader
+        title="Connections & Peer Links"
+        subtitle={`${envEntries().length} env(s) · ${peers().length} peer(s)`}
+        active={isFocused()}
+        right={
+          <box flexDirection="row" gap={1}>
+            <text fg={tab() === "environments" ? c().accent : c().textMuted} onMouseDown={() => setTab("environments")}>
+              [1:Environments]
+            </text>
+            <text fg={tab() === "peers" ? c().accent : c().textMuted} onMouseDown={() => setTab("peers")}>
+              [2:Peer Links]
+            </text>
+            <text fg={tab() === "access" ? c().accent : c().textMuted} onMouseDown={() => setTab("access")}>
+              [3:Access &amp; Pairing]
+            </text>
+          </box>
+        }
+      />
+
+      {/* Inline Pair / Link Form */}
+      <Show when={pairFormMode() !== "none"}>
+        <box
+          flexDirection="column"
+          padding={1}
+          gap={1}
+          backgroundColor={c().surfaceOverlay}
+          border={["bottom"]}
+          borderColor={c().accent}
+        >
+          <text fg={c().accent}>
+            <strong>
+              {pairFormMode() === "remote" ? "Pair Remote T3 Server" : "Link Peer Environment"}
+            </strong>
+            {" (Tab switches field · Enter on Code submits · Esc cancels)"}
+          </text>
+          <box flexDirection="row" gap={1}>
+            <text fg={pairField() === "url" ? c().accent : c().textMuted}>URL: </text>
+            <input
+              focused={pairField() === "url"}
+              value={pairUrl()}
+              onInput={(v) => setPairUrl(v)}
+              placeholder="https://my-host.ts.net:3773"
+              width="100%"
+              textColor={c().text}
+              backgroundColor={c().surface}
+            />
+          </box>
+          <box flexDirection="row" gap={1}>
+            <text fg={pairField() === "code" ? c().accent : c().textMuted}>Code:</text>
+            <input
+              focused={pairField() === "code"}
+              value={pairCode()}
+              onInput={(v) => setPairCode(v)}
+              placeholder="Paste pairing token from `t3 pair`"
+              width="100%"
+              textColor={c().text}
+              backgroundColor={c().surface}
+            />
+          </box>
+        </box>
+      </Show>
+
+      <scrollbox flexGrow={1} width="100%" scrollbarOptions={{ visible: true }}>
+        <box flexDirection="column" padding={1} gap={1}>
+          {/* ENVIRONMENTS TAB */}
+          <Show when={tab() === "environments"}>
+            <box flexDirection="row" justifyContent="space-between">
+              <text fg={c().text}>
+                <strong>Connected Environments</strong>
+              </text>
+              <text fg={c().accent} onMouseDown={() => setPairFormMode("remote")}>
+                [a:+ Pair Remote Server]
+              </text>
+            </box>
+            <For each={envEntries()}>
+              {(row, idx) => (
+                <EnvironmentRow
+                  envId={row.id}
+                  label={row.entry.target.label}
+                  enabled={row.entry.enabled}
+                  pinned={row.entry.pinned === true}
+                  isPrimary={envId() === row.id}
+                  active={selectedIdx() === idx()}
+                  onSelect={() => {
+                    setSelectedIdx(idx());
+                    ui.appState.setActiveEnvironmentId(row.id);
+                  }}
+                />
+              )}
+            </For>
+          </Show>
+
+          {/* PEER LINKS TAB */}
+          <Show when={tab() === "peers"}>
+            <box flexDirection="row" justifyContent="space-between">
+              <text fg={c().text}>
+                <strong>Linked Peer Environments</strong>
+              </text>
+              <text fg={c().accent} onMouseDown={() => setPairFormMode("peer")}>
+                [l:+ Link Peer]
+              </text>
+            </box>
+            <Show
+              when={peers().length > 0}
+              fallback={
+                <text fg={c().textMuted}>
+                  No peer environments linked yet. Press `l` to link another T3 Code machine.
+                </text>
+              }
+            >
+              <For each={peers()}>
+                {(peer, idx) => (
+                  <box
+                    flexDirection="column"
+                    paddingLeft={1}
+                    paddingRight={1}
+                    backgroundColor={selectedIdx() === idx() ? c().sidebarRowActive : c().surfaceRaised}
+                    border={true}
+                    borderStyle="rounded"
+                    borderColor={selectedIdx() === idx() ? c().accent : c().border}
+                    onMouseDown={() => setSelectedIdx(idx())}
+                  >
+                    <box flexDirection="row" justifyContent="space-between">
+                      <text fg={c().text}>
+                        <strong>{peer.label}</strong>
+                      </text>
+                      <text
+                        fg={
+                          peer.status === "reachable"
+                            ? ui.theme().semantic.success
+                            : c().error
+                        }
+                      >
+                        {`● ${peer.status} · ${peer.access}`}
+                      </text>
+                    </box>
+                    <text fg={c().textMuted}>{peer.urls.join(", ")}</text>
+                    <Show when={peer.lastError}>
+                      <text fg={c().error}>{peer.lastError}</text>
+                    </Show>
+                  </box>
+                )}
+              </For>
+            </Show>
+          </Show>
+
+          {/* ACCESS & PAIRING TAB */}
+          <Show when={tab() === "access"}>
+            <box flexDirection="row" justifyContent="space-between">
+              <text fg={c().text}>
+                <strong>Authorized Clients &amp; Pairing Links</strong>
+              </text>
+              <text fg={c().accent} onMouseDown={() => void generatePairingCode()}>
+                [g:Generate Pairing Code]
+              </text>
+            </box>
+            <Show when={generatedPairing()}>
+              {(cred) => (
+                <box
+                  flexDirection="column"
+                  border={true}
+                  borderStyle="rounded"
+                  borderColor={ui.theme().semantic.success}
+                  backgroundColor={c().surfaceRaised}
+                  padding={1}
+                >
+                  <text fg={ui.theme().semantic.success}>
+                    <strong>One-Time Pairing Code (copied to clipboard):</strong>
+                  </text>
+                  <text fg={c().text}>{cred()}</text>
+                </box>
+              )}
+            </Show>
+
+            <text fg={c().textMuted}>
+              <strong>{`Client Sessions (${accessSnapshot()?.clientSessions.length ?? 0})`}</strong>
+            </text>
+            <For each={accessSnapshot()?.clientSessions ?? []}>
+              {(sess, idx) => (
+                <box
+                  flexDirection="row"
+                  justifyContent="space-between"
+                  paddingLeft={1}
+                  paddingRight={1}
+                  backgroundColor={selectedIdx() === idx() ? c().sidebarRowActive : c().surfaceRaised}
+                  border={true}
+                  borderStyle="rounded"
+                  borderColor={selectedIdx() === idx() ? c().accent : c().border}
+                  onMouseDown={() => setSelectedIdx(idx())}
+                >
+                  <text fg={c().text}>
+                    {`${sess.client.label ?? sess.subject} (${sess.method})${sess.current ? " · this session" : ""}`}
+                  </text>
+                  <text fg={sess.connected ? ui.theme().semantic.success : c().textMuted}>
+                    {sess.connected ? "● online" : "○ idle"}
+                  </text>
+                </box>
+              )}
+            </For>
+
+            <Show when={(accessSnapshot()?.pairingLinks.length ?? 0) > 0}>
+              <text fg={c().textMuted}>
+                <strong>{`Active Pairing Links (${accessSnapshot()!.pairingLinks.length})`}</strong>
+              </text>
+              <For each={accessSnapshot()!.pairingLinks}>
+                {(link) => (
+                  <text fg={c().textMuted}>
+                    {`• ${truncateText(link.label ?? link.subject, 32)} (${link.id.slice(0, 8)})`}
+                  </text>
+                )}
+              </For>
+            </Show>
+          </Show>
+        </box>
+      </scrollbox>
+
+      <KeyHintsBar
+        hints={[
+          { key: "1/2/3", label: "Tab" },
+          { key: "a", label: "Pair Server" },
+          { key: "l", label: "Link Peer" },
+          { key: "g", label: "Mint Code" },
+          { key: "r/e/x", label: "Retry / Toggle / Revoke" },
+        ]}
+      />
+
+      <Show when={props.standalone}>
+        <ToastStack />
+      </Show>
+    </box>
+  );
+}

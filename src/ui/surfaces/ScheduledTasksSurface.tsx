@@ -1,0 +1,440 @@
+import { useKeyboard } from "@opentui/solid";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import {
+  reportedScheduledRunStatus,
+  type ScheduledTask,
+  type ScheduledTaskSchedule,
+} from "@t3tools/contracts";
+import { AsyncResult } from "effect/reactivity";
+import { For, Show, createMemo, createSignal } from "solid-js";
+import { useDynamicAtom } from "../../runtime/solidBridge.ts";
+import { formatRelativeTime, truncateText, useGlobalShortcuts, useT3Ui } from "../context.tsx";
+import { KeyHintsBar, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
+
+function formatSchedule(schedule: ScheduledTaskSchedule): string {
+  switch (schedule.type) {
+    case "interval": {
+      const mins = Math.round(schedule.everyMs / 60_000);
+      if (mins >= 60 && mins % 60 === 0) return `every ${mins / 60}h`;
+      return `every ${mins}m`;
+    }
+    case "fixed_time": {
+      const days = schedule.weekdays?.length ? ` (${schedule.weekdays.length}d/wk)` : " daily";
+      return `at ${schedule.timeOfDay}${days}`;
+    }
+    case "once":
+      return `once ${schedule.runAt.slice(0, 16)}`;
+    case "webhook":
+      return "webhook trigger";
+  }
+}
+
+export function ScheduledTasksSurface(props: {
+  readonly focused?: boolean;
+  readonly standalone?: boolean;
+}) {
+  const ui = useT3Ui();
+  const c = () => ui.theme().colors;
+  const isFocused = () => props.standalone || props.focused === true;
+
+  const [selectedIdx, setSelectedIdx] = createSignal(0);
+  const [createOpen, setCreateOpen] = createSignal(false);
+  const [createField, setCreateField] = createSignal<"title" | "schedule" | "prompt">("title");
+  const [newTitle, setNewTitle] = createSignal("");
+  const [newSchedule, setNewSchedule] = createSignal("60m");
+  const [newPrompt, setNewPrompt] = createSignal("");
+
+  if (props.standalone) {
+    useGlobalShortcuts({ inEditor: () => createOpen() });
+  }
+
+  const envId = () => ui.primaryEnvId();
+
+  const tasksRes = useDynamicAtom(
+    ui.runtime.registry,
+    () => {
+      const e = envId();
+      if (!e) return null;
+      return ui.runtime.atoms.server.scheduledTasksLive({ environmentId: e, input: {} });
+    },
+    AsyncResult.initial(),
+  );
+
+  const tasks = createMemo<ReadonlyArray<ScheduledTask>>(() => {
+    const r = tasksRes();
+    return r._tag === "Success" ? r.value.tasks : [];
+  });
+
+  const selectedTask = () => tasks()[selectedIdx()] ?? null;
+
+  const toggleEnabled = async (task: ScheduledTask) => {
+    const e = envId();
+    if (!e) return;
+    await runAtomCommand(ui.runtime.registry, ui.runtime.atoms.server.setScheduledTaskEnabled, {
+      environmentId: e,
+      input: { id: task.id, enabled: !task.enabled },
+    });
+    ui.appState.pushToast(
+      `${task.enabled ? "Paused" : "Enabled"} task "${task.title}"`,
+      "success",
+    );
+  };
+
+  const runNow = async (task: ScheduledTask) => {
+    const e = envId();
+    if (!e) return;
+    await runAtomCommand(ui.runtime.registry, ui.runtime.atoms.server.runScheduledTaskNow, {
+      environmentId: e,
+      input: { id: task.id },
+    });
+    ui.appState.pushToast(`Triggered "${task.title}"`, "success");
+  };
+
+  const deleteTask = (task: ScheduledTask) => {
+    const e = envId();
+    if (!e) return;
+    ui.appState.setOverlay({
+      kind: "confirm",
+      title: "Delete Scheduled Task",
+      message: `Permanently delete scheduled task "${task.title}"?`,
+      confirmLabel: "Delete",
+      onConfirm: () => {
+        void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.server.deleteScheduledTask, {
+          environmentId: e,
+          input: { id: task.id },
+        });
+        ui.appState.pushToast(`Deleted task "${task.title}"`, "info");
+      },
+    });
+  };
+
+  const submitCreate = async () => {
+    const e = envId();
+    const project = ui.activeProject()?.project ?? ui.allProjects()[0]?.project;
+    const cfg = ui.activeServerConfig();
+    const title = newTitle().trim();
+    const prompt = newPrompt().trim();
+    const schedStr = newSchedule().trim();
+    if (!e || !project || !title || !prompt) {
+      ui.appState.pushToast("Provide title, prompt, and have an active project", "warning");
+      return;
+    }
+
+    const firstProvider = cfg?.providers.find((p) => p.enabled && p.models.length > 0);
+    if (!firstProvider) {
+      ui.appState.pushToast("No enabled provider available for scheduled task", "warning");
+      return;
+    }
+
+    const timeMatch = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(schedStr);
+    const intervalMatch = /^(\d+)\s*(m|min|h|hr)?$/i.exec(schedStr);
+    const schedule = timeMatch
+      ? ({ type: "fixed_time", timeOfDay: schedStr } as const)
+      : ({
+          type: "interval",
+          everyMs: Math.max(
+            60_000,
+            (intervalMatch ? Number(intervalMatch[1]) : 60) *
+              (intervalMatch?.[2]?.toLowerCase().startsWith("h") ? 3_600_000 : 60_000),
+          ),
+        } as const);
+
+    const modelId =
+      ui.appState.selectedModel() ??
+      firstProvider.models[0]?.slug ??
+      "default";
+
+    await runAtomCommand(ui.runtime.registry, ui.runtime.atoms.server.upsertScheduledTask, {
+      environmentId: e,
+      input: {
+        title,
+        prompt,
+        enabled: true,
+        schedule,
+        projectId: project.id,
+        workspaceStrategy: { type: "root" },
+        modelSelection: {
+          instanceId: firstProvider.instanceId,
+          model: modelId,
+        },
+        runtimeMode: ui.appState.runtimeMode(),
+        interactionMode: ui.appState.interactionMode(),
+      },
+    });
+
+    setCreateOpen(false);
+    setNewTitle("");
+    setNewPrompt("");
+    ui.appState.pushToast(`Created scheduled task "${title}"`, "success");
+  };
+
+  useKeyboard((key) => {
+    if (!isFocused() || ui.appState.overlay().kind !== "none") return;
+
+    if (createOpen()) {
+      if (key.name === "escape") {
+        key.preventDefault();
+        setCreateOpen(false);
+      } else if (key.name === "tab") {
+        key.preventDefault();
+        setCreateField((f) => (f === "title" ? "schedule" : f === "schedule" ? "prompt" : "title"));
+      } else if (key.name === "return" && createField() === "prompt") {
+        key.preventDefault();
+        void submitCreate();
+      }
+      return;
+    }
+
+    const list = tasks();
+    if (key.name === "down" || key.name === "j") {
+      if (list.length > 0) setSelectedIdx((i) => Math.min(list.length - 1, i + 1));
+    } else if (key.name === "up" || key.name === "k") {
+      setSelectedIdx((i) => Math.max(0, i - 1));
+    } else if (key.name === "n") {
+      key.preventDefault();
+      setCreateField("title");
+      setCreateOpen(true);
+    } else if ((key.name === "e" || key.name === "space") && selectedTask()) {
+      key.preventDefault();
+      void toggleEnabled(selectedTask()!);
+    } else if ((key.name === "r" || key.name === "return") && selectedTask()) {
+      key.preventDefault();
+      void runNow(selectedTask()!);
+    } else if (key.name === "d" && selectedTask()) {
+      key.preventDefault();
+      deleteTask(selectedTask()!);
+    } else if (key.name === "t" && selectedTask()?.threadId && envId()) {
+      key.preventDefault();
+      ui.appState.selectThread(envId()!, selectedTask()!.threadId!);
+      void ui.surfaceManager.openSurface("thread");
+    }
+  });
+
+  const statusColor = (task: ScheduledTask) => {
+    const st = reportedScheduledRunStatus(task);
+    if (st === "succeeded") return ui.theme().semantic.success;
+    if (st === "failed") return c().error;
+    if (st === "running" || st === "queued") return ui.theme().semantic.info;
+    return c().textMuted;
+  };
+
+  const projectTitle = (projectId: string) =>
+    ui.allProjects().find((p) => p.project.id === projectId)?.project.title ?? projectId;
+
+  return (
+    <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>
+      <SurfaceHeader
+        title="Scheduled Tasks"
+        subtitle={`${tasks().length} task(s)`}
+        active={isFocused()}
+        right={
+          <text fg={c().accent} onMouseDown={() => setCreateOpen(true)}>
+            [n:New Task]
+          </text>
+        }
+      />
+
+      {/* Inline Create Task Form */}
+      <Show when={createOpen()}>
+        <box
+          flexDirection="column"
+          padding={1}
+          gap={1}
+          backgroundColor={c().surfaceOverlay}
+          border={["bottom"]}
+          borderColor={c().accent}
+        >
+          <text fg={c().accent}>
+            <strong>New Scheduled Task</strong> (Tab cycles fields · Enter on Prompt saves · Esc cancels)
+          </text>
+          <box flexDirection="row" gap={1}>
+            <text fg={createField() === "title" ? c().accent : c().textMuted}>Title:   </text>
+            <input
+              focused={createField() === "title"}
+              value={newTitle()}
+              onInput={(v) => setNewTitle(v)}
+              placeholder="Daily dependency audit"
+              width="100%"
+              textColor={c().text}
+              backgroundColor={c().surface}
+            />
+          </box>
+          <box flexDirection="row" gap={1}>
+            <text fg={createField() === "schedule" ? c().accent : c().textMuted}>Schedule:</text>
+            <input
+              focused={createField() === "schedule"}
+              value={newSchedule()}
+              onInput={(v) => setNewSchedule(v)}
+              placeholder="60m, 4h, or 09:00"
+              width="100%"
+              textColor={c().text}
+              backgroundColor={c().surface}
+            />
+          </box>
+          <box flexDirection="row" gap={1}>
+            <text fg={createField() === "prompt" ? c().accent : c().textMuted}>Prompt:  </text>
+            <input
+              focused={createField() === "prompt"}
+              value={newPrompt()}
+              onInput={(v) => setNewPrompt(v)}
+              placeholder="Check outdated packages and summarize…"
+              width="100%"
+              textColor={c().text}
+              backgroundColor={c().surface}
+            />
+          </box>
+        </box>
+      </Show>
+
+      <box flexDirection="row" flexGrow={1} width="100%">
+        {/* Task List */}
+        <box
+          flexDirection="column"
+          width={38}
+          height="100%"
+          border={["right"]}
+          borderColor={c().border}
+          backgroundColor={c().sidebar}
+        >
+          <scrollbox flexGrow={1} width="100%">
+            <Show
+              when={tasks().length > 0}
+              fallback={
+                <box padding={1}>
+                  <text fg={c().textMuted}>
+                    {tasksRes()._tag === "Initial"
+                      ? "Loading scheduled tasks…"
+                      : "No scheduled tasks configured. Press `n` to create one."}
+                  </text>
+                </box>
+              }
+            >
+              <For each={tasks()}>
+                {(task, idx) => {
+                  const active = () => selectedIdx() === idx();
+                  return (
+                    <box
+                      flexDirection="column"
+                      paddingLeft={1}
+                      paddingRight={1}
+                      backgroundColor={active() ? c().sidebarRowActive : undefined}
+                      onMouseDown={() => setSelectedIdx(idx())}
+                    >
+                      <box flexDirection="row" justifyContent="space-between">
+                        <text fg={task.enabled ? c().text : c().textMuted}>
+                          <strong>{`${task.enabled ? "●" : "○"} ${truncateText(task.title, 26)}`}</strong>
+                        </text>
+                        <text fg={statusColor(task)}>{reportedScheduledRunStatus(task)}</text>
+                      </box>
+                      <text fg={c().sidebarMutedForeground}>
+                        {`${formatSchedule(task.schedule)} · ${task.runCount} runs`}
+                      </text>
+                    </box>
+                  );
+                }}
+              </For>
+            </Show>
+          </scrollbox>
+        </box>
+
+        {/* Task Detail */}
+        <scrollbox flexGrow={1} height="100%" scrollbarOptions={{ visible: true }}>
+          <Show
+            when={selectedTask()}
+            fallback={
+              <box padding={2}>
+                <text fg={c().textMuted}>Select a scheduled task to inspect or run it.</text>
+              </box>
+            }
+          >
+            {(task) => (
+              <box flexDirection="column" padding={1} gap={1}>
+                <box flexDirection="row" justifyContent="space-between">
+                  <text fg={c().text}>
+                    <strong>{task().title}</strong>
+                  </text>
+                  <box flexDirection="row" gap={2}>
+                    <text fg={c().accent} onMouseDown={() => void toggleEnabled(task())}>
+                      {task().enabled ? "[e:Pause]" : "[e:Enable]"}
+                    </text>
+                    <text fg={ui.theme().semantic.success} onMouseDown={() => void runNow(task())}>
+                      [r:Run Now]
+                    </text>
+                    <text fg={c().error} onMouseDown={() => deleteTask(task())}>
+                      [d:Delete]
+                    </text>
+                  </box>
+                </box>
+
+                <text fg={c().textMuted}>
+                  {`Schedule: ${formatSchedule(task().schedule)} · Project: ${projectTitle(task().projectId)}`}
+                </text>
+                <text fg={c().textMuted}>
+                  {`Model: ${task().modelSelection.instanceId}/${task().modelSelection.model} · Mode: ${task().runtimeMode} · Runs: ${task().runCount}`}
+                </text>
+                <text fg={c().textMuted}>
+                  {`Next: ${task().nextRunAt ? formatRelativeTime(task().nextRunAt!) : "—"} · Last: ${task().lastRunAt ? formatRelativeTime(task().lastRunAt!) : "never"} (${reportedScheduledRunStatus(task())})`}
+                </text>
+
+                <Show when={task().threadId}>
+                  <text
+                    fg={c().accent}
+                    onMouseDown={() => {
+                      const e = envId();
+                      if (e && task().threadId) {
+                        ui.appState.selectThread(e, task().threadId!);
+                        void ui.surfaceManager.openSurface("thread");
+                      }
+                    }}
+                  >
+                    <strong>{`[t: Open Bound Thread ${task().threadId!.slice(0, 12)}]`}</strong>
+                  </text>
+                </Show>
+
+                <Show when={task().lastRunError}>
+                  <box
+                    border={true}
+                    borderStyle="rounded"
+                    borderColor={c().error}
+                    paddingLeft={1}
+                    paddingRight={1}
+                  >
+                    <text fg={c().error}>{`Last Error: ${task().lastRunError}`}</text>
+                  </box>
+                </Show>
+
+                <box
+                  flexDirection="column"
+                  border={true}
+                  borderStyle="rounded"
+                  borderColor={c().border}
+                  padding={1}
+                >
+                  <text fg={c().textMuted}>
+                    <strong>Prompt</strong>
+                  </text>
+                  <markdown content={task().prompt} syntaxStyle={ui.syntaxStyle()} conceal={false} />
+                </box>
+              </box>
+            )}
+          </Show>
+        </scrollbox>
+      </box>
+
+      <KeyHintsBar
+        hints={[
+          { key: "j/k", label: "Select" },
+          { key: "e", label: "Enable/Pause" },
+          { key: "r", label: "Run Now" },
+          { key: "n", label: "New Task" },
+          { key: "d", label: "Delete" },
+          { key: "t", label: "Thread" },
+        ]}
+      />
+
+      <Show when={props.standalone}>
+        <ToastStack />
+      </Show>
+    </box>
+  );
+}
