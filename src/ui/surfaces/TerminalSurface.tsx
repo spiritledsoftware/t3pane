@@ -1,4 +1,4 @@
-import { StyledText } from "@opentui/core";
+import { StyledText, type TextRenderable } from "@opentui/core";
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { ThreadId } from "@t3tools/contracts";
@@ -143,6 +143,8 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
     }
   });
 
+  let screenTextRef: TextRenderable | undefined;
+
   const styledScreen = createMemo<StyledText>(() => {
     void renderTick();
     const theme = ui.theme();
@@ -154,6 +156,14 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
       light: theme.appearance === "light",
       showCursor: isFocused(),
     });
+  });
+
+  // Assign StyledText directly on the TextRenderable so @opentui/solid doesn't coerce it to "[object Object]"
+  createEffect(() => {
+    const st = styledScreen();
+    if (screenTextRef) {
+      screenTextRef.content = st;
+    }
   });
 
   const writeToPty = (data: string) => {
@@ -314,7 +324,13 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
           when={termAttachRes()._tag !== "Failure"}
           fallback={<text fg={c().error}>Terminal connection failed.</text>}
         >
-          <text content={styledScreen()} wrapMode="none" />
+          <text
+            ref={(el) => {
+              screenTextRef = el;
+              el.content = styledScreen();
+            }}
+            wrapMode="none"
+          />
         </Show>
       </box>
 

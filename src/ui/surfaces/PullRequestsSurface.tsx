@@ -217,8 +217,11 @@ export function PullRequestsSurface(props: {
   });
 
   const activeDiffFile = () => parsedFiles()[diffFileIdx()] ?? null;
+  const activeDiffLines = createMemo(() =>
+    (activeDiffFile()?.lines ?? []).filter((l) => l.kind !== "meta"),
+  );
   const activeDiffLine = (): ParsedPatchLine | null =>
-    activeDiffFile()?.lines[diffLineIdx()] ?? null;
+    activeDiffLines()[diffLineIdx()] ?? null;
 
   const prRef = () => {
     const pr = selectedPr();
@@ -452,8 +455,8 @@ export function PullRequestsSurface(props: {
     const list = items();
     if (key.name === "down" || key.name === "j") {
       key.preventDefault();
-      if (detailTab() === "diff" && activeDiffFile()) {
-        setDiffLineIdx((i) => Math.min(activeDiffFile()!.lines.length - 1, i + 1));
+      if (detailTab() === "diff" && activeDiffLines().length > 0) {
+        setDiffLineIdx((i) => Math.min(activeDiffLines().length - 1, i + 1));
       } else if (detailTab() === "timeline" && (activity()?.reviewThreads.length ?? 0) > 0 && key.shift) {
         setSelectedThreadIdx((i) => Math.min(activity()!.reviewThreads.length - 1, i + 1));
       } else if (list.length > 0) {
@@ -461,7 +464,7 @@ export function PullRequestsSurface(props: {
       }
     } else if (key.name === "up" || key.name === "k") {
       key.preventDefault();
-      if (detailTab() === "diff" && activeDiffFile()) {
+      if (detailTab() === "diff" && activeDiffLines().length > 0) {
         setDiffLineIdx((i) => Math.max(0, i - 1));
       } else if (detailTab() === "timeline" && (activity()?.reviewThreads.length ?? 0) > 0 && key.shift) {
         setSelectedThreadIdx((i) => Math.max(0, i - 1));
@@ -632,7 +635,7 @@ export function PullRequestsSurface(props: {
         {/* Left PR List */}
         <box
           flexDirection="column"
-          width={36}
+          width={30}
           height="100%"
           border={["right"]}
           borderColor={c().border}
@@ -663,9 +666,9 @@ export function PullRequestsSurface(props: {
                       backgroundColor={active() ? c().sidebarRowActive : undefined}
                       onMouseDown={() => setSelectedIdx(idx())}
                     >
-                      <box flexDirection="row" justifyContent="space-between">
-                        <text fg={stateColor(pr.state)} wrapMode="none">
-                          <strong>{`#${pr.number} ${truncateText(pr.title, 22)}`}</strong>
+                      <box flexDirection="row" justifyContent="space-between" gap={1}>
+                        <text fg={stateColor(pr.state)} wrapMode="none" flexShrink={1}>
+                          <strong>{`#${pr.number} ${truncateText(pr.title, 17)}`}</strong>
                         </text>
                         <text fg={c().textMuted} flexShrink={0}>
                           {formatRelativeTime(pr.updatedAt)}
@@ -673,7 +676,7 @@ export function PullRequestsSurface(props: {
                       </box>
                       <box flexDirection="row" justifyContent="space-between">
                         <text fg={c().sidebarMutedForeground} wrapMode="none">
-                          {truncateText(`${pr.repository} · @${pr.author?.login ?? "unknown"}`, 26)}
+                          {truncateText(`${pr.repository} · @${pr.author?.login ?? "unknown"}`, 22)}
                         </text>
                         <Show when={pr.stack}>
                           {(st) => (
@@ -715,56 +718,50 @@ export function PullRequestsSurface(props: {
                   border={["bottom"]}
                   borderColor={c().border}
                 >
-                  <box flexDirection="row" justifyContent="space-between">
+                  <box flexDirection="row" justifyContent="space-between" gap={1} overflow="hidden">
                     <text fg={c().text} wrapMode="none" flexShrink={1}>
-                      <strong>{`#${pr().number} ${truncateText(pr().title, 64)}`}</strong>
+                      <strong>{`#${pr().number} ${truncateText(pr().title, 48)}`}</strong>
                     </text>
                     <box flexDirection="row" gap={1} flexShrink={0}>
                       <Show when={pr().isDraft}>
                         <text fg={c().textMuted}>[DRAFT]</text>
                       </Show>
-                      <text fg={stateColor(pr().state)}>{pr().state.toUpperCase()}</text>
+                      <text fg={stateColor(pr().state)}>{` ${pr().state.toUpperCase()}`}</text>
                     </box>
                   </box>
-                  <box flexDirection="row" justifyContent="space-between">
+                  <box flexDirection="row" justifyContent="space-between" gap={1} overflow="hidden">
                     <box flexDirection="row" gap={1} flexShrink={0}>
                       <text
                         fg={detailTab() === "summary" ? c().accent : c().textMuted}
                         onMouseDown={() => setDetailTab("summary")}
                       >
-                        [1:Summary]
+                        [1:Info]
                       </text>
                       <text
                         fg={detailTab() === "timeline" ? c().accent : c().textMuted}
                         onMouseDown={() => setDetailTab("timeline")}
                       >
-                        [2:Timeline]
+                        [2:Feed]
                       </text>
                       <text
                         fg={detailTab() === "diff" ? c().accent : c().textMuted}
                         onMouseDown={() => setDetailTab("diff")}
                       >
-                        {`[3:Diff${draftComments().length > 0 ? ` (${draftComments().length})` : ""}]`}
+                        {`[3:Diff${draftComments().length > 0 ? `(${draftComments().length})` : ""}]`}
                       </text>
                       <text
                         fg={detailTab() === "guide" ? c().accent : c().textMuted}
                         onMouseDown={() => setDetailTab("guide")}
                       >
-                        [4:AI Guide]
+                        [4:AI]
                       </text>
                     </box>
                     <box flexDirection="row" gap={1} flexShrink={0}>
-                      <text fg={c().accent} onMouseDown={() => setActionsMenuOpen((v) => !v)}>
-                        [a:Actions]
+                      <text fg={c().accent} wrapMode="none" onMouseDown={() => setActionsMenuOpen((v) => !v)}>
+                        [a:Act]
                       </text>
-                      <text fg={ui.theme().semantic.success} onMouseDown={() => setReviewSubmitOpen(true)}>
-                        {`[S:Review${draftComments().length > 0 ? ` (${draftComments().length})` : ""}]`}
-                      </text>
-                      <text fg={c().accent} onMouseDown={() => setCommentOpen(true)}>
-                        [c:Comment]
-                      </text>
-                      <text fg={c().textMuted} onMouseDown={() => ui.openExternalUrl(pr().url)}>
-                        [o:Web]
+                      <text fg={ui.theme().semantic.success} wrapMode="none" onMouseDown={() => setReviewSubmitOpen(true)}>
+                        [S]
                       </text>
                     </box>
                   </box>
@@ -774,36 +771,45 @@ export function PullRequestsSurface(props: {
                 <Show when={actionsMenuOpen()}>
                   <box
                     flexDirection="row"
-                    gap={2}
+                    gap={1}
+                    height={2}
                     flexShrink={0}
                     paddingLeft={1}
                     paddingRight={1}
                     backgroundColor={c().surfaceOverlay}
                     border={["bottom"]}
                     borderColor={c().accent}
+                    overflow="hidden"
                   >
-                    <text fg={c().textMuted}>Actions:</text>
                     <Show when={pr().state === "open"}>
                       <text
                         fg={ui.theme().semantic.success}
+                        flexShrink={0}
+                        wrapMode="none"
                         onMouseDown={() => void runPrAction("merge", preferredMergeMethod())}
                       >
-                        {`[Merge (${preferredMergeMethod()})]`}
+                        {`[Merge:${preferredMergeMethod()}]`}
                       </text>
                       <text
                         fg={c().accent}
+                        flexShrink={0}
+                        wrapMode="none"
                         onMouseDown={() => void runPrAction(pr().isDraft ? "ready" : "draft")}
                       >
-                        {pr().isDraft ? "[Mark Ready]" : "[Convert Draft]"}
+                        {pr().isDraft ? "[Ready]" : "[Draft]"}
                       </text>
                       <text
                         fg={c().accent}
+                        flexShrink={0}
+                        wrapMode="none"
                         onMouseDown={() => void runPrAction("update-branch")}
                       >
-                        [Update Branch]
+                        [Sync]
                       </text>
                       <text
                         fg={c().textMuted}
+                        flexShrink={0}
+                        wrapMode="none"
                         onMouseDown={() =>
                           void runPrAction(
                             detail()?.autoMergeEnabled ? "disable-auto-merge" : "enable-auto-merge",
@@ -811,14 +817,24 @@ export function PullRequestsSurface(props: {
                           )
                         }
                       >
-                        {detail()?.autoMergeEnabled ? "[Cancel Auto-Merge]" : "[Auto-Merge]"}
+                        {detail()?.autoMergeEnabled ? "[NoAuto]" : "[Auto]"}
                       </text>
-                      <text fg={c().error} onMouseDown={() => void runPrAction("close")}>
-                        [Close PR]
+                      <text
+                        fg={c().error}
+                        flexShrink={0}
+                        wrapMode="none"
+                        onMouseDown={() => void runPrAction("close")}
+                      >
+                        [Close]
                       </text>
                     </Show>
                     <Show when={pr().state === "closed"}>
-                      <text fg={ui.theme().semantic.success} onMouseDown={() => void runPrAction("reopen")}>
+                      <text
+                        fg={ui.theme().semantic.success}
+                        flexShrink={0}
+                        wrapMode="none"
+                        onMouseDown={() => void runPrAction("reopen")}
+                      >
                         [Reopen PR]
                       </text>
                     </Show>
@@ -1116,31 +1132,61 @@ export function PullRequestsSurface(props: {
                           </text>
                         }
                       >
-                        {/* File Strip */}
-                        <box flexDirection="row" gap={1} overflow="hidden">
-                          <For each={parsedFiles().slice(0, 8)}>
-                            {(f, idx) => (
-                              <text
-                                fg={diffFileIdx() === idx() ? c().accent : c().textMuted}
-                                onMouseDown={() => {
-                                  setDiffFileIdx(idx());
-                                  setDiffLineIdx(0);
-                                }}
-                              >
-                                {`[${truncateText(f.path.split("/").pop() ?? f.path, 18)} +${f.insertions}/-${f.deletions}]`}
+                        {/* Compact Single-Line File Selector Strip (never wraps even at 80 cols) */}
+                        <Show when={activeDiffFile()}>
+                          {(file) => (
+                            <box
+                              flexDirection="row"
+                              justifyContent="space-between"
+                              height={1}
+                              flexShrink={0}
+                              paddingLeft={1}
+                              paddingRight={1}
+                              backgroundColor={c().surfaceRaised}
+                              overflow="hidden"
+                            >
+                              <text fg={c().accent} wrapMode="none" flexShrink={1}>
+                                <strong>
+                                  {`File ${diffFileIdx() + 1}/${parsedFiles().length}: ${truncateText(file().path, 36)}`}
+                                </strong>
                               </text>
-                            )}
-                          </For>
-                        </box>
+                              <box flexDirection="row" gap={1} flexShrink={0}>
+                                <text fg={ui.theme().semantic.success} wrapMode="none">
+                                  {`+${file().insertions}`}
+                                </text>
+                                <text fg={c().error} wrapMode="none">
+                                  {`-${file().deletions}`}
+                                </text>
+                                <text
+                                  fg={c().textMuted}
+                                  wrapMode="none"
+                                  onMouseDown={() => {
+                                    setDiffFileIdx((i) => Math.max(0, i - 1));
+                                    setDiffLineIdx(0);
+                                  }}
+                                >
+                                  [◀]
+                                </text>
+                                <text
+                                  fg={c().textMuted}
+                                  wrapMode="none"
+                                  onMouseDown={() => {
+                                    setDiffFileIdx((i) => Math.min(parsedFiles().length - 1, i + 1));
+                                    setDiffLineIdx(0);
+                                  }}
+                                >
+                                  [▶]
+                                </text>
+                              </box>
+                            </box>
+                          )}
+                        </Show>
 
                         {/* Line-Addressable Interactive Patch View */}
                         <Show when={activeDiffFile()}>
                           {(file) => (
                             <box flexDirection="column" width="100%">
-                              <text fg={c().textMuted}>
-                                {`${file().path} · [ / ] prev/next file · j/k move line · i inline comment · S submit review`}
-                              </text>
-                              <For each={file().lines.slice(0, 260)}>
+                              <For each={activeDiffLines().slice(0, 260)}>
                                 {(line, idx) => {
                                   const selected = () => diffLineIdx() === idx();
                                   const bg = () =>

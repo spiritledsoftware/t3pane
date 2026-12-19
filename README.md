@@ -12,12 +12,12 @@ Full-parity terminal UI for [T3 Code](https://github.com/pingdotgg/t3code) built
 - **Single-Pane Fallback:** Run `t3tui --single` (or launch in any plain terminal) for a full 3-column `[Sidebar | Main View | Right Panel / Details Rail]` workspace with in-pane modal overlays.
 - **Single Daemon, Multi-Renderer Topology:** One warm background daemon holds the single `@t3tools/client-runtime` `AtomRegistry` and mounts one isolated `@opentui/solid` `CliRenderer` per active surface. Each native pane runs a thin `t3tui attach --surface <id>` raw TTY socket client (~70ms cold start, zero `effect`/`opentui` imports on the attach hot path).
 - **Full Stock T3 Code Workspace Parity:**
-  - **Sidebar:** Environments, Inbox shelves (`Working` / `Snoozed` / `Settled`) + project-folder ("Boring Sidebar") toggle, thread groups, pinning, snoozing, settling, inline rename, quick-jump (`1`–`9`), search, and linked PR badges.
-  - **Thread View & Composer:** Live streaming Markdown, collapsible reasoning & work-log groups, tool calls, subagent trees with **Open in Split Pane**, checkpoints with revert/undo, proposed plans, inline `@`-mentions & `/` slash commands, model/effort/permission/worktree/base-branch controls, prompt stash, queued message steer/cancel, and interactive approval / `ask_question` / masked secret-request cards.
-  - **Diffs & Files:** Branch / uncommitted / turn-checkpoint unified & split syntax-highlighted diffs, git stage/unstage/commit/push/pull, workspace file browser, content search, and syntax-highlighted file preview.
-  - **Pull Requests & Issues:** List/filter PRs & Linear/Jira/GitHub issues, inspect checks/timeline/diff, comment, approve, link PR to thread, and launch threads from issues.
-  - **Terminal & Preview:** Spawns a native shell pane in the thread's worktree on local split sessions, or renders T3's server-backed PTY (`TerminalSurface`) in `--single` / remote environments; previews active browser sessions and renders viewed screenshots inline (Kitty graphics with halfblock fallback).
-  - **App-Wide Views:** Command Palette (`Ctrl+K`), Usage & Quotas (`Cost` / `Tokens` / `Limits` with live quota meters), Workflows, Scheduled Tasks, Connections / Remote Pairing / Peer Links / Client Access, and full multi-section Settings with stock T3 Code dark & light themes.
+  - **Sidebar:** Live multi-environment aggregation across all connected servers (with per-env filter `e` & badges), Inbox shelves (`Working` / `Snoozed` / `Settled`) + project-folder ("Boring Sidebar") toggle, thread groups, pinning, snoozing, settling, inline rename, quick-jump (`1`–`9`), search, and linked PR badges.
+  - **Thread View & Composer:** Live streaming Markdown, collapsible reasoning & work-log groups, tool calls, subagent trees with **Open in Split Pane**, checkpoints with revert/undo, proposed plans, inline `@`-mentions & `/` slash commands, active-provider-first model/effort/permission/worktree/base-branch controls, prompt stash, queued message steer/cancel, and interactive approval / `ask_question` / masked secret-request cards.
+  - **Diffs, Git Worktrees, & Files:** Branch / uncommitted / turn-checkpoint unified & split syntax-highlighted diffs, git stage/unstage/commit/push/pull, built-in **Git Worktree & Branch Manager** (`b` drawer: list worktrees, create branch, create worktree, safely remove worktree), workspace file browser, content search, and syntax-highlighted file preview.
+  - **Pull Requests & Issues:** List/filter PRs & Linear/Jira/GitHub issues, inspect CI checks, review threads (inline reply & resolve/reopen), **line-addressable inline review drafts & full Submit Review** (`approve` / `request-changes` / `comment`), PR lifecycle actions (`merge`, `ready`/`draft`, `sync`, `auto-merge`, `close`/`reopen`), stack badges, **AI Review Guides**, link PR to thread, and launch threads from issues.
+  - **Terminal & Preview:** Spawns a native shell pane in the thread's worktree on local split sessions, or renders a **full VT100/xterm-256color/truecolor server-backed PTY** (`@xterm/headless` cell grid with live colors, block cursor, scrollback, multi-tab support, and direct key forwarding) in `--single` / remote environments; previews active browser sessions and renders viewed screenshots inline (Kitty graphics with halfblock fallback).
+  - **App-Wide Views:** Command Palette (`Ctrl+K`), Usage & Quotas (`Cost` / `Tokens` / `Limits` with live quota meters), Workflows, Scheduled Tasks, Connections / Remote Pairing / Peer Links / Client Access, and full keyboard-driven **server-persisted Settings** (syncing General/Chat/Threads/Diffs/Worktrees/MCP servers/Projects & Scripts to the T3 server, stock + server themes with live color swatches, and interactive keybinding rebinding).
 
 ---
 
@@ -154,5 +154,8 @@ bun test tests/mux.test.ts
 bun test tests/storage.test.ts
 bun test tests/theme.test.ts
 bun test tests/keybindings.test.ts
+bun test tests/multi-env.test.ts
+bun test tests/terminal-vt.test.ts
+bun test tests/pr-diff-parser.test.ts
 bun test tests/daemon.test.ts
 ```

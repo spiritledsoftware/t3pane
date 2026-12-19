@@ -714,6 +714,7 @@ export function SettingsSurface(props: {
       <box
         flexDirection="row"
         justifyContent="space-between"
+        gap={2}
         paddingLeft={1}
         paddingRight={1}
         backgroundColor={selected() ? c().sidebarRowActive : c().surfaceRaised}
@@ -726,20 +727,22 @@ export function SettingsSurface(props: {
           p.onActivate();
         }}
       >
-        <box flexDirection="column" flexShrink={1}>
+        <box flexDirection="column" flexShrink={1} overflow="hidden">
           <box flexDirection="row" gap={1}>
-            <text fg={selected() ? c().accent : c().text}>
+            <text fg={selected() ? c().accent : c().text} wrapMode="none">
               {`${selected() ? "▸ " : "  "}${p.label}`}
             </text>
             <Show when={p.badge}>
-              <text fg={c().textMuted}>{`(${p.badge})`}</text>
+              <text fg={c().textMuted} flexShrink={0} wrapMode="none">
+                {`(${p.badge})`}
+              </text>
             </Show>
           </box>
           <Show when={p.detail}>
             <text fg={c().textMuted}>{`  ${p.detail}`}</text>
           </Show>
         </box>
-        <text fg={p.valueColor ?? c().accent} flexShrink={0}>
+        <text fg={p.valueColor ?? c().accent} flexShrink={0} wrapMode="none">
           <strong>{p.valueText}</strong>
         </text>
       </box>
@@ -843,7 +846,7 @@ export function SettingsSurface(props: {
           verticalScrollbarOptions={{ visible: true }}
           onMouseDown={() => setPaneFocus("content")}
         >
-          <box flexDirection="column" padding={1} gap={1}>
+          <box flexDirection="column" padding={1} gap={0}>
             <Switch>
               {/* GENERAL */}
               <Match when={section() === "general"}>
@@ -938,8 +941,8 @@ export function SettingsSurface(props: {
                         }}
                       >
                         <box flexDirection="row" gap={1}>
-                          <text fg={active() ? c().accent : c().text}>
-                            {`${active() ? "● " : "○ "}${t.label}`}
+                          <text fg={focusedRow() || active() ? c().accent : c().text}>
+                            {`${focusedRow() ? "▸ " : "  "}${active() ? "● " : "○ "}${t.label}`}
                           </text>
                           <text fg={preview().colors.accent}>██</text>
                           <text fg={preview().colors.sidebar}>██</text>

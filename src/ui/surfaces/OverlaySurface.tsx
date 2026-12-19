@@ -202,9 +202,21 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
     }
 
     if (m.kind === "model-picker") {
-      const providers = ui.activeServerConfig()?.providers ?? [];
+      const currentInstance =
+        ui.appState.selectedProvider() ?? ui.activeThreadShell()?.thread.modelSelection?.instanceId;
+      const currentModel =
+        ui.appState.selectedModel() ?? ui.activeThreadShell()?.thread.modelSelection?.model;
+      const providers = [...(ui.activeServerConfig()?.providers ?? [])].sort((a, b) => {
+        const aCurrent = a.instanceId === currentInstance ? 4 : 0;
+        const bCurrent = b.instanceId === currentInstance ? 4 : 0;
+        const aScore = aCurrent + (a.enabled ? 2 : 0) + (a.status === "ready" ? 1 : 0);
+        const bScore = bCurrent + (b.enabled ? 2 : 0) + (b.status === "ready" ? 1 : 0);
+        return bScore - aScore;
+      });
       const list: PickerEntry[] = [];
       for (const provider of providers) {
+        // Hide disabled providers unless user explicitly searches for them
+        if (!provider.enabled && !q) continue;
         const providerLabel = provider.displayName ?? provider.driver;
         for (const model of provider.models) {
           if (
@@ -215,10 +227,12 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
           ) {
             continue;
           }
+          const isCurrent =
+            provider.instanceId === currentInstance && model.slug === currentModel;
           list.push({
             id: `${provider.instanceId}:${model.slug}`,
             group: `${providerLabel}${provider.enabled ? "" : " (disabled)"}`,
-            label: model.name || model.slug,
+            label: `${isCurrent ? "✓ " : ""}${model.name || model.slug}`,
             detail: model.slug,
             onSelect: () => {
               ui.appState.setSelectedProvider(provider.instanceId);
