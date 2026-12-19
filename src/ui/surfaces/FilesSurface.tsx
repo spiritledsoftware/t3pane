@@ -12,7 +12,7 @@ import {
   ToastStack,
 } from "../components/Primitives.tsx";
 import { fuzzyMatch } from "../fuzzy.ts";
-import { splitDirAndBase } from "../visuals.ts";
+import { clampHighlightIndices, formatSplitPath } from "../visuals.ts";
 
 export function FilesSurface(props: { readonly focused?: boolean; readonly standalone?: boolean }) {
   const ui = useT3Ui();
@@ -202,13 +202,25 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
                 const selected = () => cursorIdx() === idx() || activeFilePath() === entry.path;
                 const treeW = () => (dims().width < 76 ? 22 : 30);
                 const q = () => filter().trim();
-                const fm = () => (q() ? fuzzyMatch(q(), entry.path) : null);
-                const parts = splitDirAndBase(entry.path);
                 const maxChars = () => Math.max(10, treeW() - 5);
-                const dirText = () =>
-                  parts.dir ? truncateText(parts.dir, Math.max(4, Math.floor(maxChars() * 0.45))) : "";
-                const baseText = () =>
-                  truncateText(parts.base, Math.max(6, maxChars() - dirText().length));
+                const splitPath = () => formatSplitPath(entry.path, maxChars(), truncateText);
+                const filteredMatch = createMemo(() => {
+                  const query = q();
+                  if (!query) return null;
+                  const max = maxChars();
+                  // Keep trailing basename visible for long paths when filtering
+                  const display =
+                    entry.path.length > max
+                      ? `…${entry.path.slice(-(max - 1))}`
+                      : entry.path;
+                  const fm = fuzzyMatch(query, display);
+                  if (!fm) return { display, indices: [] as number[] };
+                  const indices =
+                    entry.path.length > max
+                      ? fm.indices.filter((i) => i > 0)
+                      : clampHighlightIndices(fm.indices, display.length, max);
+                  return { display, indices };
+                });
 
                 return (
                   <box
@@ -229,12 +241,12 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
                       {`${ui.fileIcon(entry.path, entry.kind === "directory")} `}
                     </text>
                     <Show
-                      when={q().length > 0 && fm()}
+                      when={filteredMatch()}
                       fallback={
                         <box flexDirection="row" gap={0} flexShrink={1} overflow="hidden">
-                          <Show when={dirText()}>
+                          <Show when={splitPath().dirText}>
                             <text fg={c().sidebarMutedForeground} flexShrink={0} wrapMode="none">
-                              {dirText()}
+                              {splitPath().dirText}
                             </text>
                           </Show>
                           <text
@@ -247,18 +259,28 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
                             }
                             wrapMode="none"
                           >
-                            {selected() ? <strong>{baseText()}</strong> : baseText()}
+                            {selected() ? <strong>{splitPath().baseText}</strong> : splitPath().baseText}
                           </text>
                         </box>
                       }
                     >
-                      <HighlightedText
-                        text={truncateText(entry.path, maxChars())}
-                        indices={fm()?.indices}
-                        fg={entry.kind === "directory" ? c().accent : selected() ? c().text : c().sidebarForeground}
-                        matchFg={c().accent}
-                        bold={selected()}
-                      />
+                      {(match) => (
+                        <HighlightedText
+                          text={match().display}
+                          indices={match().indices}
+                          fg={
+                            entry.kind === "directory"
+                              ? c().accent
+                              : selected()
+                                ? c().text
+                                : c().sidebarForeground
+                          }
+                          matchFg={
+                            entry.kind === "directory" ? ui.theme().semantic.info : c().accent
+                          }
+                          bold={selected()}
+                        />
+                      )}
                     </Show>
                   </box>
                 );

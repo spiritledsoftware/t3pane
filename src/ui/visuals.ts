@@ -11,14 +11,14 @@ const FRACTIONAL_BLOCKS = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉", 
  */
 export function renderSparkline(values: ReadonlyArray<number>, maxWidth?: number): string {
   if (values.length === 0) return "";
-  const series =
-    maxWidth && values.length > maxWidth ? values.slice(values.length - maxWidth) : values;
+  const series = (
+    maxWidth && values.length > maxWidth ? values.slice(values.length - maxWidth) : values
+  ).map((v) => (Number.isFinite(v) && v > 0 ? v : 0));
   const max = Math.max(0, ...series);
   if (max <= 0) return SPARK_GLYPHS[0].repeat(series.length);
 
   let out = "";
-  for (const v of series) {
-    const clamped = Math.max(0, v);
+  for (const clamped of series) {
     if (clamped === 0) {
       out += " ";
       continue;
@@ -149,6 +149,45 @@ export function splitDirAndBase(filePath: string): { readonly dir: string; reado
   };
 }
 
+/**
+ * Truncates a path into dimmed directory prefix + bright basename within `maxWidth` cells,
+ * prioritizing basename legibility (shared by Diffs and Files explorers).
+ */
+export function formatSplitPath(
+  filePath: string,
+  maxWidth: number,
+  truncate: (text: string, max: number) => string,
+): { readonly dirText: string; readonly baseText: string } {
+  const parts = splitDirAndBase(filePath);
+  const budget = Math.max(8, maxWidth);
+  const dirText = parts.dir
+    ? truncate(parts.dir, Math.max(4, Math.floor(budget * 0.45)))
+    : "";
+  const baseText = truncate(parts.base, Math.max(6, budget - dirText.length));
+  return { dirText, baseText };
+}
+
+/**
+ * Filters match indices so that when `originalLength > maxChars` (producing a trailing `"…"`
+ * at index `maxChars - 1`), neither the ellipsis nor out-of-range characters are highlighted.
+ */
+export function clampHighlightIndices(
+  indices: ReadonlyArray<number> | undefined,
+  originalLength: number,
+  maxChars: number,
+  offset = 0,
+): number[] {
+  if (!indices || indices.length === 0) return [];
+  const limit = originalLength > maxChars ? Math.max(0, maxChars - 1) : originalLength;
+  const out: number[] = [];
+  for (const idx of indices) {
+    if (idx >= 0 && idx < limit) {
+      out.push(idx + offset);
+    }
+  }
+  return out;
+}
+
 export interface InlineDiffLine {
   readonly kind: "added" | "deleted" | "hunk" | "context";
   readonly text: string;
@@ -159,26 +198,51 @@ export interface InlineDiffSlice {
   readonly truncatedCount: number;
 }
 
+const PRE_HUNK_META_PREFIXES = [
+  "diff --git ",
+  "index ",
+  "--- ",
+  "+++ ",
+  "new file mode",
+  "deleted file mode",
+  "old mode ",
+  "new mode ",
+  "similarity index ",
+  "dissimilarity index ",
+  "rename from ",
+  "rename to ",
+  "copy from ",
+  "copy to ",
+  "Binary files ",
+] as const;
+
 /**
  * Extracts a compact, scannable inline diff snippet from a `file_change` tool item's `diffStr`.
+ * Skips pre-hunk git metadata headers while preserving legitimate `-- ` / `++ ` code lines inside hunks.
  */
 export function sliceInlineDiff(diffStr: string, maxLines = 10): InlineDiffSlice {
   if (!diffStr || !diffStr.trim()) return { lines: [], truncatedCount: 0 };
   const raw = diffStr.split("\n");
+  const hasHunkHeader = raw.some((line) => line.startsWith("@@"));
+  let inHunk = !hasHunkHeader;
   const filtered: InlineDiffLine[] = [];
 
   for (const line of raw) {
-    if (
-      line.startsWith("diff --git ") ||
-      line.startsWith("index ") ||
-      line.startsWith("--- ") ||
-      line.startsWith("+++ ")
-    ) {
+    if (line.startsWith("@@")) {
+      inHunk = true;
+      filtered.push({ kind: "hunk", text: line });
       continue;
     }
-    if (line.startsWith("@@")) {
-      filtered.push({ kind: "hunk", text: line });
-    } else if (line.startsWith("+")) {
+    if (line.startsWith("\\ No newline")) {
+      continue;
+    }
+    if (!inHunk) {
+      continue;
+    }
+    if (!hasHunkHeader && PRE_HUNK_META_PREFIXES.some((p) => line.startsWith(p))) {
+      continue;
+    }
+    if (line.startsWith("+")) {
       filtered.push({ kind: "added", text: line });
     } else if (line.startsWith("-")) {
       filtered.push({ kind: "deleted", text: line });
@@ -198,7 +262,7 @@ export function sliceInlineDiff(diffStr: string, maxLines = 10): InlineDiffSlice
 
 /**
  * Computes the sweep cursor index for a Charm Crush–style shimmer text band.
- * Cycles smoothly across `[-2, length + 2]` so the highlight enters and exits cleanly.
+ * Cycles smoothly across `[-3, length + 2]` so the highlight enters and exits cleanly.
  */
 export function computeShimmerCenter(tick: number, length: number): number {
   const span = Math.max(4, length + 6);
@@ -215,8 +279,8 @@ export function inferDiffFileStatus(
   metaLines: ReadonlyArray<string>,
 ): "A" | "D" | "R" | "M" {
   for (const line of metaLines) {
-    if (line.startsWith("new file")) return "A";
-    if (line.startsWith("deleted file")) return "D";
+    if (line.startsWith("new file") || line === "--- /dev/null") return "A";
+    if (line.startsWith("deleted file") || line === "+++ /dev/null") return "D";
     if (line.startsWith("rename ")) return "R";
   }
   if (oldPath && newPath && oldPath !== newPath) return "R";

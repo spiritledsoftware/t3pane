@@ -1,4 +1,4 @@
-import type { ScrollBoxRenderable } from "@opentui/core";
+import type { DiffRenderable, ScrollBoxRenderable } from "@opentui/core";
 import { pathToFiletype } from "@opentui/core";
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
@@ -16,7 +16,7 @@ import {
   ToastStack,
 } from "../components/Primitives.tsx";
 import { parseUnifiedPatch } from "../diff/patchParser.ts";
-import { inferDiffFileStatus, splitDirAndBase } from "../visuals.ts";
+import { formatSplitPath, inferDiffFileStatus } from "../visuals.ts";
 
 interface WorktreeItem {
   readonly path: string;
@@ -74,6 +74,7 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
   const [refreshTick, setRefreshTick] = createSignal(0);
   const [hunkIdx, setHunkIdx] = createSignal(0);
   let diffScrollRef: ScrollBoxRenderable | undefined;
+  let diffRef: DiffRenderable | undefined;
 
   if (props.standalone) {
     useGlobalShortcuts({
@@ -196,17 +197,10 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
   });
 
   const activeFile = () => files()[selectedFileIdx()] ?? null;
-  const activeFileHunkRows = createMemo<ReadonlyArray<number>>(() => {
+  const activeFileHunkCount = createMemo(() => {
     const f = activeFile();
-    if (!f) return [];
-    const rows: number[] = [];
-    let row = 0;
-    for (const line of f.lines) {
-      if (line.kind === "meta") continue;
-      if (line.kind === "hunk") rows.push(row);
-      row++;
-    }
-    return rows;
+    if (!f) return 0;
+    return f.lines.filter((l) => l.kind === "hunk").length;
   });
 
   createEffect(() => {
@@ -215,12 +209,29 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
     diffScrollRef?.scrollTo(0);
   });
 
+  // Clamp hunkIdx whenever hunk count shrinks (e.g. switching scope or staging)
+  createEffect(() => {
+    const count = activeFileHunkCount();
+    if (count === 0) {
+      setHunkIdx(0);
+    } else if (hunkIdx() >= count) {
+      setHunkIdx(count - 1);
+    }
+  });
+
   const jumpHunk = (delta: 1 | -1) => {
-    const hunks = activeFileHunkRows();
-    if (hunks.length === 0) return;
-    const next = Math.max(0, Math.min(hunks.length - 1, hunkIdx() + delta));
+    const count = activeFileHunkCount();
+    if (count === 0) return;
+    const next = Math.max(0, Math.min(count - 1, hunkIdx() + delta));
     setHunkIdx(next);
-    diffScrollRef?.scrollTo(Math.max(0, hunks[next]!));
+    const offsets = diffRef?.getHunkRowOffsets() ?? [];
+    if (next < offsets.length) {
+      // Account for 1-row top padding + 2-row file header above `<diff>` when scrolling past hunk 0
+      const headerOffset = next === 0 ? 0 : 3;
+      diffScrollRef?.scrollTo(Math.max(0, offsets[next]! + headerOffset));
+    } else {
+      diffScrollRef?.scrollTo(0);
+    }
   };
 
   const activeFiletype = createMemo(() => {
@@ -398,6 +409,9 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
       return;
     }
 
+    // Never intercept global Ctrl/Alt/Meta/Super chords on plain-key DiffSurface bindings
+    if (key.ctrl || key.option || key.meta || key.super) return;
+
     if (key.name === "down" || key.name === "j") {
       key.preventDefault();
       if (files().length > 0) setSelectedFileIdx((i) => Math.min(files().length - 1, i + 1));
@@ -433,12 +447,14 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
       jumpHunk(-1);
     } else if (key.name === "a" && activeFile()) {
       key.preventDefault();
-      const fp = activeFile()!.path;
-      void runGitLocal(["add", "--", fp], `Staged ${fp}`);
+      const f = activeFile()!;
+      const targets = f.oldPath && f.oldPath !== f.path ? [f.oldPath, f.path] : [f.path];
+      void runGitLocal(["add", "--", ...targets], `Staged ${f.path}`);
     } else if (key.name === "x" && activeFile()) {
       key.preventDefault();
-      const fp = activeFile()!.path;
-      void runGitLocal(["reset", "HEAD", "--", fp], `Unstaged ${fp}`);
+      const f = activeFile()!;
+      const targets = f.oldPath && f.oldPath !== f.path ? [f.oldPath, f.path] : [f.path];
+      void runGitLocal(["reset", "HEAD", "--", ...targets], `Unstaged ${f.path}`);
     } else if (key.name === "s") {
       void runGitLocal(["add", "-A"], "Staged all changes");
     } else if (key.name === "u") {
@@ -728,7 +744,6 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
               <For each={files()}>
                 {(file, idx) => {
                   const active = () => selectedFileIdx() === idx();
-                  const parts = splitDirAndBase(file.path);
                   const status = inferDiffFileStatus(
                     file.oldPath,
                     file.path,
@@ -745,10 +760,7 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
                   const treeWidth = () => (dims().width < 90 ? 26 : 34);
                   const showPips = () => treeWidth() >= 32;
                   const nameBudget = () => Math.max(10, treeWidth() - (showPips() ? 14 : 11));
-                  const dirText = () =>
-                    parts.dir ? truncateText(parts.dir, Math.max(4, Math.floor(nameBudget() * 0.45))) : "";
-                  const baseText = () =>
-                    truncateText(parts.base, Math.max(6, nameBudget() - dirText().length));
+                  const splitPath = () => formatSplitPath(file.path, nameBudget(), truncateText);
 
                   return (
                     <box
@@ -772,13 +784,13 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
                             {`${ui.fileIcon(file.path)} `}
                           </text>
                         </Show>
-                        <Show when={dirText()}>
+                        <Show when={splitPath().dirText}>
                           <text fg={c().sidebarMutedForeground} wrapMode="none">
-                            {dirText()}
+                            {splitPath().dirText}
                           </text>
                         </Show>
                         <text fg={active() ? c().text : c().sidebarForeground} wrapMode="none">
-                          {active() ? <strong>{baseText()}</strong> : baseText()}
+                          {active() ? <strong>{splitPath().baseText}</strong> : splitPath().baseText}
                         </text>
                       </box>
                       <box flexDirection="row" gap={1} flexShrink={0}>
@@ -835,9 +847,9 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
                     <text fg={c().text} wrapMode="none">
                       <strong>{file().path}</strong>
                     </text>
-                    <Show when={activeFileHunkRows().length > 0}>
+                    <Show when={activeFileHunkCount() > 0}>
                       <text fg={c().textMuted} flexShrink={0} wrapMode="none">
-                        {`hunk ${Math.min(activeFileHunkRows().length, hunkIdx() + 1)}/${activeFileHunkRows().length}`}
+                        {`hunk ${Math.min(activeFileHunkCount(), hunkIdx() + 1)}/${activeFileHunkCount()}`}
                       </text>
                     </Show>
                   </box>
@@ -852,6 +864,9 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
                   </box>
                 </box>
                 <diff
+                  ref={(el: DiffRenderable) => {
+                    diffRef = el;
+                  }}
                   diff={file().rawPatch}
                   view={dims().width < 96 ? "unified" : ui.appState.preferences().diffLayout}
                   filetype={activeFiletype()}

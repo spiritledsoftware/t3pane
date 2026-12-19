@@ -318,6 +318,7 @@ function ThemeLivePreview(props: {
 }) {
   const ui = useT3Ui();
   const c = () => ui.theme().colors;
+  const ansiActive = () => ui.appState.tuiSettings().ansiColors;
   const resolved = createMemo(() =>
     resolveTuiTheme(
       props.themeId,
@@ -325,7 +326,7 @@ function ThemeLivePreview(props: {
       props.customThemes,
       {
         transparentBackground: false,
-        ansiColors: false,
+        ansiColors: ansiActive(),
       },
     ),
   );
@@ -333,12 +334,12 @@ function ThemeLivePreview(props: {
   const ps = () => resolved().semantic;
 
   const swatches = createMemo(() => [
+    { label: "canvas", color: pc().canvas },
+    { label: "surface", color: pc().surfaceRaised },
+    { label: "text", color: pc().text },
     { label: "accent", color: pc().accent },
-    { label: "info", color: ps().info },
-    { label: "ok", color: ps().success },
     { label: "warn", color: pc().warning },
     { label: "err", color: pc().error },
-    { label: "indigo", color: ps().indigo },
   ]);
 
   return (
@@ -349,6 +350,12 @@ function ThemeLivePreview(props: {
         </text>
         <text fg={c().textMuted}>{resolved().appearance}</text>
       </box>
+
+      <Show when={ansiActive()}>
+        <text fg={c().warning}>
+          ANSI-16 palette active — disables custom hex themes until toggled off
+        </text>
+      </Show>
 
       {/* Swatch Strip */}
       <box flexDirection="row" gap={1} flexWrap="wrap">
@@ -522,7 +529,6 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
           state: "open",
           involvement: "all",
           limit: 50,
-          ...(query().trim() ? { query: query().trim() } : {}),
         },
       });
     },
@@ -549,7 +555,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
 
   const entries = createMemo<ReadonlyArray<PickerEntry>>(() => {
     const m = mode();
-    const q = query().trim().toLowerCase();
+    const q = query().trim();
 
     if (m.kind === "thread-switcher") {
       return fuzzyFilterRank(
@@ -693,53 +699,66 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
         const bScore = bCurrent + (b.enabled ? 2 : 0) + (b.status === "ready" ? 1 : 0);
         return bScore - aScore;
       });
-      const allModels: PickerEntry[] = [];
+      const allModels: Array<{
+        readonly entry: PickerEntry;
+        readonly rawName: string;
+        readonly prefixLen: number;
+      }> = [];
       for (const provider of providers) {
         if (!provider.enabled && !q) continue;
         const providerLabel = provider.displayName ?? provider.driver;
         for (const model of provider.models) {
           const isCurrent =
             provider.instanceId === currentInstance && model.slug === currentModel;
+          const prefix = isCurrent ? `${ui.icons().done} ` : "";
+          const rawName = model.name || model.slug;
           allModels.push({
-            id: `${provider.instanceId}:${model.slug}`,
-            group: `${providerLabel}${provider.enabled ? "" : " (off)"}`,
-            label: `${isCurrent ? `${ui.icons().done} ` : ""}${model.name || model.slug}`,
-            detail: model.slug,
-            preview: { kind: "model", provider, model },
-            onSelect: () => {
-              ui.appState.setSelectedProvider(provider.instanceId);
-              ui.appState.setSelectedModel(model.slug);
-              const t = ui.activeThreadShell();
-              if (t) {
-                void runAtomCommand(
-                  ui.runtime.registry,
-                  ui.runtime.atoms.threadCommands.setModelSelection,
-                  {
-                    environmentId: t.environmentId,
-                    input: {
-                      threadId: t.thread.id,
-                      modelSelection: {
-                        instanceId: provider.instanceId,
-                        model: model.slug,
+            rawName,
+            prefixLen: prefix.length,
+            entry: {
+              id: `${provider.instanceId}:${model.slug}`,
+              group: `${providerLabel}${provider.enabled ? "" : " (off)"}`,
+              label: `${prefix}${rawName}`,
+              detail: model.slug,
+              preview: { kind: "model", provider, model },
+              onSelect: () => {
+                ui.appState.setSelectedProvider(provider.instanceId);
+                ui.appState.setSelectedModel(model.slug);
+                const t = ui.activeThreadShell();
+                if (t) {
+                  void runAtomCommand(
+                    ui.runtime.registry,
+                    ui.runtime.atoms.threadCommands.setModelSelection,
+                    {
+                      environmentId: t.environmentId,
+                      input: {
+                        threadId: t.thread.id,
+                        modelSelection: {
+                          instanceId: provider.instanceId,
+                          model: model.slug,
+                        },
                       },
                     },
-                  },
-                );
-              }
-              ui.appState.pushToast(`Model: ${model.name || model.slug}`, "success");
+                  );
+                }
+                ui.appState.pushToast(`Model: ${rawName}`, "success");
+              },
             },
           });
         }
       }
-      if (!q) return allModels.slice(0, 60);
+      if (!q) return allModels.slice(0, 60).map((m) => m.entry);
       return fuzzyFilterRank(
         allModels,
         q,
-        (e) => e.label,
-        (e) => `${e.group} ${e.detail ?? ""}`,
+        (m) => m.rawName,
+        (m) => `${m.entry.group} ${m.entry.detail ?? ""}`,
       )
         .slice(0, 60)
-        .map(({ item, indices }) => ({ ...item, matchIndices: indices }));
+        .map(({ item, indices }) => ({
+          ...item.entry,
+          matchIndices: indices.map((i) => i + item.prefixLen),
+        }));
     }
 
     if (m.kind === "effort-picker") {
@@ -771,17 +790,18 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
           colors: et.colors as ThemeDefinition["colors"],
           variants: et.variants as ThemeDefinition["variants"],
         }));
+      const iconPrefix = `${ui.icons().palette} `;
       return fuzzyFilterRank(
         listAvailableThemes(custom),
         q,
-        (t) => `${ui.icons().palette} ${t.label}${ui.appState.preferences().themeId === t.id ? ` ${ui.icons().done}` : ""}`,
+        (t) => t.label,
         (t) => t.id,
       ).map(({ item: t, indices }) => ({
         id: t.id,
         group: "Themes",
-        label: `${ui.icons().palette} ${t.label}${ui.appState.preferences().themeId === t.id ? ` ${ui.icons().done}` : ""}`,
+        label: `${iconPrefix}${t.label}${ui.appState.preferences().themeId === t.id ? ` ${ui.icons().done}` : ""}`,
         detail: t.id,
-        matchIndices: indices,
+        matchIndices: indices.map((i) => i + iconPrefix.length),
         preview: { kind: "theme", themeId: t.id, themeLabel: t.label, customThemes: custom },
         onSelect: () => {
           ui.appState.updatePreferences({ themeId: t.id });
@@ -795,6 +815,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
         ui.appState.stashes(),
         q,
         (s) => truncateText(s.text.replace(/\s+/g, " "), 58),
+        (s) => s.text,
       ).map(({ item: s, indices }) => ({
         id: s.id,
         group: "Stashes",
@@ -816,34 +837,39 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
       return fuzzyFilterRank(
         refs,
         q,
-        (r) => `${r.current ? `${ui.icons().pinned} ` : `${ui.icons().branch} `}${r.name}`,
+        (r) => r.name,
         (r) => r.remoteName ?? undefined,
       )
         .slice(0, 50)
-        .map(({ item: r, indices }) => ({
-          id: `${r.isRemote ? "remote" : "local"}:${r.name}`,
-          group: r.isRemote ? "remote" : "local",
-          label: `${r.current ? `${ui.icons().pinned} ` : `${ui.icons().branch} `}${r.name}`,
-          detail: r.isRemote ? (r.remoteName ?? "remote") : r.isDefault ? "default" : "local",
-          matchIndices: indices,
-          onSelect: () => {
-            ui.appState.setBaseBranch(r.name);
-            ui.appState.pushToast(`Branch: ${r.name}`, "success");
-          },
-        }));
+        .map(({ item: r, indices }) => {
+          const prefix = r.current ? `${ui.icons().pinned} ` : `${ui.icons().branch} `;
+          return {
+            id: `${r.isRemote ? "remote" : "local"}:${r.name}`,
+            group: r.isRemote ? "remote" : "local",
+            label: `${prefix}${r.name}`,
+            detail: r.isRemote ? (r.remoteName ?? "remote") : r.isDefault ? "default" : "local",
+            matchIndices: indices.map((i) => i + prefix.length),
+            onSelect: () => {
+              ui.appState.setBaseBranch(r.name);
+              ui.appState.pushToast(`Branch: ${r.name}`, "success");
+            },
+          };
+        });
     }
 
     if (m.kind === "file-picker") {
       const res = fileSearchResult();
       const items = res._tag === "Success" ? res.value.entries : [];
       return items.map((entry) => {
-        const label = `${ui.fileIcon(entry.path, entry.kind === "directory")} ${entry.path}`.trim();
-        const fm = q ? fuzzyMatch(q, label) : null;
+        const icon = ui.fileIcon(entry.path, entry.kind === "directory").trim();
+        const prefix = icon ? `${icon} ` : "";
+        const label = `${prefix}${entry.path}`;
+        const fm = q ? fuzzyMatch(q, entry.path) : null;
         return {
           id: entry.path,
           group: entry.kind === "directory" ? "dir" : "file",
           label,
-          matchIndices: fm?.indices,
+          matchIndices: fm ? fm.indices.map((i) => i + prefix.length) : undefined,
           preview: entry.kind === "file" ? { kind: "file", path: entry.path } : undefined,
           onSelect: async () => {
             ui.appState.setSelectedFilePath(entry.path);
@@ -1100,6 +1126,12 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
         }
         close();
       }
+      return;
+    }
+
+    if (m.kind === "theme-picker" && (key.option || key.meta) && key.shift && key.name === "a") {
+      key.preventDefault();
+      void ui.dispatchCommand("appearance.cycle");
       return;
     }
 
@@ -1460,12 +1492,12 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
                 >
                   <Show
                     when={selectedEntry()?.preview}
+                    keyed
                     fallback={
                       <text fg={c().textMuted}>Select an item to preview.</text>
                     }
                   >
-                    {(preview) => {
-                      const p = preview();
+                    {(p) => {
                       if (p.kind === "thread") return <ThreadLivePreview scoped={p.scoped} />;
                       if (p.kind === "file") {
                         return (

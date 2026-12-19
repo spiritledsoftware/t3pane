@@ -2,9 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { fuzzyFilterRank, fuzzyMatch, splitHighlightSegments } from "../src/ui/fuzzy.ts";
 import {
   buildContextMeter,
+  clampHighlightIndices,
   computeDiffStatPips,
   computeShimmerCenter,
   formatCompactTokenCount,
+  formatSplitPath,
   inferDiffFileStatus,
   renderFractionalBar,
   renderSparkline,
@@ -58,6 +60,8 @@ describe("btop / diffnav / Claude Code / Crush TUI visual helpers", () => {
     expect(spark[0]).toBe(" ");
     expect(spark[3]).toBe("█");
     expect(renderSparkline([1, 2, 3, 4, 5, 6], 3)).toHaveLength(3);
+    // Guards NaN/Infinity values cleanly
+    expect(renderSparkline([Number.NaN, Number.POSITIVE_INFINITY, 2, 4])).toBe("  ▅█");
   });
 
   test("renders fractional eighth-block horizontal bars", () => {
@@ -121,10 +125,37 @@ describe("btop / diffnav / Claude Code / Crush TUI visual helpers", () => {
     expect(sliced.truncatedCount).toBe(2);
 
     expect(inferDiffFileStatus("a.ts", "a.ts", ["new file mode 100644"])).toBe("A");
+    expect(inferDiffFileStatus("a.ts", "a.ts", ["--- /dev/null"])).toBe("A");
     expect(inferDiffFileStatus("a.ts", "a.ts", ["deleted file mode 100644"])).toBe("D");
+    expect(inferDiffFileStatus("a.ts", "a.ts", ["+++ /dev/null"])).toBe("D");
     expect(inferDiffFileStatus("a.ts", "b.ts", [])).toBe("R");
     expect(inferDiffFileStatus("a.ts", "a.ts", [])).toBe("M");
     expect(computeShimmerCenter(0, 10)).toBe(-3);
     expect(computeShimmerCenter(5, 10)).toBe(2);
+
+    // Preserves legitimate deleted `-- ` / added `++ ` lines inside hunks and skips git metadata
+    const sqlDiff = [
+      "diff --git a/q.sql b/q.sql",
+      "new file mode 100644",
+      "index 000..111 100644",
+      "--- /dev/null",
+      "+++ b/q.sql",
+      "@@ -0,0 +1,3 @@",
+      "--- old sql comment",
+      "+++ new plus header",
+      "+SELECT 1;",
+      "\\ No newline at end of file",
+    ].join("\n");
+    const sqlSlice = sliceInlineDiff(sqlDiff, 10);
+    expect(sqlSlice.lines.map((l) => l.kind)).toEqual(["hunk", "deleted", "added", "added"]);
+    expect(sqlSlice.truncatedCount).toBe(0);
+
+    // Shared split-path truncation and ellipsis-safe highlight index clamping
+    const split = formatSplitPath("src/ui/surfaces/ThreadSurface.tsx", 20, (t, m) =>
+      t.length <= m ? t : `${t.slice(0, m - 1)}…`,
+    );
+    expect(split.dirText.length + split.baseText.length).toBeLessThanOrEqual(20);
+    expect(clampHighlightIndices([0, 4, 9, 10], 12, 10, 1)).toEqual([1, 5]);
+    expect(clampHighlightIndices([0, 4, 9], 10, 10, 1)).toEqual([1, 5, 10]);
   });
 });

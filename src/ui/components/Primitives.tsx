@@ -323,29 +323,16 @@ export function ToastStack() {
   const c = () => ui.theme().colors;
   const toasts = () => ui.appState.toasts();
 
-  const colorFor = (level: "info" | "success" | "warning" | "error") => {
+  const styleFor = (level: "info" | "success" | "warning" | "error") => {
     switch (level) {
       case "success":
-        return ui.theme().semantic.success;
+        return { color: ui.theme().semantic.success, icon: ui.icons().done };
       case "warning":
-        return c().warning;
+        return { color: c().warning, icon: ui.icons().warning };
       case "error":
-        return c().error;
+        return { color: c().error, icon: ui.icons().error };
       default:
-        return ui.theme().semantic.info;
-    }
-  };
-
-  const iconFor = (level: "info" | "success" | "warning" | "error") => {
-    switch (level) {
-      case "success":
-        return ui.icons().done;
-      case "warning":
-        return ui.icons().warning;
-      case "error":
-        return ui.icons().error;
-      default:
-        return ui.icons().info;
+        return { color: ui.theme().semantic.info, icon: ui.icons().info };
     }
   };
 
@@ -362,23 +349,26 @@ export function ToastStack() {
           zIndex={90}
         >
           <For each={toasts()}>
-            {(toast) => (
-              <box
-                border={true}
-                borderStyle="rounded"
-                borderColor={colorFor(toast.level)}
-                backgroundColor={c().surfaceOverlay}
-                paddingLeft={1}
-                paddingRight={1}
-              >
-                <box flexDirection="row" gap={0}>
-                  <text fg={colorFor(toast.level)} flexShrink={0} wrapMode="none">
-                    <strong>{iconFor(toast.level)}</strong>
-                  </text>
-                  <text fg={c().text} wrapMode="none">{` ${toast.message}`}</text>
+            {(toast) => {
+              const st = () => styleFor(toast.level);
+              return (
+                <box
+                  border={true}
+                  borderStyle="rounded"
+                  borderColor={st().color}
+                  backgroundColor={c().surfaceOverlay}
+                  paddingLeft={1}
+                  paddingRight={1}
+                >
+                  <box flexDirection="row" gap={0}>
+                    <text fg={st().color} flexShrink={0} wrapMode="none">
+                      <strong>{st().icon}</strong>
+                    </text>
+                    <text fg={c().text} wrapMode="none">{` ${toast.message}`}</text>
+                  </box>
                 </box>
-              </box>
-            )}
+              );
+            }}
           </For>
         </box>
       </Show>
@@ -429,7 +419,6 @@ export function ShimmerText(props: {
   readonly baseFg?: ColorInput;
   readonly peakFg?: ColorInput;
   readonly midFg?: ColorInput;
-  readonly bold?: boolean;
 }) {
   const ui = useT3Ui();
   const c = () => ui.theme().colors;

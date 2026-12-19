@@ -1,4 +1,4 @@
-import { useKeyboard } from "@opentui/solid";
+import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { UsageDay, type UsageBucket } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
@@ -46,10 +46,6 @@ function formatTokens(n: number): string {
   return String(Math.round(n));
 }
 
-function renderBar(ratio: number, width = 22): string {
-  return renderFractionalBar(ratio, width, "░");
-}
-
 function bucketTotalTokens(b: UsageBucket): number {
   return (
     b.totals.uncachedInputTokens +
@@ -61,6 +57,7 @@ function bucketTotalTokens(b: UsageBucket): number {
 
 export function UsageSurface(props: { readonly focused?: boolean; readonly standalone?: boolean }) {
   const ui = useT3Ui();
+  const dims = useTerminalDimensions();
   const c = () => ui.theme().colors;
   const isFocused = () => props.standalone || props.focused === true;
 
@@ -294,25 +291,40 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
     );
   });
 
-  // Multi-color stacked token composition segments for Tokens tab
+  // Multi-color stacked token composition segments for Tokens tab.
+  // Note: upstream `UsageTokenTotals` includes `reasoningTokens` inside `outputTokens`,
+  // so non-reasoning output is `output - reasoning` to avoid double-counting.
   const tokenCompositionSegments = createMemo(() => {
     const t = totals();
-    const total = Math.max(
-      1,
-      t.uncachedInput + t.cachedInput + t.cacheCreation + t.output + t.reasoning,
-    );
-    const barWidth = 44;
+    const nonReasoningOutput = Math.max(0, t.output - t.reasoning);
+    const total = Math.max(1, t.totalTokens);
+    const barWidth = Math.max(16, Math.min(48, dims().width - 12));
     const raw = [
       { label: "Uncached", count: t.uncachedInput, color: ui.theme().semantic.info },
       { label: "Cache Read", count: t.cachedInput, color: ui.theme().semantic.success },
       { label: "Cache Write", count: t.cacheCreation, color: c().warning },
-      { label: "Output", count: t.output, color: c().accent },
+      { label: "Output", count: nonReasoningOutput, color: c().accent },
       { label: "Reason", count: t.reasoning, color: ui.theme().semantic.indigo },
     ];
-    return raw.map((seg) => ({
+    const cells = raw.map((seg) =>
+      seg.count > 0 ? Math.max(1, Math.round((seg.count / total) * barWidth)) : 0,
+    );
+    let allocated = cells.reduce((a, b) => a + b, 0);
+    while (allocated > barWidth) {
+      let maxIdx = -1;
+      for (let i = 0; i < cells.length; i++) {
+        if (cells[i]! > 1 && (maxIdx === -1 || cells[i]! > cells[maxIdx]!)) {
+          maxIdx = i;
+        }
+      }
+      if (maxIdx === -1) break;
+      cells[maxIdx] = cells[maxIdx]! - 1;
+      allocated--;
+    }
+    return raw.map((seg, i) => ({
       ...seg,
       pct: Math.round((seg.count / total) * 100),
-      cells: seg.count > 0 ? Math.max(1, Math.round((seg.count / total) * barWidth)) : 0,
+      cells: cells[i]!,
     }));
   });
 
@@ -376,10 +388,12 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
 
             <box flexGrow={1}>
               <RailBlock railColor={c().border} bg={c().surfaceRaised}>
-                <box flexDirection="row" justifyContent="space-between" width="100%">
-                  <text fg={c().textMuted}>Activity</text>
-                  <Show when={trendSparkline()}>
-                    <text fg={ui.theme().semantic.info} wrapMode="none">
+                <box flexDirection="row" justifyContent="space-between" width="100%" overflow="hidden">
+                  <text fg={c().textMuted} flexShrink={0} wrapMode="none">
+                    Activity
+                  </text>
+                  <Show when={trendSparkline() && dims().width >= 96}>
+                    <text fg={ui.theme().semantic.info} flexShrink={1} wrapMode="none">
                       {trendSparkline()}
                     </text>
                   </Show>
@@ -458,7 +472,7 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
                         <box flexDirection="row" justifyContent="space-between" width="100%">
                           <box flexDirection="row" gap={1}>
                             <text fg={c().text}>{row.provider.padEnd(13)}</text>
-                            <text fg={c().accent}>{renderBar(val() / maxProviderVal(), 24)}</text>
+                            <text fg={c().accent}>{renderFractionalBar(val() / maxProviderVal(), 24)}</text>
                           </box>
                           <text fg={c().textMuted}>
                             {tab() === "tokens"
@@ -491,7 +505,7 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
                       <box flexDirection="row" justifyContent="space-between" width="100%">
                         <box flexDirection="row" gap={1}>
                           <text fg={c().textMuted}>{d.day.padEnd(11)}</text>
-                          <text fg={ui.theme().semantic.info}>{renderBar(val() / maxDayVal(), 26)}</text>
+                          <text fg={ui.theme().semantic.info}>{renderFractionalBar(val() / maxDayVal(), 26)}</text>
                         </box>
                         <text fg={c().text}>
                           {tab() === "tokens" ? formatTokens(d.tokens) : formatUsd(d.costUsd)}
@@ -548,7 +562,7 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
                       </box>
                       <box flexDirection="row" justifyContent="space-between" width="100%">
                         <text fg={limitColor(row.usedPercent)}>
-                          {renderBar(row.usedPercent / 100, 32)}
+                          {renderFractionalBar(row.usedPercent / 100, 32)}
                         </text>
                         <text fg={c().textMuted}>{truncateText(row.subtitle, 28)}</text>
                       </box>

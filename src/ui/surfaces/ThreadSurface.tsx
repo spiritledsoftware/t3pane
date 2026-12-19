@@ -49,7 +49,7 @@ import {
   summarizeWorkItem,
   type TimelineBlock,
 } from "../thread/timeline.ts";
-import { buildContextMeter, sliceInlineDiff } from "../visuals.ts";
+import { buildContextMeter, clampHighlightIndices, sliceInlineDiff } from "../visuals.ts";
 
 function StreamingAssistantMarkdown(props: {
   readonly threadRef: ScopedThreadRef;
@@ -202,12 +202,29 @@ export function ThreadSurface(props: {
   const [triggerIndex, setTriggerIndex] = createSignal(0);
   const [secretInputText, setSecretInputText] = createSignal("");
   const [revealSecret, setRevealSecret] = createSignal(false);
+  const [scrolledAboveBottom, setScrolledAboveBottom] = createSignal(false);
   let textareaRef: TextareaRenderable | undefined;
   let scrollboxRef: ScrollBoxRenderable | undefined;
+
+  const syncScrolledAboveBottom = () => {
+    const sb = scrollboxRef;
+    if (!sb) return;
+    const maxTop = Math.max(0, sb.scrollHeight - sb.viewport.height);
+    setScrolledAboveBottom(maxTop > 1 && sb.scrollTop < maxTop - 1);
+  };
+
+  const applyComposerText = (next: string) => {
+    setComposerText(next);
+    ui.appState.setDraftText(draftKey(), next);
+    if (textareaRef && textareaRef.plainText !== next) {
+      textareaRef.setText(next);
+    }
+  };
 
   const activeCwd = createMemo(
     () =>
       scopedShell()?.thread.worktreePath ??
+      scopedShell()?.project?.workspaceRoot ??
       ui.activeProject()?.project.workspaceRoot ??
       null,
   );
@@ -221,7 +238,7 @@ export function ThreadSurface(props: {
       if (!envId || !dir) return null;
       return ui.runtime.atoms.vcs.status({
         environmentId: envId,
-        input: { cwd: dir, omitWorkingTreeFiles: false },
+        input: { cwd: dir, omitWorkingTreeFiles: true },
       });
     },
     AsyncResult.initial(),
@@ -231,9 +248,8 @@ export function ThreadSurface(props: {
     const r = vcsStatusRes();
     if (r._tag !== "Success") return null;
     const wt = r.value.workingTree;
-    if (wt.files.length === 0 && wt.insertions === 0 && wt.deletions === 0) return null;
+    if (wt.insertions === 0 && wt.deletions === 0) return null;
     return {
-      files: wt.files.length,
       insertions: wt.insertions,
       deletions: wt.deletions,
     };
@@ -244,9 +260,7 @@ export function ThreadSurface(props: {
     const proj = threadDetail()?.projection;
     if (!proj) return null;
     const activeProviderThread =
-      proj.providerThreads.find((pt) => pt.id === proj.thread.activeProviderThreadId) ??
-      proj.providerThreads.at(-1) ??
-      null;
+      proj.providerThreads.find((pt) => pt.id === proj.thread.activeProviderThreadId) ?? null;
     const turns = keptProviderTurns(proj);
     const liveUsage = latestProviderTurnTokenUsage(turns, proj, activeProviderThread);
     const snap = deriveLatestContextWindowSnapshot(
@@ -285,12 +299,14 @@ export function ThreadSurface(props: {
     ui.appState.setThreadMode(composerFocused() ? "insert" : "normal");
   });
 
-  // Sync composer draft per thread key
+  // Sync composer draft per thread key (and reset prompt history browsing state)
   const draftKey = createMemo(
     () => threadRef()?.threadId ?? ui.appState.activeDraft()?.draftId ?? "global",
   );
   createEffect(() => {
     const key = draftKey();
+    setHistoryCursor(null);
+    setHistoryDraftBackup("");
     const saved = ui.appState.getDraftText(key);
     setComposerText(saved);
     if (textareaRef && textareaRef.plainText !== saved) {
@@ -483,7 +499,7 @@ export function ThreadSurface(props: {
             label: `@${truncateText(t.thread.title, 36)}`,
             insert: `@thread:${t.thread.id}`,
             desc: t.project?.title ?? "thread",
-            matchIndices: fm.indices.map((i) => i + 1),
+            matchIndices: clampHighlightIndices(fm.indices, t.thread.title.length, 36, 1),
           });
         }
       }
@@ -762,54 +778,54 @@ export function ThreadSurface(props: {
               : cur.replace(/(?:^|\s)@[^\s]*$/, (m) =>
                   m.startsWith(" ") ? ` ${chosen.insert} ` : `${chosen.insert} `,
                 );
-          setComposerText(replaced);
-          ui.appState.setDraftText(draftKey(), replaced);
-          textareaRef?.setText(replaced);
+          applyComposerText(replaced);
         }
         return;
       }
     }
 
-    // Composer Prompt History Recall (Up on empty / while browsing history; Down forward)
-    if (composerFocused() && !trig && !key.ctrl && !key.option && !key.shift) {
+    // Composer Prompt History Recall (Up on empty or row 0 while browsing; Down on last row)
+    if (
+      composerFocused() &&
+      !trig &&
+      !key.ctrl &&
+      !key.option &&
+      !key.meta &&
+      !key.super &&
+      !key.shift
+    ) {
       const history = ui.appState.promptHistory();
-      if (key.name === "up" && history.length > 0 && (composerText().length === 0 || historyCursor() !== null)) {
+      const row = textareaRef?.logicalCursor.row ?? 0;
+      const lastRow = Math.max(0, (textareaRef?.lineCount ?? 1) - 1);
+      if (
+        key.name === "up" &&
+        history.length > 0 &&
+        (composerText().length === 0 || (historyCursor() !== null && row === 0))
+      ) {
         key.preventDefault();
         const cur = historyCursor();
         if (cur === null) {
           setHistoryDraftBackup(composerText());
           const nextIdx = history.length - 1;
           setHistoryCursor(nextIdx);
-          const recalled = history[nextIdx]!;
-          setComposerText(recalled);
-          ui.appState.setDraftText(draftKey(), recalled);
-          textareaRef?.setText(recalled);
+          applyComposerText(history[nextIdx]!);
         } else if (cur > 0) {
           const nextIdx = cur - 1;
           setHistoryCursor(nextIdx);
-          const recalled = history[nextIdx]!;
-          setComposerText(recalled);
-          ui.appState.setDraftText(draftKey(), recalled);
-          textareaRef?.setText(recalled);
+          applyComposerText(history[nextIdx]!);
         }
         return;
       }
-      if (key.name === "down" && historyCursor() !== null) {
+      if (key.name === "down" && historyCursor() !== null && row >= lastRow) {
         key.preventDefault();
         const cur = historyCursor()!;
         if (cur + 1 < history.length) {
           const nextIdx = cur + 1;
           setHistoryCursor(nextIdx);
-          const recalled = history[nextIdx]!;
-          setComposerText(recalled);
-          ui.appState.setDraftText(draftKey(), recalled);
-          textareaRef?.setText(recalled);
+          applyComposerText(history[nextIdx]!);
         } else {
           setHistoryCursor(null);
-          const restored = historyDraftBackup();
-          setComposerText(restored);
-          ui.appState.setDraftText(draftKey(), restored);
-          textareaRef?.setText(restored);
+          applyComposerText(historyDraftBackup());
         }
         return;
       }
@@ -930,6 +946,7 @@ export function ThreadSurface(props: {
         key.preventDefault();
         if (total > 0) setBlockCursor(total - 1);
         scrollboxRef?.scrollTo(1_000_000);
+        setScrolledAboveBottom(false);
         return;
       }
 
@@ -1210,20 +1227,28 @@ export function ThreadSurface(props: {
         </box>
       </Show>
 
-      {/* Transcript Scroll Area */}
-      <scrollbox
-        ref={(el) => {
-          scrollboxRef = el;
-        }}
-        flexGrow={1}
-        width="100%"
-        stickyScroll={composerFocused()}
-        stickyStart="bottom"
-        scrollX={false}
-        horizontalScrollbarOptions={{ visible: false }}
-        verticalScrollbarOptions={{ visible: true }}
-        onMouseDown={() => setComposerFocused(false)}
-      >
+      {/* Transcript Scroll Area (relative wrapper anchors floating Jump-to-Latest pill cleanly above docks) */}
+      <box position="relative" flexGrow={1} width="100%">
+        <scrollbox
+          ref={(el) => {
+            scrollboxRef = el;
+          }}
+          flexGrow={1}
+          width="100%"
+          height="100%"
+          stickyScroll={composerFocused()}
+          stickyStart="bottom"
+          scrollX={false}
+          horizontalScrollbarOptions={{ visible: false }}
+          verticalScrollbarOptions={{ visible: true }}
+          onMouseDown={() => {
+            setComposerFocused(false);
+            syncScrolledAboveBottom();
+          }}
+          onMouseScroll={() => {
+            setTimeout(syncScrolledAboveBottom, 0);
+          }}
+        >
         <box
           flexDirection="column"
           width="100%"
@@ -1302,7 +1327,7 @@ export function ThreadSurface(props: {
                     </text>
                     <For each={ui.allThreads().slice(0, 5)}>
                       {(entry) => {
-                        const b = resolveThreadStatusBadge(entry.thread, ui.icons());
+                        const b = () => resolveThreadStatusBadge(entry.thread, ui.icons());
                         return (
                           <box
                             flexDirection="row"
@@ -1313,8 +1338,8 @@ export function ThreadSurface(props: {
                             }
                           >
                             <box flexDirection="row" gap={0} flexShrink={1} overflow="hidden">
-                              <text fg={toneColor(ui.theme(), b.tone)} flexShrink={0} wrapMode="none">
-                                {`${b.icon} `}
+                              <text fg={toneColor(ui.theme(), b().tone)} flexShrink={0} wrapMode="none">
+                                {`${b().icon} `}
                               </text>
                               <text fg={c().text} wrapMode="none">
                                 {truncateText(entry.thread.title, Math.max(18, paneWidth() - 22))}
@@ -1510,7 +1535,7 @@ export function ThreadSurface(props: {
                                         (workEntry.item.steps?.length ?? 0) > 0
                                       }
                                     >
-                                      <box flexDirection="column" paddingLeft={3}>
+                                      <box flexDirection="column">
                                         <For
                                           each={
                                             workEntry.item.type === "todo_list"
@@ -1519,71 +1544,95 @@ export function ThreadSurface(props: {
                                           }
                                         >
                                           {(step) => {
-                                            const sIcon =
+                                            const sIcon = () =>
                                               step.status === "completed"
                                                 ? ui.icons().done
                                                 : step.status === "running"
                                                   ? spinner()
                                                   : ui.icons().idle;
-                                            const sColor =
+                                            const sColor = () =>
                                               step.status === "completed"
                                                 ? ui.theme().semantic.success
                                                 : step.status === "running"
                                                   ? ui.theme().semantic.info
                                                   : c().textMuted;
                                             return (
-                                              <text fg={sColor} wrapMode="none">
-                                                {`${sIcon} ${truncateText(step.text, Math.max(18, paneWidth() - 14))}`}
-                                              </text>
+                                              <box flexDirection="row" gap={0} overflow="hidden">
+                                                <text fg={c().border} flexShrink={0} wrapMode="none">
+                                                  {contGlyph()}
+                                                </text>
+                                                <text fg={sColor()} wrapMode="none">
+                                                  {`${sIcon()} ${truncateText(step.text, Math.max(18, paneWidth() - 14))}`}
+                                                </text>
+                                              </box>
                                             );
                                           }}
                                         </For>
+                                        <Show
+                                          when={
+                                            workEntry.item.type === "todo_list" &&
+                                            workEntry.item.steps.length > 8
+                                          }
+                                        >
+                                          <box flexDirection="row" gap={0} overflow="hidden">
+                                            <text fg={c().border} flexShrink={0} wrapMode="none">
+                                              {contGlyph()}
+                                            </text>
+                                            <text fg={c().textMuted} wrapMode="none">
+                                              {`… +${workEntry.item.type === "todo_list" ? workEntry.item.steps.length - 8 : 0} more steps`}
+                                            </text>
+                                          </box>
+                                        </Show>
                                       </box>
                                     </Show>
                                     {/* Inline compact diff snippet for file_change items when diffStr is available */}
                                     <Show when={fileDiffPreview()}>
                                       {(slice) => (
-                                        <box
-                                          flexDirection="column"
-                                          marginLeft={3}
-                                          marginTop={0}
-                                          backgroundColor={c().codeBackground}
-                                          paddingLeft={1}
-                                          paddingRight={1}
-                                        >
-                                          <For each={slice().lines}>
-                                            {(dl) => (
+                                        <box flexDirection="row" gap={0} width="100%">
+                                          <text fg={c().border} flexShrink={0} wrapMode="none">
+                                            {contGlyph()}
+                                          </text>
+                                          <box
+                                            flexDirection="column"
+                                            flexGrow={1}
+                                            backgroundColor={c().codeBackground}
+                                            paddingLeft={1}
+                                            paddingRight={1}
+                                          >
+                                            <For each={slice().lines}>
+                                              {(dl) => (
+                                                <text
+                                                  fg={
+                                                    dl.kind === "added"
+                                                      ? ui.theme().semantic.diffAddFg
+                                                      : dl.kind === "deleted"
+                                                        ? ui.theme().semantic.diffRemoveFg
+                                                        : dl.kind === "hunk"
+                                                          ? ui.theme().semantic.info
+                                                          : c().textMuted
+                                                  }
+                                                  bg={
+                                                    dl.kind === "added"
+                                                      ? ui.theme().semantic.diffAddBg
+                                                      : dl.kind === "deleted"
+                                                        ? ui.theme().semantic.diffRemoveBg
+                                                        : undefined
+                                                  }
+                                                  wrapMode="none"
+                                                >
+                                                  {truncateText(dl.text, Math.max(20, paneWidth() - 16))}
+                                                </text>
+                                              )}
+                                            </For>
+                                            <Show when={slice().truncatedCount > 0}>
                                               <text
-                                                fg={
-                                                  dl.kind === "added"
-                                                    ? ui.theme().semantic.diffAddFg
-                                                    : dl.kind === "deleted"
-                                                      ? ui.theme().semantic.diffRemoveFg
-                                                      : dl.kind === "hunk"
-                                                        ? ui.theme().semantic.info
-                                                        : c().textMuted
-                                                }
-                                                bg={
-                                                  dl.kind === "added"
-                                                    ? ui.theme().semantic.diffAddBg
-                                                    : dl.kind === "deleted"
-                                                      ? ui.theme().semantic.diffRemoveBg
-                                                      : undefined
-                                                }
-                                                wrapMode="none"
+                                                fg={c().textMuted}
+                                                onMouseDown={() => void ui.dispatchCommand("diff.toggle")}
                                               >
-                                                {truncateText(dl.text, Math.max(20, paneWidth() - 14))}
+                                                {`… +${slice().truncatedCount} more lines · g d full diff`}
                                               </text>
-                                            )}
-                                          </For>
-                                          <Show when={slice().truncatedCount > 0}>
-                                            <text
-                                              fg={c().textMuted}
-                                              onMouseDown={() => void ui.dispatchCommand("diff.toggle")}
-                                            >
-                                              {`… +${slice().truncatedCount} more lines · g d full diff`}
-                                            </text>
-                                          </Show>
+                                            </Show>
+                                          </box>
                                         </box>
                                       )}
                                     </Show>
@@ -1981,7 +2030,44 @@ export function ThreadSurface(props: {
             </Show>
           </Show>
         </box>
-      </scrollbox>
+        </scrollbox>
+
+        {/* Floating "Jump to Latest" Pill anchored inside transcript viewport (never overlaps docks) */}
+        <Show
+          when={
+            !composerFocused() &&
+            timelineBlocks().length > 0 &&
+            (scrolledAboveBottom() ||
+              (timelineBlocks().length > 1 && blockCursor() < timelineBlocks().length - 1))
+          }
+        >
+          <box
+            position="absolute"
+            right={2}
+            bottom={1}
+            zIndex={40}
+            border={true}
+            borderStyle="rounded"
+            borderColor={isRunning() ? ui.theme().semantic.info : c().accent}
+            backgroundColor={c().surfaceOverlay}
+            paddingLeft={1}
+            paddingRight={1}
+            onMouseDown={() => {
+              setBlockCursor(Math.max(0, timelineBlocks().length - 1));
+              scrollboxRef?.scrollTo(1_000_000);
+              setScrolledAboveBottom(false);
+            }}
+          >
+            <text fg={isRunning() ? ui.theme().semantic.info : c().accent} wrapMode="none">
+              <strong>
+                {isRunning()
+                  ? `${spinner()} Streaming below · G`
+                  : `↓ Latest (${blockCursor() + 1}/${timelineBlocks().length}) · G`}
+              </strong>
+            </text>
+          </box>
+        </Show>
+      </box>
 
       {/* Interactive Interrupt Dock 1: Pending Approvals (left warning rail) */}
       <Show when={(pendingRequests()?.approvals.length ?? 0) > 0}>
@@ -2179,41 +2265,6 @@ export function ThreadSurface(props: {
               </box>
             )}
           </For>
-        </box>
-      </Show>
-
-      {/* Floating "Jump to Latest" Pill when scrolled up in NORMAL mode (OpenCode / Claude Code style) */}
-      <Show
-        when={
-          !composerFocused() &&
-          timelineBlocks().length > 1 &&
-          blockCursor() < timelineBlocks().length - 1
-        }
-      >
-        <box
-          position="absolute"
-          right={2}
-          bottom={composerLines() + 3}
-          zIndex={40}
-          border={true}
-          borderStyle="rounded"
-          borderColor={isRunning() ? ui.theme().semantic.info : c().accent}
-          backgroundColor={c().surfaceOverlay}
-          paddingLeft={1}
-          paddingRight={1}
-          onMouseDown={() => {
-            setBlockCursor(Math.max(0, timelineBlocks().length - 1));
-            scrollboxRef?.scrollTo(1_000_000);
-            setComposerFocused(true);
-          }}
-        >
-          <text fg={isRunning() ? ui.theme().semantic.info : c().accent} wrapMode="none">
-            <strong>
-              {isRunning()
-                ? `${spinner()} Streaming below · G`
-                : `↓ Latest (${blockCursor() + 1}/${timelineBlocks().length}) · G`}
-            </strong>
-          </text>
         </box>
       </Show>
 
