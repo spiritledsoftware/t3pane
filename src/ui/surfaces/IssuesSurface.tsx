@@ -2,8 +2,10 @@ import { useKeyboard } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { IssueInvolvement, IssueListState } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
+import { clampSelectionIndex } from "../../state/secondarySurfaces.ts";
+import { resolveIssueIdentity } from "../../state/workspaceSurfaces.ts";
 import { formatRelativeTime, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { KeyHintsBar, QuietAction, SurfaceHeader, TabStrip, ToastStack } from "../components/Primitives.tsx";
 
@@ -50,7 +52,24 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
     return r._tag === "Success" ? r.value.entries : [];
   });
 
+  createEffect(() => {
+    const count = items().length;
+    setSelectedIdx((i) => clampSelectionIndex(i, count));
+  });
+
   const selectedIssue = () => items()[selectedIdx()] ?? null;
+
+  // Close and reset open comment composer when switching issues
+  createEffect(
+    on(
+      () => resolveIssueIdentity(selectedIssue()),
+      () => {
+        setCommentOpen(false);
+        setCommentBody("");
+      },
+      { defer: true },
+    ),
+  );
 
   createEffect(() => {
     const iss = selectedIssue();

@@ -6,6 +6,7 @@ import { GitRefName } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
+import { resolveFullThreadDiffTurnCount } from "../../state/workspaceSurfaces.ts";
 import { truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import {
   DiffStatPips,
@@ -124,10 +125,9 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
   const fullThreadDiffRes = useDynamicAtom(
     ui.runtime.registry,
     () => {
-      if (ui.appState.diffScope() !== "latest") return null;
+      const latestTurn = resolveFullThreadDiffTurnCount(ui.appState.diffScope(), checkpoints());
       const t = thread();
-      const latestTurn = checkpoints().at(-1)?.checkpointTurnCount ?? 1;
-      if (!t) return null;
+      if (!t || latestTurn === null) return null;
       return ui.runtime.atoms.orchestration.fullThreadDiff({
         environmentId: t.environmentId,
         input: {
@@ -752,7 +752,11 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
               fallback={
                 <box padding={1}>
                   <text fg={c().textMuted}>
-                    {diffLoading() ? "Loading diff…" : "Working tree clean."}
+                    {diffLoading()
+                      ? "Loading diff…"
+                      : ui.appState.diffScope() === "latest" && checkpoints().length === 0
+                        ? "No thread checkpoints yet."
+                        : "Working tree clean."}
                   </text>
                 </box>
               }

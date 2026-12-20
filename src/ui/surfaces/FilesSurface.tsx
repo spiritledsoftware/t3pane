@@ -1,8 +1,13 @@
 import { pathToFiletype } from "@opentui/core";
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { AsyncResult } from "effect/reactivity";
-import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
+import { clampSelectionIndex } from "../../state/secondarySurfaces.ts";
+import {
+  deriveFileRowVisualState,
+  shouldResetSelectedFilePath,
+} from "../../state/workspaceSurfaces.ts";
 import { truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import {
   HighlightedText,
@@ -55,6 +60,21 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
   const entries = createMemo(() => {
     const res = entriesRes();
     return res._tag === "Success" ? res.value.entries : [];
+  });
+
+  // Reset stale file selection when cwd changes across threads/projects/worktrees
+  createEffect(
+    on(cwd, (nextCwd, prevCwd) => {
+      if (shouldResetSelectedFilePath(prevCwd, nextCwd)) {
+        ui.appState.setSelectedFilePath(null);
+        setCursorIdx(0);
+      }
+    }),
+  );
+
+  createEffect(() => {
+    const count = entries().length;
+    setCursorIdx((i) => clampSelectionIndex(i, count));
   });
 
   createEffect(() => {
@@ -217,10 +237,11 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
           <scrollbox flexGrow={1} width="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }}>
             <For each={entries()}>
               {(entry, idx) => {
-                const selected = () => cursorIdx() === idx() || activeFilePath() === entry.path;
+                const rowVisual = () =>
+                  deriveFileRowVisualState(cursorIdx() === idx(), activeFilePath() === entry.path);
                 const treeW = () => (dims().width < 76 ? 22 : 30);
                 const q = () => filter().trim();
-                const maxChars = () => Math.max(10, treeW() - 5);
+                const maxChars = () => Math.max(10, treeW() - 6);
                 const splitPath = () => formatSplitPath(entry.path, maxChars(), truncateText);
                 const filteredMatch = createMemo(() => {
                   const query = q();
@@ -240,21 +261,41 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
                   return { display, indices };
                 });
 
+                const rowBg = () => {
+                  const role = rowVisual().backgroundRole;
+                  return role ? c()[role] : undefined;
+                };
+
+                const labelFg = () => {
+                  if (entry.kind === "directory") return c().accent;
+                  const kind = rowVisual().kind;
+                  if (kind === "active") return c().accent;
+                  if (kind === "active-and-cursor" || kind === "cursor") return c().text;
+                  return c().sidebarForeground;
+                };
+
                 return (
                   <box
                     flexDirection="row"
                     width="100%"
                     height={1}
-                    border={selected() ? ["left"] : []}
+                    border={rowVisual().showActiveRail ? ["left"] : []}
                     borderColor={c().accent}
-                    paddingLeft={selected() ? 0 : 1}
+                    paddingLeft={rowVisual().showActiveRail ? 0 : 1}
                     paddingRight={1}
-                    backgroundColor={selected() ? c().sidebarRowActive : undefined}
+                    backgroundColor={rowBg()}
                     onMouseDown={() => {
                       setCursorIdx(idx());
                       if (entry.kind === "file") ui.appState.setSelectedFilePath(entry.path);
                     }}
                   >
+                    <text
+                      fg={rowVisual().showCursorGlyph ? c().accent : c().sidebarMutedForeground}
+                      flexShrink={0}
+                      wrapMode="none"
+                    >
+                      {rowVisual().showCursorGlyph ? `${ui.icons().cursor}` : " "}
+                    </text>
                     <text fg={entry.kind === "directory" ? c().accent : c().sidebarMutedForeground} flexShrink={0} wrapMode="none">
                       {`${ui.fileIcon(entry.path, entry.kind === "directory")} `}
                     </text>
@@ -267,17 +308,8 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
                               {splitPath().dirText}
                             </text>
                           </Show>
-                          <text
-                            fg={
-                              entry.kind === "directory"
-                                ? c().accent
-                                : selected()
-                                  ? c().text
-                                  : c().sidebarForeground
-                            }
-                            wrapMode="none"
-                          >
-                            {selected() ? <strong>{splitPath().baseText}</strong> : splitPath().baseText}
+                          <text fg={labelFg()} wrapMode="none">
+                            {rowVisual().bold ? <strong>{splitPath().baseText}</strong> : splitPath().baseText}
                           </text>
                         </box>
                       }
@@ -286,17 +318,11 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
                         <HighlightedText
                           text={match().display}
                           indices={match().indices}
-                          fg={
-                            entry.kind === "directory"
-                              ? c().accent
-                              : selected()
-                                ? c().text
-                                : c().sidebarForeground
-                          }
+                          fg={labelFg()}
                           matchFg={
                             entry.kind === "directory" ? ui.theme().semantic.info : c().accent
                           }
-                          bold={selected()}
+                          bold={rowVisual().bold}
                         />
                       )}
                     </Show>
