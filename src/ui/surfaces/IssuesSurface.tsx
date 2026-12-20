@@ -2,9 +2,9 @@ import { useKeyboard } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { IssueInvolvement, IssueListState } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
-import { formatRelativeTime, truncateText, useGlobalShortcuts, useT3Ui } from "../context.tsx";
+import { formatRelativeTime, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { KeyHintsBar, QuietAction, SurfaceHeader, TabStrip, ToastStack } from "../components/Primitives.tsx";
 
 export function IssuesSurface(props: { readonly focused?: boolean; readonly standalone?: boolean }) {
@@ -20,9 +20,10 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
   const [commentOpen, setCommentOpen] = createSignal(false);
   const [commentBody, setCommentBody] = createSignal("");
 
-  if (props.standalone) {
-    useGlobalShortcuts({ inEditor: () => searchFocused() || commentOpen() });
-  }
+  useSurfaceKeyContext("issues", () => ({
+    active: isFocused(),
+    editableFocus: isFocused() && (searchFocused() || commentOpen()),
+  }));
 
   const envId = () => ui.primaryEnvId();
 
@@ -50,6 +51,22 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
   });
 
   const selectedIssue = () => items()[selectedIdx()] ?? null;
+
+  createEffect(() => {
+    const iss = selectedIssue();
+    if (isFocused() && iss?.url) {
+      ui.appState.setSurfaceReferenceHint("issues", {
+        surface: "issues",
+        url: iss.url,
+        citeText: `${iss.key}: ${iss.title} (${iss.url})`,
+      });
+    } else {
+      ui.appState.setSurfaceReferenceHint("issues", null);
+    }
+  });
+  onCleanup(() => {
+    ui.appState.setSurfaceReferenceHint("issues", null);
+  });
 
   const detailRes = useDynamicAtom(
     ui.runtime.registry,
@@ -108,8 +125,8 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
   };
 
   useKeyboard((key) => {
+    if (key.defaultPrevented || ui.pendingChords().length > 0) return;
     if (!isFocused() || ui.appState.overlay().kind !== "none") return;
-    if (ui.appState.leaderPrefix() !== null) return;
 
     if (commentOpen()) {
       if (key.name === "escape") {

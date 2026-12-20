@@ -1,4 +1,4 @@
-import type { ColorInput } from "@opentui/core";
+import type { ColorInput, ScrollBoxRenderable } from "@opentui/core";
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type {
@@ -17,21 +17,32 @@ import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from
 import {
   getT3PaneConfigDir,
   getT3PaneStateDir,
+  getTuiKeybindingsPath,
   getTuiSettingsPath,
-  getUserKeybindingsPath,
   getUserPreferencesPath,
 } from "../../runtime/paths.ts";
+import { ensureKeybindingsStarterFile } from "../../runtime/tuiKeybindings.ts";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import {
+  ALL_STATIC_TUI_COMMANDS,
+  getCommandMetadata,
+  type TuiKeybindingCommand,
+} from "../../state/keybindingCommands.ts";
+import {
+  DEFAULT_LEADER_KEY,
+  MAX_SEQUENCE_LENGTH,
   formatKeyEventChord,
-  resetUserKeybindingOverrides,
-  saveUserKeybindingOverride,
-  type TuiCommandId,
+  formatLeaderDisplay,
+  getEffectiveKeybindingRows,
+  normalizeRecordedSequence,
+  parseTuiChord,
+  parseTuiKeySequence,
+  validateLeaderKeyChord,
 } from "../../state/keybindings.ts";
-import { formatRelativeTime, truncateText, useGlobalShortcuts, useT3Ui } from "../context.tsx";
+import { formatRelativeTime, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { listAvailableThemes, resolveTuiTheme } from "../theme/palette.ts";
 import type { TuiIcons } from "../theme/icons.ts";
-import { KeyHintsBar, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
+import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
 
 interface SettingsSectionDef {
   readonly id: string;
@@ -95,6 +106,7 @@ export function SettingsSurface(props: {
   const c = () => ui.theme().colors;
   const isFocused = () => props.standalone || props.focused === true;
 
+  let contentScrollRef: ScrollBoxRenderable | undefined;
   const [paneFocus, setPaneFocus] = createSignal<"nav" | "content">("nav");
   const [contentIdx, setContentIdx] = createSignal(0);
   const [search, setSearch] = createSignal("");
@@ -112,15 +124,148 @@ export function SettingsSurface(props: {
   const [scriptName, setScriptName] = createSignal("");
   const [scriptCmd, setScriptCmd] = createSignal("");
 
-  // Keybinding rebind capture state
-  const [rebindingCmd, setRebindingCmd] = createSignal<TuiCommandId | null>(null);
+  // Keybinding editor state (Leader Key row at idx 0, active/all toggle, filter, 1-chord & sequence capture)
+  type KeybindingListRow =
+    | { readonly kind: "leader" }
+    | {
+        readonly kind: "rule";
+        readonly command: TuiKeybindingCommand | null;
+        readonly label: string;
+        readonly key: string | null;
+        readonly when?: string;
+        readonly origin: "default" | "custom" | "unbound";
+        readonly hasDefaultBinding?: boolean;
+      };
+
+  const [kbFilter, setKbFilter] = createSignal("");
+  const [kbFilterFocused, setKbFilterFocused] = createSignal(false);
+  const [kbShowAllCommands, setKbShowAllCommands] = createSignal(false);
+  type KeybindingCaptureState =
+    | { readonly mode: "none" }
+    | { readonly mode: "leader" }
+    | {
+        readonly mode: "chord";
+        readonly row: Extract<KeybindingListRow, { kind: "rule" }>;
+      }
+    | {
+        readonly mode: "sequence";
+        readonly row: Extract<KeybindingListRow, { kind: "rule" }>;
+        readonly chords: ReadonlyArray<string>;
+      };
+
+  const [captureState, setCaptureState] = createSignal<KeybindingCaptureState>({ mode: "none" });
+
+  const formatCapturePrompt = (cap: KeybindingCaptureState): string => {
+    if (cap.mode === "leader") {
+      return "Recording Leader Key… Press a key or chord like Ctrl+X (Esc cancels)";
+    }
+    if (cap.mode === "chord") {
+      return `Recording chord for "${cap.row.label}"… Press chord (Esc cancels)`;
+    }
+    if (cap.mode === "sequence") {
+      return `Recording sequence for "${cap.row.label}": [${cap.chords.join(" ") || "…"}] (Enter saves · Backspace pops · Esc cancels)`;
+    }
+    return "";
+  };
+
+  const openKeybindingsInEditor = () => {
+    const kbPath = ensureKeybindingsStarterFile(getTuiKeybindingsPath());
+    void ui.openFileInEditor(kbPath);
+  };
+
+  const confirmResetAllKeybindings = () => {
+    void ui.surfaceManager.openOverlay({
+      kind: "confirm",
+      title: "Reset All Keybindings",
+      message: `Clear all overrides in ${getTuiKeybindingsPath()} back to defaults?`,
+      confirmLabel: "Reset All",
+      onConfirm: () => {
+        ui.appState.resetAllKeybindings();
+        ui.appState.pushToast("Reset all keybindings to defaults", "success");
+      },
+    });
+  };
+
+  const moveContentSelection = (delta: number, count: number) => {
+    if (count <= 0) return;
+    const next = Math.max(0, Math.min(count - 1, contentIdx() + delta));
+    setContentIdx(next);
+    contentScrollRef?.scrollTo(Math.max(0, next - 4));
+  };
+
+  const keybindingRows = createMemo<ReadonlyArray<KeybindingListRow>>(() => {
+    const effective = getEffectiveKeybindingRows(ui.appState.compiledKeybindings());
+    const boundCommands = new Set<string>();
+    const ruleRows: Array<Extract<KeybindingListRow, { kind: "rule" }>> = [];
+
+    for (const r of effective) {
+      if (r.command === null) {
+        ruleRows.push({
+          kind: "rule",
+          command: null,
+          label: "Unbound key",
+          key: r.key,
+          when: r.when,
+          origin: "unbound",
+          hasDefaultBinding: false,
+        });
+        continue;
+      }
+      if (r.origin !== "unbound") boundCommands.add(r.command);
+      if (!kbShowAllCommands() && r.origin === "unbound") continue;
+      ruleRows.push({
+        kind: "rule",
+        command: r.command,
+        label: getCommandMetadata(r.command).label,
+        key: r.key,
+        when: r.when,
+        origin: r.origin,
+        hasDefaultBinding: r.hasDefaultBinding,
+      });
+    }
+
+    if (kbShowAllCommands()) {
+      for (const cmd of ALL_STATIC_TUI_COMMANDS) {
+        if (!boundCommands.has(cmd)) {
+          ruleRows.push({
+            kind: "rule",
+            command: cmd,
+            label: getCommandMetadata(cmd).label,
+            key: null,
+            origin: "unbound",
+            hasDefaultBinding: false,
+          });
+        }
+      }
+    }
+
+    const q = kbFilter().trim().toLowerCase();
+    const filtered = q
+      ? ruleRows.filter(
+          (r) =>
+            (r.command?.toLowerCase().includes(q) ?? false) ||
+            r.label.toLowerCase().includes(q) ||
+            (r.key?.toLowerCase().includes(q) ?? false) ||
+            (r.when?.toLowerCase().includes(q) ?? false),
+        )
+      : ruleRows;
+
+    return [{ kind: "leader" }, ...filtered];
+  });
 
   const inForm = () =>
-    searchFocused() || mcpFormOpen() || scriptFormOpen() || rebindingCmd() !== null;
+    searchFocused() ||
+    kbFilterFocused() ||
+    mcpFormOpen() ||
+    scriptFormOpen() ||
+    captureState().mode !== "none";
 
-  if (props.standalone) {
-    useGlobalShortcuts({ inEditor: inForm });
-  }
+  useSurfaceKeyContext("settings", () => ({
+    active: isFocused(),
+    settingsFocus: isFocused(),
+    editableFocus: isFocused() && inForm(),
+    recordingKeybinding: isFocused() && captureState().mode !== "none",
+  }));
 
   const envId = () => ui.primaryEnvId();
   const section = () => ui.appState.settingsSection();
@@ -239,7 +384,7 @@ export function SettingsSurface(props: {
       case "tools":
         return mcpEntries().length + 1; // index 0 = mcpGatewayEnabled
       case "keybindings":
-        return ui.appState.keybindings().length;
+        return keybindingRows().length;
       default:
         return 0;
     }
@@ -500,11 +645,22 @@ export function SettingsSurface(props: {
         }
         return;
       case "keybindings": {
-        const rule = ui.appState.keybindings()[idx];
-        if (rule) {
-          setRebindingCmd(rule.command);
-          ui.appState.pushToast(`Press new key chord for "${rule.description}" (Esc cancels)…`, "info");
+        const row = keybindingRows()[idx];
+        if (!row) return;
+        if (row.kind === "leader") {
+          setCaptureState({ mode: "leader" });
+          ui.appState.pushToast(
+            "Press new Leader Key chord (e.g. Space, ,, Ctrl+X — Esc cancels)…",
+            "info",
+          );
+          return;
         }
+        if (row.command === null) {
+          ui.appState.pushToast("Press u to remove this unbind rule", "info");
+          return;
+        }
+        setCaptureState({ mode: "chord", row });
+        ui.appState.pushToast(`Press new chord for "${row.label}" (Esc cancels)…`, "info");
         return;
       }
       default:
@@ -512,23 +668,110 @@ export function SettingsSurface(props: {
     }
   };
 
+  const commitKeybindingRow = (
+    row: Extract<KeybindingListRow, { kind: "rule" }>,
+    newKey: string,
+  ) => {
+    if (!row.command) return;
+    const validated = parseTuiKeySequence(newKey, ui.appState.tuiSettings().leaderKey);
+    if (!validated.ok) {
+      ui.appState.pushToast(`Invalid key sequence "${newKey}": ${validated.error}`, "warning");
+      return;
+    }
+    const res = ui.appState.upsertKeybindingOverride(
+      { key: newKey, command: row.command, when: row.when },
+      row.key
+        ? { key: row.key, when: row.when, isDefault: Boolean(row.hasDefaultBinding) }
+        : undefined,
+    );
+    if (res.ok) {
+      ui.appState.pushToast(`Bound "${row.label}" to [${newKey}]`, "success");
+    }
+  };
+
   useKeyboard((key) => {
     if (!isFocused() || ui.appState.overlay().kind !== "none") return;
-    if (ui.appState.leaderPrefix() !== null) return;
 
-    // Capturing a new keybinding chord
-    if (rebindingCmd() !== null) {
+    // Capturing Leader Key, single Chord, or multi-chord Key Sequence (runs while recordingKeybinding=true)
+    const cap = captureState();
+    if (cap.mode !== "none") {
       key.preventDefault();
-      if (key.name === "escape") {
-        setRebindingCmd(null);
+      const noMods = !key.ctrl && !key.option && !key.meta && !key.shift && !key.super;
+      if (cap.mode === "leader") {
+        if (noMods && key.name === "escape") {
+          setCaptureState({ mode: "none" });
+          return;
+        }
+        const chord = formatKeyEventChord(key);
+        const valid = validateLeaderKeyChord(chord);
+        setCaptureState({ mode: "none" });
+        if (!valid) {
+          ui.appState.pushToast(`"${chord}" cannot be used as Leader Key`, "warning");
+          return;
+        }
+        ui.appState.updateTuiSettings({ leaderKey: valid });
+        ui.appState.pushToast(`Leader Key set to [${valid}]`, "success");
         return;
       }
-      const chord = formatKeyEventChord(key);
-      const cmd = rebindingCmd()!;
-      setRebindingCmd(null);
-      const updated = saveUserKeybindingOverride(cmd, chord);
-      ui.appState.setKeybindings(updated);
-      ui.appState.pushToast(`Bound "${cmd}" to [${chord}]`, "success");
+
+      if (cap.mode === "chord") {
+        if (noMods && key.name === "escape") {
+          setCaptureState({ mode: "none" });
+          return;
+        }
+        const chord = formatKeyEventChord(key);
+        setCaptureState({ mode: "none" });
+        if (!parseTuiChord(chord)) {
+          ui.appState.pushToast(`Unsupported key chord "${chord}"`, "warning");
+          return;
+        }
+        commitKeybindingRow(cap.row, chord);
+        return;
+      }
+
+      if (cap.mode === "sequence") {
+        if (noMods && key.name === "escape") {
+          setCaptureState({ mode: "none" });
+          return;
+        }
+        if (noMods && key.name === "backspace") {
+          setCaptureState({ ...cap, chords: cap.chords.slice(0, -1) });
+          return;
+        }
+        if (noMods && key.name === "return" && cap.chords.length > 0) {
+          const normalized = normalizeRecordedSequence(
+            cap.chords,
+            ui.appState.tuiSettings().leaderKey,
+          );
+          setCaptureState({ mode: "none" });
+          commitKeybindingRow(cap.row, normalized);
+          return;
+        }
+        if (cap.chords.length < MAX_SEQUENCE_LENGTH) {
+          const chord = formatKeyEventChord(key);
+          if (!parseTuiChord(chord)) {
+            ui.appState.pushToast(`Unsupported key chord "${chord}"`, "warning");
+            return;
+          }
+          setCaptureState({ ...cap, chords: [...cap.chords, chord] });
+        }
+        return;
+      }
+    }
+
+    if (key.defaultPrevented || ui.pendingChords().length > 0) return;
+
+    if (kbFilterFocused()) {
+      if (key.name === "escape") {
+        key.preventDefault();
+        if (kbFilter().length > 0) setKbFilter("");
+        setKbFilterFocused(false);
+        setContentIdx(0);
+      } else if (key.name === "return") {
+        key.preventDefault();
+        setKbFilterFocused(false);
+        setContentIdx(0);
+      }
       return;
     }
 
@@ -576,7 +819,11 @@ export function SettingsSurface(props: {
 
     if (key.name === "/") {
       key.preventDefault();
-      setSearchFocused(true);
+      if (paneFocus() === "content" && section() === "keybindings") {
+        setKbFilterFocused(true);
+      } else {
+        setSearchFocused(true);
+      }
       return;
     }
 
@@ -606,19 +853,40 @@ export function SettingsSurface(props: {
 
     // Right Content focus
     const count = activeSectionItemCount();
-    if (key.name === "escape" || key.name === "left" || key.name === "h") {
+    if (key.name === "escape") {
+      key.preventDefault();
+      if (section() === "keybindings" && kbFilter().length > 0) {
+        setKbFilter("");
+        setContentIdx(0);
+        contentScrollRef?.scrollTo(0);
+      } else {
+        setPaneFocus("nav");
+      }
+      return;
+    }
+    if (key.name === "left" || key.name === "h") {
       key.preventDefault();
       setPaneFocus("nav");
       return;
     }
     if (key.name === "down" || key.name === "j") {
       key.preventDefault();
-      if (count > 0) setContentIdx((i) => Math.min(count - 1, i + 1));
+      moveContentSelection(1, count);
       return;
     }
     if (key.name === "up" || key.name === "k") {
       key.preventDefault();
-      setContentIdx((i) => Math.max(0, i - 1));
+      moveContentSelection(-1, count);
+      return;
+    }
+    if (key.name === "pagedown") {
+      key.preventDefault();
+      moveContentSelection(10, count);
+      return;
+    }
+    if (key.name === "pageup") {
+      key.preventDefault();
+      moveContentSelection(-10, count);
       return;
     }
     if (key.name === "return" || key.name === "space") {
@@ -707,10 +975,57 @@ export function SettingsSurface(props: {
         });
         ui.appState.pushToast("Refreshing provider status & catalogs…", "info");
       }
+    } else if (section() === "keybindings" && paneFocus() === "content" && key.name === "f") {
+      key.preventDefault();
+      setKbFilterFocused(true);
+    } else if (section() === "keybindings" && paneFocus() === "content" && key.name === "a") {
+      key.preventDefault();
+      setKbShowAllCommands((v) => !v);
+      setContentIdx(0);
+    } else if (section() === "keybindings" && paneFocus() === "content" && key.name === "s") {
+      const row = keybindingRows()[contentIdx()];
+      if (row?.kind === "rule" && row.command !== null) {
+        key.preventDefault();
+        setCaptureState({ mode: "sequence", row, chords: [] });
+      }
+    } else if (section() === "keybindings" && paneFocus() === "content" && key.name === "x") {
+      const row = keybindingRows()[contentIdx()];
+      if (row?.kind === "rule" && row.command !== null && row.key) {
+        key.preventDefault();
+        const res = ui.appState.unbindKeybinding({
+          key: row.key,
+          when: row.when,
+          isDefault: Boolean(row.hasDefaultBinding),
+        });
+        if (res.ok) ui.appState.pushToast(`Unbound [${row.key}] (${row.command})`, "info");
+      }
+    } else if (section() === "keybindings" && paneFocus() === "content" && key.name === "u") {
+      const row = keybindingRows()[contentIdx()];
+      if (row?.kind === "leader") {
+        key.preventDefault();
+        ui.appState.updateTuiSettings({ leaderKey: DEFAULT_LEADER_KEY });
+        ui.appState.pushToast(`Reset Leader Key to [${DEFAULT_LEADER_KEY}]`, "info");
+      } else if (row?.kind === "rule") {
+        key.preventDefault();
+        const res = ui.appState.resetCommandKeybindings(
+          row.command,
+          row.key ? { key: row.key, when: row.when } : undefined,
+        );
+        if (res.ok) {
+          ui.appState.pushToast(
+            row.command
+              ? `Reset overrides for "${row.command}"`
+              : `Removed unbind rule for [${row.key ?? ""}]`,
+            "info",
+          );
+        }
+      }
+    } else if (section() === "keybindings" && key.name === "e") {
+      key.preventDefault();
+      openKeybindingsInEditor();
     } else if (section() === "keybindings" && key.name === "r" && key.shift) {
-      const defaults = resetUserKeybindingOverrides();
-      ui.appState.setKeybindings(defaults);
-      ui.appState.pushToast("Reset all keybindings to defaults", "success");
+      key.preventDefault();
+      confirmResetAllKeybindings();
     }
   });
 
@@ -856,6 +1171,9 @@ export function SettingsSurface(props: {
 
         {/* Right Section Content */}
         <scrollbox
+          ref={(el) => {
+            contentScrollRef = el;
+          }}
           flexGrow={1}
           height="100%"
           scrollX={false}
@@ -1556,60 +1874,183 @@ export function SettingsSurface(props: {
 
               {/* KEYBINDINGS */}
               <Match when={section() === "keybindings"}>
-                <box flexDirection="row" justifyContent="space-between">
-                  <text fg={c().text}>
-                    <strong>Keybindings</strong> (Enter to rebind · Shift+R reset defaults)
-                  </text>
-                  <text
-                    fg={c().error}
-                    onMouseDown={() => {
-                      ui.appState.setKeybindings(resetUserKeybindingOverrides());
-                      ui.appState.pushToast("Reset keybindings to defaults", "success");
-                    }}
-                  >
-                    [Shift+R:Reset]
-                  </text>
-                </box>
-                <text fg={c().textMuted}>{`Override file: ${getUserKeybindingsPath()}`}</text>
-                <Show when={rebindingCmd()}>
-                  <box
-                    border={true}
-                    borderStyle="rounded"
-                    borderColor={c().accent}
-                    backgroundColor={c().surfaceOverlay}
-                    paddingLeft={1}
-                    paddingRight={1}
-                  >
-                    <text fg={c().accent}>
-                      <strong>{`Recording new chord for ${rebindingCmd()}… Press desired key combo (Esc cancels)`}</strong>
-                    </text>
-                  </box>
-                </Show>
-                <For each={ui.appState.keybindings()}>
-                  {(rule, idx) => {
-                    const selected = () => paneFocus() === "content" && contentIdx() === idx();
-                    return (
-                      <box
-                        flexDirection="row"
-                        justifyContent="space-between"
-                        width="100%"
-                        paddingLeft={1}
-                        paddingRight={1}
-                        backgroundColor={selected() ? c().sidebarRowActive : undefined}
-                        onMouseDown={() => {
-                          setPaneFocus("content");
-                          setContentIdx(idx());
-                          setRebindingCmd(rule.command);
-                        }}
-                      >
-                        <text fg={selected() ? c().accent : c().text}>
-                          {`${selected() ? `${ui.icons().cursor} ` : "  "}${rule.description}`}
-                        </text>
-                        <text fg={c().accent}>{`[${rule.key}]`}</text>
+                {(() => {
+                  const contentCols = () => Math.max(36, dims().width - navWidth() - 4);
+                  return (
+                    <>
+                      <box flexDirection="row" justifyContent="space-between" width="100%" gap={2}>
+                        <box flexDirection="row" gap={1}>
+                          <text fg={c().text} wrapMode="none">
+                            <strong>Keybindings</strong>
+                          </text>
+                          <text fg={c().textMuted} wrapMode="none">
+                            {`· ${kbShowAllCommands() ? "All commands" : "Active rules"}`}
+                          </text>
+                        </box>
+                        <box flexDirection="row" gap={2} flexShrink={0}>
+                          <QuietAction
+                            keyHint="e"
+                            label="Edit"
+                            color={c().accent}
+                            onPress={openKeybindingsInEditor}
+                          />
+                          <QuietAction
+                            keyHint="Shift+R"
+                            label="Reset"
+                            color={c().error}
+                            onPress={confirmResetAllKeybindings}
+                          />
+                        </box>
                       </box>
-                    );
-                  }}
-                </For>
+                      <box flexDirection="row" justifyContent="space-between" width="100%" gap={2}>
+                        <text fg={c().textMuted} wrapMode="none">
+                          {truncateText(getTuiKeybindingsPath(), Math.max(20, contentCols() - 22))}
+                        </text>
+                        <text fg={c().accent} wrapMode="none" flexShrink={0}>
+                          {`Leader: [${ui.appState.tuiSettings().leaderKey}] (${formatLeaderDisplay(ui.appState.tuiSettings().leaderKey)})`}
+                        </text>
+                      </box>
+                      <Show when={ui.appState.keybindingDiagnostics().length > 0}>
+                        <RailBlock railColor={c().warning} bg={c().surfaceRaised}>
+                          <text fg={c().warning}>
+                            <strong>{`Keybinding diagnostics (${ui.appState.keybindingDiagnostics().length})`}</strong>
+                          </text>
+                          <For each={ui.appState.keybindingDiagnostics().slice(0, 4)}>
+                            {(d) => <text fg={c().textMuted}>{`• ${d.message}`}</text>}
+                          </For>
+                        </RailBlock>
+                      </Show>
+                      <Show when={kbFilterFocused() || kbFilter().length > 0}>
+                        <box
+                          flexDirection="row"
+                          border={["bottom"]}
+                          borderColor={kbFilterFocused() ? c().accent : c().border}
+                          backgroundColor={c().surfaceRaised}
+                          paddingLeft={1}
+                          paddingRight={1}
+                          gap={1}
+                        >
+                          <text fg={c().accent}>Filter:</text>
+                          <input
+                            flexGrow={1}
+                            focused={kbFilterFocused()}
+                            value={kbFilter()}
+                            placeholder="Filter commands, keys, or when…"
+                            textColor={c().text}
+                            focusedTextColor={c().text}
+                            backgroundColor={c().surfaceRaised}
+                            focusedBackgroundColor={c().surfaceRaised}
+                            placeholderColor={c().placeholder}
+                            onInput={(v: string) => {
+                              setKbFilter(v);
+                              setContentIdx(0);
+                            }}
+                          />
+                        </box>
+                      </Show>
+                      <Show when={captureState().mode !== "none"}>
+                        <RailBlock railColor={c().accent} bg={c().surfaceOverlay}>
+                          <text fg={c().accent}>
+                            <strong>{formatCapturePrompt(captureState())}</strong>
+                          </text>
+                        </RailBlock>
+                      </Show>
+                      <For each={keybindingRows()}>
+                        {(row, idx) => {
+                          const selected = () => paneFocus() === "content" && contentIdx() === idx();
+                          if (row.kind === "leader") {
+                            return (
+                              <box
+                                flexDirection="row"
+                                justifyContent="space-between"
+                                width="100%"
+                                paddingLeft={1}
+                                paddingRight={1}
+                                border={["left", "bottom"]}
+                                borderColor={selected() ? c().accent : c().border}
+                                backgroundColor={selected() ? c().sidebarRowActive : c().surfaceRaised}
+                                onMouseDown={() => {
+                                  setPaneFocus("content");
+                                  setContentIdx(idx());
+                                  setCaptureState({ mode: "leader" });
+                                }}
+                              >
+                                <text fg={selected() ? c().accent : c().text} wrapMode="none">
+                                  <strong>
+                                    {truncateText(
+                                      `${selected() ? `${ui.icons().cursor} ` : "  "}Leader Key (<leader>) · tui-settings.json`,
+                                      Math.max(18, contentCols() - 16),
+                                    )}
+                                  </strong>
+                                </text>
+                                <text fg={c().accent} wrapMode="none" flexShrink={0}>
+                                  <strong>{`[${ui.appState.tuiSettings().leaderKey}]`}</strong>
+                                </text>
+                              </box>
+                            );
+                          }
+                          const badgeColor =
+                            row.origin === "custom"
+                              ? ui.theme().semantic.success
+                              : row.origin === "unbound"
+                                ? c().error
+                                : c().textMuted;
+                          const keyText = row.key ? `[${row.key}]` : "[unbound]";
+                          const showWhen = () => Boolean(row.when) && contentCols() >= 72;
+                          return (
+                            <box
+                              flexDirection="row"
+                              justifyContent="space-between"
+                              gap={1}
+                              width="100%"
+                              paddingLeft={1}
+                              paddingRight={1}
+                              border={["left"]}
+                              borderColor={selected() ? c().accent : c().border}
+                              backgroundColor={selected() ? c().sidebarRowActive : undefined}
+                              onMouseDown={() => {
+                                setPaneFocus("content");
+                                setContentIdx(idx());
+                                if (row.command === null) {
+                                  ui.appState.pushToast("Press u to remove this unbind rule", "info");
+                                } else {
+                                  setCaptureState({ mode: "chord", row });
+                                }
+                              }}
+                            >
+                              <box flexDirection="row" gap={1} flexShrink={1} overflow="hidden">
+                                <text fg={selected() ? c().accent : c().text} wrapMode="none">
+                                  {truncateText(
+                                    `${selected() ? `${ui.icons().cursor} ` : "  "}${row.label}`,
+                                    Math.max(16, contentCols() - keyText.length - (showWhen() ? 34 : 14)),
+                                  )}
+                                </text>
+                                <Show when={showWhen()}>
+                                  <text fg={c().textMuted} wrapMode="none">
+                                    {`when: ${truncateText(row.when!, 24)}`}
+                                  </text>
+                                </Show>
+                              </box>
+                              <box flexDirection="row" gap={1} flexShrink={0}>
+                                <text fg={badgeColor} wrapMode="none">
+                                  {row.origin}
+                                </text>
+                                <text fg={row.origin === "unbound" ? c().textMuted : c().accent} wrapMode="none">
+                                  {keyText}
+                                </text>
+                              </box>
+                            </box>
+                          );
+                        }}
+                      </For>
+                      <Show when={kbFilter().trim().length > 0 && keybindingRows().length === 1}>
+                        <text fg={c().textMuted}>
+                          {`No keybindings match "${kbFilter().trim()}". Press f then Esc to clear filter.`}
+                        </text>
+                      </Show>
+                    </>
+                  );
+                })()}
               </Match>
 
               {/* CONNECTIONS */}
@@ -1710,12 +2151,22 @@ export function SettingsSurface(props: {
                 { key: "/", label: "Filter" },
                 { key: "Alt+W", label: "Close" },
               ]
-            : [
-                { key: "j/k", label: "Option" },
-                { key: "Enter/Space", label: "Toggle / Edit" },
-                { key: "Tab/Esc", label: "Back to Nav" },
-                { key: "Alt+W", label: "Close" },
-              ]
+            : section() === "keybindings"
+              ? [
+                  { key: "Enter", label: "Chord" },
+                  { key: "s", label: "Sequence" },
+                  { key: "x", label: "Unbind" },
+                  { key: "u", label: "Reset" },
+                  { key: "f", label: "Filter" },
+                  { key: "a", label: kbShowAllCommands() ? "Active" : "All" },
+                  { key: "e", label: "Edit JSON" },
+                ]
+              : [
+                  { key: "j/k", label: "Option" },
+                  { key: "Enter", label: "Toggle / Edit" },
+                  { key: "Tab/Esc", label: "Back to Nav" },
+                  { key: "Alt+W", label: "Close" },
+                ]
         }
       />
 

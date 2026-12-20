@@ -202,6 +202,54 @@ export class SurfaceManager {
    * Handles native split panes, native floating panes (with automatic in-pane fallback),
    * and single-pane layout switching seamlessly.
    */
+  private lastRightPanelKind: SurfaceKind | null = null;
+
+  hasOpenSurfaceKind(kind: SurfaceKind): boolean {
+    if (!this.isNativeSplitMode) {
+      return (
+        this.appState.singleRightSurface() === kind ||
+        this.appState.singleMainView() === kind
+      );
+    }
+    if (kind === "terminal" && this.shellPaneIds.size > 0) return true;
+    for (const surf of this.surfaces.values()) {
+      if (surf.kind === kind && (surf.paneId !== null || surf.socket !== null)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  hasOpenRightPanel(): boolean {
+    if (!this.isNativeSplitMode) {
+      return this.appState.singleRightSurface() !== null;
+    }
+    const secondaryKinds: ReadonlySet<SurfaceKind> = new Set([
+      "diff",
+      "files",
+      "terminal",
+      "preview",
+      "details",
+    ]);
+    if (this.shellPaneIds.size > 0) return true;
+    for (const surf of this.surfaces.values()) {
+      if (secondaryKinds.has(surf.kind) && (surf.paneId !== null || surf.socket !== null)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async cycleRightPanel(): Promise<void> {
+    const cycle: ReadonlyArray<SurfaceKind> = ["diff", "files", "terminal", "preview"];
+    const cur = this.isNativeSplitMode
+      ? this.lastRightPanelKind
+      : this.appState.singleRightSurface();
+    const next = cur ? cycle[(cycle.indexOf(cur) + 1) % cycle.length]! : "diff";
+    this.lastRightPanelKind = next;
+    await this.openSurface(next, { noToggle: true });
+  }
+
   async openSurface(
     kind: SurfaceKind,
     options?: {
@@ -212,6 +260,7 @@ export class SurfaceManager {
       readonly floating?: boolean;
       readonly title?: string;
       readonly focus?: boolean;
+      readonly noToggle?: boolean;
     },
   ): Promise<SurfaceRecord | null> {
     if (!this.isNativeSplitMode) {
@@ -246,14 +295,23 @@ export class SurfaceManager {
       }
       // Secondary right-panel surfaces: diff, files, terminal, preview
       if (this.appState.singleRightSurface() === kind) {
-        this.appState.recordClosedView(kind);
-        this.appState.setSingleRightSurface(null);
-        this.appState.setFocusedRegion("main");
+        if (options?.noToggle) {
+          this.appState.setFocusedRegion("right");
+        } else {
+          this.appState.recordClosedView(kind);
+          this.appState.setSingleRightSurface(null);
+          this.appState.setRightPanelMaximized(false);
+          this.appState.setFocusedRegion("main");
+        }
       } else {
         this.appState.setSingleRightSurface(kind);
         this.appState.setFocusedRegion("right");
       }
       return null;
+    }
+
+    if (kind === "diff" || kind === "files" || kind === "terminal" || kind === "preview") {
+      this.lastRightPanelKind = kind;
     }
 
     const id = options?.id ?? (kind === "thread" ? `thread-${this.seq++}` : kind);
@@ -342,9 +400,10 @@ export class SurfaceManager {
         "model-picker": "Select Model",
         "effort-picker": "Reasoning Effort",
         "branch-picker": "Select Branch",
+        "environment-picker": "Select Environment / Host",
         "stash-picker": "Prompt Stash",
         "theme-picker": "Select Theme",
-        "keymap-cheatsheet": "Keybindings & Leader Chords",
+        "keymap-cheatsheet": "Keymap & Key Sequences",
         "add-project": "Add Project",
         handoff: "Hand Off Thread",
         "thread-context-menu": "Thread Actions",
@@ -401,6 +460,50 @@ export class SurfaceManager {
       ratio: 0.35,
       title: options.title ?? "T3 Terminal",
     });
+  }
+
+  async openNativeShellSplit(options: {
+    readonly cwd: string;
+    readonly isLocalEnvironment: boolean;
+    readonly direction: SplitDirection;
+    readonly ratio?: number;
+    readonly title?: string;
+    readonly command?: string;
+  }): Promise<boolean> {
+    if (!this.isNativeSplitMode || !options.isLocalEnvironment) return false;
+    const anchor = this.surfaces.get("main-thread")?.paneId ?? this.originPaneId ?? undefined;
+    if (options.command) {
+      const shell = process.env.SHELL || "/bin/sh";
+      const runAndStay = `${options.command}; exec ${shell} -l`;
+      try {
+        const paneId = await this.mux.openSplit([shell, "-lc", runAndStay], {
+          direction: options.direction,
+          originPaneId: anchor,
+          ratio: options.ratio ?? 0.35,
+          cwd: options.cwd,
+          title: options.title ?? "Script",
+          focus: true,
+        });
+        this.shellPaneIds.add(paneId);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    if (!this.mux.capabilities.nativeShell) return false;
+    try {
+      const paneId = await this.mux.openShell(options.cwd, {
+        direction: options.direction,
+        originPaneId: anchor,
+        ratio: options.ratio ?? 0.4,
+        title: options.title ?? "Shell",
+        focus: true,
+      });
+      this.shellPaneIds.add(paneId);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /**

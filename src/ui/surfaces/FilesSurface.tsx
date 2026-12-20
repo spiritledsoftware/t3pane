@@ -1,9 +1,9 @@
 import { pathToFiletype } from "@opentui/core";
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { AsyncResult } from "effect/reactivity";
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
-import { truncateText, useGlobalShortcuts, useT3Ui } from "../context.tsx";
+import { truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import {
   HighlightedText,
   KeyHintsBar,
@@ -24,9 +24,11 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
   const [filterFocused, setFilterFocused] = createSignal(false);
   const [cursorIdx, setCursorIdx] = createSignal(0);
 
-  if (props.standalone) {
-    useGlobalShortcuts({ inEditor: filterFocused });
-  }
+  useSurfaceKeyContext("files", () => ({
+    active: isFocused(),
+    filesFocus: isFocused(),
+    editableFocus: isFocused() && filterFocused(),
+  }));
 
   const envId = () => ui.activeThreadShell()?.environmentId ?? ui.primaryEnvId();
   const cwd = createMemo(
@@ -65,6 +67,22 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
 
   const activeFilePath = () => ui.appState.selectedFilePath();
 
+  createEffect(() => {
+    const rel = activeFilePath();
+    if (isFocused() && rel) {
+      ui.appState.setSurfaceReferenceHint("files", {
+        surface: "files",
+        filePath: rel,
+        citeText: rel,
+      });
+    } else {
+      ui.appState.setSurfaceReferenceHint("files", null);
+    }
+  });
+  onCleanup(() => {
+    ui.appState.setSurfaceReferenceHint("files", null);
+  });
+
   const fileContentRes = useDynamicAtom(
     ui.runtime.registry,
     () => {
@@ -93,8 +111,8 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
   });
 
   useKeyboard((key) => {
+    if (key.defaultPrevented || ui.pendingChords().length > 0) return;
     if (!isFocused() || ui.appState.overlay().kind !== "none") return;
-    if (ui.appState.leaderPrefix() !== null) return;
 
     if (filterFocused()) {
       if (key.name === "escape" || key.name === "return") {

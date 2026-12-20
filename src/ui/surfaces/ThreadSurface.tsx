@@ -17,7 +17,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import { AsyncResult } from "effect/reactivity";
 import path from "node:path";
-import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on, untrack } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import {
   formatDuration,
@@ -25,9 +25,10 @@ import {
   resolveThreadStatusBadge,
   toneColor,
   truncateText,
-  useGlobalShortcuts,
+  useSurfaceKeyContext,
   useT3Ui,
 } from "../context.tsx";
+import { formatLeaderDisplay } from "../../state/keybindings.ts";
 import {
   DiffStatPips,
   HighlightedText,
@@ -375,19 +376,6 @@ export function ThreadSurface(props: {
     ),
   );
 
-  // React to global `gg` (scroll top) leader chord
-  createEffect(
-    on(
-      () => ui.appState.scrollTopTick(),
-      (tick) => {
-        if (tick === 0 || !isFocused() || composerFocused()) return;
-        setBlockCursor(0);
-        scrollboxRef?.scrollTo(0);
-        syncScrolledAboveBottom();
-      },
-    ),
-  );
-
   const openFocusedBlockFile = (): boolean => {
     const block = timelineBlocks()[blockCursor()];
     if (!block) return false;
@@ -408,35 +396,118 @@ export function ThreadSurface(props: {
     return true;
   };
 
-  // React to global `gf` in single-pane NORMAL mode
-  createEffect(
-    on(
-      () => ui.appState.goFileTick(),
-      (tick) => {
-        if (tick === 0 || !isFocused() || composerFocused()) return;
+  useSurfaceKeyContext("thread", () => ({
+    active: isFocused(),
+    threadFocus: isFocused(),
+    editableFocus:
+      isFocused() && (composerFocused() || ui.appState.threadFindQuery() !== null),
+    composerFocus: isFocused() && composerFocused(),
+    composerEmpty: composerText().trim().length === 0,
+    normalMode: !composerFocused(),
+    insertMode: composerFocused(),
+  }));
+
+  // React to global thread/composer commands dispatched via `appState.threadCommand` (surface-scoped)
+  let lastThreadCmdSeq = untrack(() => ui.appState.threadCommand()?.seq ?? 0);
+  createEffect(() => {
+    const cmd = ui.appState.threadCommand();
+    if (!cmd || cmd.seq === lastThreadCmdSeq) return;
+    lastThreadCmdSeq = cmd.seq;
+    if (cmd.targetSurfaceId !== ui.surface.id || !isFocused()) return;
+    ui.appState.consumeThreadCommand(cmd.seq);
+
+    const blocks = timelineBlocks();
+    const total = blocks.length;
+    switch (cmd.kind) {
+      case "scrollTop":
+        if (composerFocused()) return;
+        setBlockCursor(0);
+        scrollboxRef?.scrollTo(0);
+        syncScrolledAboveBottom();
+        return;
+      case "scrollHalfDown": {
+        if (composerFocused()) return;
+        const half = Math.max(4, Math.floor(dims().height / 2));
+        scrollTranscriptBy(half);
+        if (total > 0) setBlockCursor((i) => Math.min(total - 1, i + 2));
+        return;
+      }
+      case "scrollHalfUp": {
+        if (composerFocused()) return;
+        const half = Math.max(4, Math.floor(dims().height / 2));
+        scrollTranscriptBy(-half);
+        setBlockCursor((i) => Math.max(0, i - 2));
+        return;
+      }
+      case "prevTurn":
+        setBlockCursor((cur) => findNextBlockIndex(blocks, cur, -1, "turn"));
+        scrollTranscriptBy(-6);
+        return;
+      case "nextTurn":
+        setBlockCursor((cur) => findNextBlockIndex(blocks, cur, 1, "turn"));
+        scrollTranscriptBy(6);
+        return;
+      case "goToFile":
+        if (composerFocused()) return;
         if (!openFocusedBlockFile()) {
           void ui.dispatchCommand("files.toggle");
         }
-      },
-    ),
-  );
-
-  if (props.standalone) {
-    useGlobalShortcuts({
-      inEditor: () =>
-        composerFocused() ||
-        ui.appState.threadFindQuery() !== null ||
-        ui.appState.overlay().kind !== "none",
-      allowHalfPageScroll: () =>
-        !composerFocused() &&
-        ui.appState.threadFindQuery() === null &&
-        ui.appState.overlay().kind === "none",
-      onGoFile: () => {
-        if (composerFocused()) return false;
-        return openFocusedBlockFile();
-      },
-    });
-  }
+        return;
+      case "citeSelection": {
+        const block = blocks[blockCursor()];
+        const yanked = block ? extractBlockYankText(block) : null;
+        if (!yanked) {
+          ui.appState.pushToast("No focused block to cite", "info");
+          return;
+        }
+        ui.appState.setReplyQuote(yanked.text.slice(0, 600));
+        setComposerFocused(true);
+        ui.appState.pushToast("Cited focused block into composer", "success");
+        return;
+      }
+      case "sendAlternate": {
+        const running = isRunning();
+        const altSteer = running && ui.appState.preferences().followUpBehavior !== "steer";
+        const altQueue = running && ui.appState.preferences().followUpBehavior === "steer";
+        void handleSubmitPrompt({ steer: altSteer, queue: altQueue });
+        return;
+      }
+      case "sendBackground":
+        void handleSubmitPrompt({ queue: isRunning(), background: true });
+        return;
+      case "sendAndNewThread":
+        void handleSubmitPrompt().then((ok) => {
+          if (ok) void ui.dispatchCommand("chat.new");
+        });
+        return;
+      case "sendAndNextThread":
+        void handleSubmitPrompt().then((ok) => {
+          if (ok) void ui.dispatchCommand("thread.next");
+        });
+        return;
+      case "editQueuedMessage": {
+        const ref = threadRef();
+        const wf = queueWorkflow();
+        const queued = wf?.queuedRuns[wf.queuedRuns.length - 1];
+        if (!ref || !queued) {
+          ui.appState.pushToast("No queued follow-up message to edit", "info");
+          return;
+        }
+        const text = queued.message?.text ?? "";
+        const key = draftKey();
+        setComposerText(text);
+        ui.appState.setDraftText(key, text);
+        if (textareaRef) textareaRef.setText(text);
+        setComposerFocused(true);
+        void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.cancelQueuedRun, {
+          environmentId: ref.environmentId,
+          input: { threadId: ref.threadId, runId: queued.run.id },
+        });
+        ui.appState.pushToast("Loaded queued follow-up into composer", "info");
+        return;
+      }
+    }
+  });
 
   // Inline `@` (workspace files + threads + projects) / `/` trigger completions with fuzzy match indices
   const activeTrigger = createMemo<{
@@ -533,11 +604,20 @@ export function ThreadSurface(props: {
     return null;
   });
 
-  const handleSubmitPrompt = async (opts?: { steer?: boolean; queue?: boolean }) => {
+  const handleSubmitPrompt = async (opts?: {
+    steer?: boolean;
+    queue?: boolean;
+    background?: boolean;
+  }): Promise<boolean> => {
     const text = textareaRef ? textareaRef.plainText : composerText();
-    if (!text.trim()) return;
+    if (!text.trim()) return false;
     const key = draftKey();
-    const ok = await ui.sendPrompt({ text, steer: opts?.steer, queue: opts?.queue });
+    const ok = await ui.sendPrompt({
+      text,
+      steer: opts?.steer,
+      queue: opts?.queue,
+      background: opts?.background,
+    });
     if (ok) {
       setHistoryCursor(null);
       setHistoryDraftBackup("");
@@ -545,6 +625,7 @@ export function ThreadSurface(props: {
       ui.appState.setDraftText(key, "");
       if (textareaRef) textareaRef.clear();
     }
+    return ok;
   };
 
   const handleApproval = async (
@@ -683,8 +764,8 @@ export function ThreadSurface(props: {
   };
 
   useKeyboard((key) => {
+    if (key.defaultPrevented || ui.pendingChords().length > 0) return;
     if (!isFocused() || ui.appState.overlay().kind !== "none") return;
-    if (ui.appState.leaderPrefix() !== null) return;
 
     // Ctrl+O toggles all work groups in either INSERT or NORMAL mode
     if (key.ctrl && !key.option && !key.shift && key.name === "o") {
@@ -938,20 +1019,6 @@ export function ThreadSurface(props: {
         key.preventDefault();
         setBlockCursor((i) => Math.max(0, i - 1));
         scrollTranscriptBy(-3);
-        return;
-      }
-      if (key.ctrl && !key.option && key.name === "d") {
-        key.preventDefault();
-        const half = Math.max(4, Math.floor(dims().height / 2));
-        scrollTranscriptBy(half);
-        if (total > 0) setBlockCursor((i) => Math.min(total - 1, i + 2));
-        return;
-      }
-      if (key.ctrl && !key.option && key.name === "u") {
-        key.preventDefault();
-        const half = Math.max(4, Math.floor(dims().height / 2));
-        scrollTranscriptBy(-half);
-        setBlockCursor((i) => Math.max(0, i - 2));
         return;
       }
       if (!key.ctrl && !key.option && key.name === "g" && key.shift) {
@@ -2550,7 +2617,9 @@ export function ThreadSurface(props: {
                 wrapMode="none"
                 onMouseDown={() => void ui.dispatchCommand("keymap.open")}
               >
-                {paneWidth() >= 84 ? "Space leader · ?" : "? help"}
+                {paneWidth() >= 84
+                  ? `${ui.appState.tuiSettings().leaderKey === "space" ? "Space" : formatLeaderDisplay(ui.appState.tuiSettings().leaderKey)} leader · ?`
+                  : "? help"}
               </text>
             }
           >

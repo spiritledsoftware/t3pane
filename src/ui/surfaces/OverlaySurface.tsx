@@ -1,4 +1,4 @@
-import { pathToFiletype } from "@opentui/core";
+import { pathToFiletype, type ScrollBoxRenderable } from "@opentui/core";
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
@@ -9,14 +9,23 @@ import {
 } from "@t3tools/contracts";
 import type { ThemeDefinition } from "@t3tools/shared/themePalettes";
 import { AsyncResult } from "effect/reactivity";
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, untrack } from "solid-js";
+import { getTuiKeybindingsPath } from "../../runtime/paths.ts";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
-import { getLeaderBindings } from "../../state/leader.ts";
+import { getCommandMetadata } from "../../state/keybindingCommands.ts";
+import {
+  createTuiKeyContext,
+  formatLeaderDisplay,
+  formatPrefixHeader,
+  getCheatsheetKeybindingRows,
+  validateLeaderKeyChord,
+} from "../../state/keybindings.ts";
 import {
   formatRelativeTime,
   resolveThreadStatusBadge,
   toneColor,
   truncateText,
+  useSurfaceKeyContext,
   useT3Ui,
   type ScopedThread,
 } from "../context.tsx";
@@ -444,15 +453,26 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
   const c = () => ui.theme().colors;
   const mode = () => ui.appState.overlay();
 
+  let keymapScrollRef: ScrollBoxRenderable | undefined;
   const [query, setQuery] = createSignal("");
   const [selectedIdx, setSelectedIdx] = createSignal(0);
+  const [modelPickerProviderId, setModelPickerProviderId] = createSignal<string | null>(null);
   const [addProjectPath, setAddProjectPath] = createSignal(process.cwd());
   const [addProjectTitle, setAddProjectTitle] = createSignal("");
+
+  useSurfaceKeyContext("overlay", () => {
+    const k = mode().kind;
+    return {
+      active: k !== "none",
+      editableFocus: k !== "none" && k !== "keymap-cheatsheet" && k !== "confirm",
+    };
+  });
 
   // Reset search & selection whenever overlay mode changes
   createEffect(() => {
     const m = mode();
     setSelectedIdx(0);
+    setModelPickerProviderId(null);
     setQuery(m.kind === "command-palette" ? (m.initialQuery ?? "") : "");
   });
 
@@ -626,7 +646,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
         { id: "act:connections", group: "Views", label: "Connections & Peer Links", shortcut: "g c", onSelect: () => ui.dispatchCommand("connections.open") },
         { id: "act:scheduled", group: "Views", label: "Scheduled Tasks", onSelect: () => ui.dispatchCommand("scheduledTasks.open") },
         { id: "act:settings", group: "Views", label: "Open Settings", shortcut: "g s", onSelect: () => ui.dispatchCommand("settings.open") },
-        { id: "act:keymap", group: "Help", label: "Keymap & Leader Chords Cheat-Sheet", shortcut: "?", onSelect: () => ui.surfaceManager.openOverlay({ kind: "keymap-cheatsheet" }) },
+        { id: "act:keymap", group: "Help", label: "Keymap & Key Sequences", shortcut: "?", onSelect: () => ui.surfaceManager.openOverlay({ kind: "keymap-cheatsheet" }) },
         { id: "act:model", group: "Composer", label: "Switch Model / Provider…", shortcut: "SPC m", onSelect: () => ui.surfaceManager.openOverlay({ kind: "model-picker" }) },
         { id: "act:effort", group: "Composer", label: "Change Effort / Thinking…", shortcut: "SPC e", onSelect: () => ui.surfaceManager.openOverlay({ kind: "effort-picker" }) },
         { id: "act:mode", group: "Composer", label: "Cycle Permission Mode", shortcut: "Alt+A", onSelect: () => ui.dispatchCommand("composer.mode") },
@@ -704,8 +724,10 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
         readonly rawName: string;
         readonly prefixLen: number;
       }> = [];
+      const providerFilter = modelPickerProviderId();
       for (const provider of providers) {
         if (!provider.enabled && !q) continue;
+        if (providerFilter && provider.instanceId !== providerFilter) continue;
         const providerLabel = provider.displayName ?? provider.driver;
         for (const model of provider.models) {
           const isCurrent =
@@ -747,18 +769,50 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
           });
         }
       }
-      if (!q) return allModels.slice(0, 60).map((m) => m.entry);
+      const rankedModels = !q
+        ? allModels.slice(0, 60).map((m) => m.entry)
+        : fuzzyFilterRank(
+            allModels,
+            q,
+            (m) => m.rawName,
+            (m) => `${m.entry.group} ${m.entry.detail ?? ""}`,
+          )
+            .slice(0, 60)
+            .map(({ item, indices }) => ({
+              ...item.entry,
+              matchIndices: indices.map((i) => i + item.prefixLen),
+            }));
+      return rankedModels.map((entry, idx) =>
+        idx < 9 ? { ...entry, shortcut: `Alt+${idx + 1}` } : entry,
+      );
+    }
+
+    if (m.kind === "environment-picker") {
+      const current = ui.primaryEnvId();
+      const labels = ui.environmentLabels();
+      const configs = ui.serverConfigsByEnv();
+      const envs = ui.environmentIds().map((id) => ({
+        id,
+        label: labels.get(id) ?? id,
+        detail: configs.get(id)?.environment.serverVersion
+          ? `v${configs.get(id)!.environment.serverVersion}`
+          : id,
+      }));
       return fuzzyFilterRank(
-        allModels,
+        envs,
         q,
-        (m) => m.rawName,
-        (m) => `${m.entry.group} ${m.entry.detail ?? ""}`,
-      )
-        .slice(0, 60)
-        .map(({ item, indices }) => ({
-          ...item.entry,
-          matchIndices: indices.map((i) => i + item.prefixLen),
-        }));
+        (e) => e.label,
+        (e) => `${e.id} ${e.detail}`,
+      ).map(({ item: e, indices }) => ({
+        id: e.id,
+        group: "Environments",
+        label: `${e.id === current ? `${ui.icons().done} ` : ""}${e.label}`,
+        detail: e.detail,
+        matchIndices: e.id === current ? indices.map((i) => i + ui.icons().done.length + 1) : indices,
+        onSelect: () => {
+          ui.switchEnvironment(e.id);
+        },
+      }));
     }
 
     if (m.kind === "effort-picker") {
@@ -1083,7 +1137,130 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
   const overlayCols = () => (props.standalone ? dims().width : Math.floor(dims().width * 0.86));
   const showSplitPreview = () => isTelescopeMode() && shouldUseSplitPicker(overlayCols());
 
+  // Handle modelPicker.previousProvider / nextProvider / jump.1..9 commands
+  let lastModelPickerSeq = untrack(() => ui.appState.modelPickerCommand()?.seq ?? 0);
+  createEffect(() => {
+    const cmd = ui.appState.modelPickerCommand();
+    if (!cmd || cmd.seq === lastModelPickerSeq || mode().kind !== "model-picker") return;
+    lastModelPickerSeq = cmd.seq;
+    ui.appState.consumeModelPickerCommand(cmd.seq);
+    if (cmd.kind === "jump" && cmd.index !== undefined) {
+      const target = entries()[cmd.index];
+      if (target) {
+        const res = target.onSelect();
+        Promise.resolve(res).finally(() => {
+          if (mode().kind === "model-picker") close();
+        });
+      }
+      return;
+    }
+    if (cmd.kind === "previousProvider" || cmd.kind === "nextProvider") {
+      const enabledIds = (ui.activeServerConfig()?.providers ?? [])
+        .filter((p) => p.enabled)
+        .map((p) => p.instanceId);
+      if (enabledIds.length === 0) return;
+      const cycle: ReadonlyArray<string | null> = [null, ...enabledIds];
+      const curIdx = cycle.indexOf(modelPickerProviderId());
+      const delta = cmd.kind === "nextProvider" ? 1 : -1;
+      const next = cycle[(curIdx + delta + cycle.length) % cycle.length] ?? null;
+      setModelPickerProviderId(next);
+      setSelectedIdx(0);
+    }
+  });
+
+  // Dynamic Keymap Cheatsheet groupings derived from active compiled keybinding rules (only when open)
+  const cheatsheetSections = createMemo(() => {
+    if (mode().kind !== "keymap-cheatsheet") {
+      return {
+        globalChords: [] as Array<{ readonly key: string; readonly label: string; readonly custom: boolean }>,
+        prefixGroups: [] as Array<{
+          readonly title: string;
+          readonly isLeader: boolean;
+          readonly rows: Array<{ readonly key: string; readonly label: string; readonly custom: boolean }>;
+        }>,
+      };
+    }
+    const leaderCanonical =
+      validateLeaderKeyChord(ui.appState.tuiSettings().leaderKey) ?? "space";
+    const leaderDisplay = formatLeaderDisplay(leaderCanonical);
+    const baseValues = ui.evaluateWhenContext().values;
+    const cheatsheetCtx = createTuiKeyContext(
+      {
+        mux: ui.mux.name,
+        editableFocus: false,
+        composerFocus: false,
+        composerEmpty: Boolean(baseValues.composerEmpty),
+        threadFocus: Boolean(baseValues.threadFocus),
+        normalMode: true,
+        insertMode: false,
+        terminalFocus: false,
+        terminalOpen: Boolean(baseValues.terminalOpen),
+        sidebarFocus: Boolean(baseValues.sidebarFocus),
+        diffFocus: Boolean(baseValues.diffFocus),
+        filesFocus: Boolean(baseValues.filesFocus),
+        previewFocus: Boolean(baseValues.previewFocus),
+        previewOpen: Boolean(baseValues.previewOpen),
+        settingsFocus: Boolean(baseValues.settingsFocus),
+        rightPanelOpen: Boolean(baseValues.rightPanelOpen),
+        turnRunning: Boolean(baseValues.turnRunning),
+        draftThreadRoute: Boolean(baseValues.draftThreadRoute),
+        overlayOpen: false,
+        modelPickerOpen: false,
+        usagePageOpen: Boolean(baseValues.usagePageOpen),
+        singlePane: Boolean(baseValues.singlePane),
+      },
+      leaderCanonical,
+    );
+    const activeRows = getCheatsheetKeybindingRows(
+      ui.appState.compiledKeybindings(),
+      cheatsheetCtx,
+    );
+
+    const globalChords: Array<{ readonly key: string; readonly label: string; readonly custom: boolean }> = [];
+    const byPrefix = new Map<
+      string,
+      {
+        readonly title: string;
+        readonly isLeader: boolean;
+        readonly rows: Array<{ readonly key: string; readonly label: string; readonly custom: boolean }>;
+      }
+    >();
+
+    for (const row of activeRows) {
+      if (!row.command) continue;
+      const label = getCommandMetadata(row.command).shortLabel;
+      const custom = row.origin === "custom";
+      if (row.chordKeys.length <= 1) {
+        globalChords.push({ key: row.key, label, custom });
+        continue;
+      }
+      const firstChord = row.chordKeys[0]!;
+      const isLeader = row.usesLeader || firstChord === leaderCanonical;
+      const prefixId = isLeader ? "__leader__" : firstChord;
+      const title = isLeader
+        ? `${formatPrefixHeader([leaderCanonical], leaderCanonical)} (<leader>)`
+        : formatPrefixHeader([firstChord], leaderCanonical);
+      const restKey = row.chordKeys.slice(1).join(" ");
+      const displayKey = isLeader ? `${leaderDisplay} ${restKey}` : `${firstChord} ${restKey}`;
+      const existing = byPrefix.get(prefixId);
+      if (existing) {
+        existing.rows.push({ key: displayKey, label, custom });
+      } else {
+        byPrefix.set(prefixId, { title, isLeader, rows: [{ key: displayKey, label, custom }] });
+      }
+    }
+
+    // Show user-customized global chords first so they are immediately visible
+    globalChords.sort((a, b) => (a.custom === b.custom ? 0 : a.custom ? -1 : 1));
+
+    const prefixGroups = [...byPrefix.values()].sort((a, b) =>
+      a.isLeader ? -1 : b.isLeader ? 1 : a.title.localeCompare(b.title),
+    );
+    return { globalChords, prefixGroups };
+  });
+
   useKeyboard((key) => {
+    if (key.defaultPrevented) return;
     const m = mode();
     if (m.kind === "none") return;
 
@@ -1093,7 +1270,22 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
       return;
     }
 
-    if (m.kind === "keymap-cheatsheet") return;
+    if (m.kind === "keymap-cheatsheet") {
+      if (key.name === "j" || key.name === "down") {
+        key.preventDefault();
+        keymapScrollRef?.scrollBy(2);
+      } else if (key.name === "k" || key.name === "up") {
+        key.preventDefault();
+        keymapScrollRef?.scrollBy(-2);
+      } else if (key.name === "pagedown" || (key.ctrl && key.name === "d")) {
+        key.preventDefault();
+        keymapScrollRef?.scrollBy(8);
+      } else if (key.name === "pageup" || (key.ctrl && key.name === "u")) {
+        key.preventDefault();
+        keymapScrollRef?.scrollBy(-8);
+      }
+      return;
+    }
 
     if (m.kind === "confirm") {
       if (key.name === "return" || key.name === "y") {
@@ -1190,18 +1382,25 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
         return "Search Project Contents";
       case "pr-picker":
         return "Pull Requests";
-      case "model-picker":
-        return "Select Model & Provider";
+      case "model-picker": {
+        const pf = modelPickerProviderId();
+        if (!pf) return "Select Model";
+        const prov = ui.activeServerConfig()?.providers.find((p) => p.instanceId === pf);
+        const label = prov?.displayName ?? prov?.driver ?? pf;
+        return `Select Model · ${label}`;
+      }
       case "effort-picker":
         return "Select Reasoning Effort";
       case "branch-picker":
         return "Select Branch / Base Ref";
+      case "environment-picker":
+        return "Select Environment / Host";
       case "stash-picker":
         return "Prompt Stash";
       case "theme-picker":
         return "Select Theme";
       case "keymap-cheatsheet":
-        return "Keymap & Leader Chords";
+        return "Keymap & Key Sequences";
       case "thread-context-menu":
         return "Thread Actions";
       case "handoff":
@@ -1250,9 +1449,12 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
           </text>
         </box>
 
-        {/* Keymap Cheat-Sheet Modal */}
+        {/* Keymap & Key Sequences Cheat-Sheet Modal */}
         <Show when={mode().kind === "keymap-cheatsheet"}>
           <scrollbox
+            ref={(el) => {
+              keymapScrollRef = el;
+            }}
             flexGrow={1}
             width="100%"
             scrollX={false}
@@ -1262,57 +1464,108 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
             <box flexDirection="column" padding={1} gap={1}>
               <RailBlock railColor={c().accent}>
                 <text fg={c().accent}>
-                  <strong>Thread Modal Controls (NORMAL / INSERT)</strong>
+                  <strong>Surface-Local Thread Controls (NORMAL / INSERT)</strong>
                 </text>
-                <text fg={c().text}>{"Esc      Enter NORMAL (or stop run)   i / a     Return to INSERT"}</text>
-                <text fg={c().text}>{"j / k    Step transcript blocks       Ctrl+d/u  Half-page scroll"}</text>
-                <text fg={c().text}>{"gg / G   Top / bottom of transcript   [[ / ]]   Prev / next turn"}</text>
-                <text fg={c().text}>{"[t / ]t  Prev / next tool group       za / Ent  Toggle fold / split"}</text>
-                <text fg={c().text}>{"zM / zR  Fold / unfold all work logs  Ctrl+O    Toggle all work logs"}</text>
-                <text fg={c().text}>{"y        Yank code block / message    r         Quote & reply to turn"}</text>
-                <text fg={c().text}>{"u        Revert checkpoint            gf / o    Open file in $EDITOR"}</text>
-                <text fg={c().text}>{"Ctrl+G   Edit draft in $EDITOR        Ctrl+Ent  Steer active run"}</text>
+                <box flexDirection="row" flexWrap="wrap" columnGap={3} rowGap={0} width="100%">
+                  <text fg={c().text}>{"Esc      NORMAL / stop"}</text>
+                  <text fg={c().text}>{"i / a    Return to INSERT"}</text>
+                  <text fg={c().text}>{"j / k    Step blocks"}</text>
+                  <text fg={c().text}>{"G        Jump to bottom"}</text>
+                  <text fg={c().text}>{"[[ / ]]  Prev / next turn"}</text>
+                  <text fg={c().text}>{"[t / ]t  Prev / next tools"}</text>
+                  <text fg={c().text}>{"za / Ent Toggle fold"}</text>
+                  <text fg={c().text}>{"zM / zR  Fold / unfold all"}</text>
+                  <text fg={c().text}>{"Ctrl+O   Toggle work logs"}</text>
+                  <text fg={c().text}>{"y / r    Yank / Quote"}</text>
+                  <text fg={c().text}>{"Ctrl+G   Edit in $EDITOR"}</text>
+                  <text fg={c().text}>{"Ctrl+Ent Steer active run"}</text>
+                </box>
               </RailBlock>
 
-              <box flexDirection="row" gap={2} width="100%">
-                <box flexGrow={1}>
-                  <RailBlock railColor={ui.theme().semantic.info}>
-                    <text fg={ui.theme().semantic.info}>
-                      <strong>Space · Leader Chords</strong>
-                    </text>
-                    <For each={getLeaderBindings("space")}>
-                      {(b) => (
-                        <text fg={c().text}>{`SPC ${b.key.padEnd(4)} ${b.label}`}</text>
-                      )}
-                    </For>
-                  </RailBlock>
-                </box>
-                <box flexGrow={1}>
-                  <RailBlock railColor={ui.theme().semantic.success}>
-                    <text fg={ui.theme().semantic.success}>
-                      <strong>g · Go-to Surfaces</strong>
-                    </text>
-                    <For each={getLeaderBindings("g")}>
-                      {(b) => (
-                        <text fg={c().text}>{`g ${b.key.padEnd(6)} ${b.label}`}</text>
-                      )}
-                    </For>
-                  </RailBlock>
-                </box>
+              <box flexDirection="row" flexWrap="wrap" gap={2} width="100%">
+                <For each={cheatsheetSections().prefixGroups}>
+                  {(group) => (
+                    <box flexGrow={1} minWidth={26}>
+                      <RailBlock
+                        railColor={
+                          group.isLeader ? ui.theme().semantic.info : ui.theme().semantic.success
+                        }
+                      >
+                        <text
+                          fg={
+                            group.isLeader ? ui.theme().semantic.info : ui.theme().semantic.success
+                          }
+                        >
+                          <strong>{group.title}</strong>
+                        </text>
+                        <For each={group.rows}>
+                          {(row) => (
+                            <text fg={row.custom ? ui.theme().semantic.success : c().text}>
+                              {`${row.custom ? "* " : "  "}${row.key.padEnd(14)} ${row.label}`}
+                            </text>
+                          )}
+                        </For>
+                      </RailBlock>
+                    </box>
+                  )}
+                </For>
               </box>
 
               <RailBlock railColor={c().border}>
                 <text fg={c().accent}>
-                  <strong>Sidebar Single-Key Triage (yazi / lazygit style)</strong>
+                  <strong>{`Active Global Chords (${cheatsheetSections().globalChords.length}) · ${getTuiKeybindingsPath()}`}</strong>
                 </text>
-                <text fg={c().text}>{"/        Live filter (Enter opens top)  j / k    Navigate rows"}</text>
-                <text fg={c().text}>{"Enter    Open & focus thread pane       1–9      Quick-jump thread"}</text>
-                <text fg={c().text}>{"x        Settle & advance               p        Pin / unpin"}</text>
-                <text fg={c().text}>{"s        Snooze 1h / wake               a        Archive"}</text>
-                <text fg={c().text}>{"f        Cycle All / Inbox / Active     n        New thread"}</text>
+                <box flexDirection="row" flexWrap="wrap" columnGap={3} rowGap={0} width="100%">
+                  <For each={cheatsheetSections().globalChords}>
+                    {(row) => (
+                      <text fg={row.custom ? ui.theme().semantic.success : c().text}>
+                        {`${row.custom ? "* " : "  "}${row.key.padEnd(14)} ${row.label}`}
+                      </text>
+                    )}
+                  </For>
+                </box>
+              </RailBlock>
+
+              <RailBlock railColor={c().border}>
+                <text fg={c().accent}>
+                  <strong>Sidebar Single-Key Triage</strong>
+                </text>
+                <box flexDirection="row" flexWrap="wrap" columnGap={3} rowGap={0} width="100%">
+                  <text fg={c().text}>{"/        Live filter"}</text>
+                  <text fg={c().text}>{"j / k    Navigate rows"}</text>
+                  <text fg={c().text}>{"Enter    Focus thread"}</text>
+                  <text fg={c().text}>{"1–9      Quick-jump"}</text>
+                  <text fg={c().text}>{"x        Settle & next"}</text>
+                  <text fg={c().text}>{"p        Pin / unpin"}</text>
+                  <text fg={c().text}>{"s        Snooze / wake"}</text>
+                  <text fg={c().text}>{"a        Archive"}</text>
+                  <text fg={c().text}>{"f        Filter triage"}</text>
+                  <text fg={c().text}>{"n        New thread"}</text>
+                </box>
               </RailBlock>
             </box>
           </scrollbox>
+          <box
+            flexDirection="row"
+            justifyContent="space-between"
+            height={1}
+            flexShrink={0}
+            paddingLeft={1}
+            paddingRight={1}
+            backgroundColor={c().chrome}
+          >
+            <text fg={c().textMuted} wrapMode="none">
+              {truncateText(
+                "j/k Scroll · PgUp/PgDn Page · Esc/q/? Close",
+                Math.max(20, overlayCols() - (overlayCols() >= 72 ? 32 : 4)),
+              )}
+            </text>
+            <Show when={overlayCols() >= 72}>
+              <text fg={c().textMuted} wrapMode="none" flexShrink={0}>
+                Settings → Keybindings to edit
+              </text>
+            </Show>
+          </box>
         </Show>
 
         {/* Confirm Modal */}
@@ -1548,12 +1801,19 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
             paddingRight={1}
             backgroundColor={c().chrome}
           >
-            <text fg={c().textMuted}>
-              {selectedEntry()?.preview?.kind === "file"
-                ? "↑↓ Select · Enter Open · Ctrl+E $EDITOR · Esc Close"
-                : "↑↓ Select · Enter Open · Esc Close"}
+            <text fg={c().textMuted} wrapMode="none">
+              {truncateText(
+                mode().kind === "model-picker"
+                  ? "↑↓ Select · Alt+[/] Provider · Alt+1–9 Jump · Enter Apply · Esc Close"
+                  : mode().kind === "environment-picker" && ui.environmentIds().length <= 1
+                    ? "Enter Select · Alt+Shift+C Pair more hosts · Esc Close"
+                    : selectedEntry()?.preview?.kind === "file"
+                      ? "↑↓ Select · Enter Open · Ctrl+E $EDITOR · Esc Close"
+                      : "↑↓ Select · Enter Open · Esc Close",
+                Math.max(16, overlayCols() - 12),
+              )}
             </text>
-            <text fg={c().textMuted}>
+            <text fg={c().textMuted} wrapMode="none" flexShrink={0}>
               {entries().length > 0
                 ? `${Math.min(entries().length, selectedIdx() + 1)}/${entries().length}`
                 : "0/0"}

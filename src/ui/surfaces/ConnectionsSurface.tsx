@@ -3,7 +3,7 @@ import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { useAtom, useDynamicAtom } from "../../runtime/solidBridge.ts";
-import { truncateText, useGlobalShortcuts, useT3Ui } from "../context.tsx";
+import { truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { KeyHintsBar, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
 
 type ConnectionsTab = "environments" | "peers" | "access";
@@ -74,9 +74,10 @@ export function ConnectionsSurface(props: {
   const [pairCode, setPairCode] = createSignal("");
   const [generatedPairing, setGeneratedPairing] = createSignal<string | null>(null);
 
-  if (props.standalone) {
-    useGlobalShortcuts({ inEditor: () => pairFormMode() !== "none" });
-  }
+  useSurfaceKeyContext("connections", () => ({
+    active: isFocused(),
+    editableFocus: isFocused() && pairFormMode() !== "none",
+  }));
 
   const envId = () => ui.primaryEnvId();
   const catalog = useAtom(ui.runtime.registry, ui.runtime.atoms.catalog.catalogValueAtom);
@@ -189,8 +190,8 @@ export function ConnectionsSurface(props: {
   };
 
   useKeyboard((key) => {
+    if (key.defaultPrevented || ui.pendingChords().length > 0) return;
     if (!isFocused() || ui.appState.overlay().kind !== "none") return;
-    if (ui.appState.leaderPrefix() !== null) return;
 
     if (pairFormMode() !== "none") {
       if (key.name === "escape") {

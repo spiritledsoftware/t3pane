@@ -2,14 +2,14 @@ import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, OrchestrationProjectShell, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, untrack } from "solid-js";
 import {
   formatDuration,
   formatRelativeTime,
   resolveThreadStatusBadge,
   toneColor,
   truncateText,
-  useGlobalShortcuts,
+  useSurfaceKeyContext,
   useT3Ui,
   type ScopedThread,
 } from "../context.tsx";
@@ -35,20 +35,24 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
   const [renameDraft, setRenameDraft] = createSignal("");
   const [cursorIndex, setCursorIndex] = createSignal(0);
 
-  if (props.standalone) {
-    useGlobalShortcuts({ inEditor: () => searchFocused() || renamingThreadId() !== null });
-  }
+  useSurfaceKeyContext("sidebar", () => ({
+    active: isFocused(),
+    sidebarFocus: isFocused(),
+    editableFocus: isFocused() && (searchFocused() || renamingThreadId() !== null),
+  }));
 
-  // React to global `gg` scroll-top chord
-  createEffect(
-    on(
-      () => ui.appState.scrollTopTick(),
-      (tick) => {
-        if (tick === 0 || !isFocused() || searchFocused() || renamingThreadId() !== null) return;
-        setCursorIndex(0);
-      },
-    ),
-  );
+  // React to global `gg` scroll-top command (surface-scoped)
+  let lastScrollSeq = untrack(() => ui.appState.threadCommand()?.seq ?? 0);
+  createEffect(() => {
+    const cmd = ui.appState.threadCommand();
+    if (!cmd || cmd.seq === lastScrollSeq || cmd.kind !== "scrollTop") return;
+    lastScrollSeq = cmd.seq;
+    if (cmd.targetSurfaceId !== ui.surface.id || !isFocused() || searchFocused() || renamingThreadId() !== null) {
+      return;
+    }
+    ui.appState.consumeThreadCommand(cmd.seq);
+    setCursorIndex(0);
+  });
 
   const anyRunningThread = createMemo(() =>
     ui
@@ -418,8 +422,8 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
   };
 
   useKeyboard((key) => {
+    if (key.defaultPrevented || ui.pendingChords().length > 0) return;
     if (!isFocused() || ui.appState.overlay().kind !== "none") return;
-    if (ui.appState.leaderPrefix() !== null) return;
 
     if (renamingThreadId() !== null) {
       if (key.name === "escape") {

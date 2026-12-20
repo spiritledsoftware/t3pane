@@ -15,6 +15,7 @@
         "culori": "catalog:",
         "effect": "catalog:",
         "gt-i18n": "12.0.0-samsara.21",
+        "jsonc-parser": "catalog:",
         "remark-gfm": "catalog:",
         "remark-parse": "catalog:",
         "solid-js": "1.9.12",

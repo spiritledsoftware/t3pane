@@ -4,9 +4,9 @@ import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { GitRefName } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
-import { truncateText, useGlobalShortcuts, useT3Ui } from "../context.tsx";
+import { truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import {
   DiffStatPips,
   KeyHintsBar,
@@ -76,11 +76,11 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
   let diffScrollRef: ScrollBoxRenderable | undefined;
   let diffRef: DiffRenderable | undefined;
 
-  if (props.standalone) {
-    useGlobalShortcuts({
-      inEditor: () => commitOpen() || commentOpen() || newBranchOpen() !== "none",
-    });
-  }
+  useSurfaceKeyContext("diff", () => ({
+    active: isFocused(),
+    diffFocus: isFocused(),
+    editableFocus: isFocused() && (commitOpen() || commentOpen() || newBranchOpen() !== "none"),
+  }));
 
   const thread = () => ui.activeThreadShell();
   const envId = () => thread()?.environmentId ?? ui.primaryEnvId();
@@ -201,6 +201,22 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
     const f = activeFile();
     if (!f) return 0;
     return f.lines.filter((l) => l.kind === "hunk").length;
+  });
+
+  createEffect(() => {
+    const f = activeFile();
+    if (isFocused() && f?.path) {
+      ui.appState.setSurfaceReferenceHint("diff", {
+        surface: "diff",
+        filePath: f.path,
+        citeText: f.path,
+      });
+    } else {
+      ui.appState.setSurfaceReferenceHint("diff", null);
+    }
+  });
+  onCleanup(() => {
+    ui.appState.setSurfaceReferenceHint("diff", null);
   });
 
   createEffect(() => {
@@ -338,8 +354,8 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
   };
 
   useKeyboard((key) => {
+    if (key.defaultPrevented || ui.pendingChords().length > 0) return;
     if (!isFocused() || ui.appState.overlay().kind !== "none") return;
-    if (ui.appState.leaderPrefix() !== null) return;
 
     if (newBranchOpen() !== "none") {
       if (key.name === "escape") {

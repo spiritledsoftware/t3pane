@@ -58,6 +58,7 @@ describe("~/.t3/userdata/tui-settings.json loader & Nerd Font icons", () => {
         transparentBackground: true,
         compactChrome: "always",
         ansiColors: true,
+        leaderKey: "space",
       });
 
       // Save partial patch -> writes canonical camelCase and preserves customFutureFlag
@@ -70,6 +71,7 @@ describe("~/.t3/userdata/tui-settings.json loader & Nerd Font icons", () => {
         transparentBackground: true,
         compactChrome: "auto",
         ansiColors: false,
+        leaderKey: "space",
       });
 
       const raw = JSON.parse(fs.readFileSync(settingsFile, "utf8")) as Record<string, unknown>;

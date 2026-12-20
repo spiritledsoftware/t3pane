@@ -9,9 +9,9 @@ import type {
   PullRequestReviewVerdict,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
-import { formatRelativeTime, truncateText, useGlobalShortcuts, useT3Ui } from "../context.tsx";
+import { formatRelativeTime, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { KeyHintsBar, QuietAction, SurfaceHeader, TabStrip, ToastStack } from "../components/Primitives.tsx";
 import {
   lineToPullRequestReviewPosition,
@@ -68,9 +68,10 @@ export function PullRequestsSurface(props: {
     inlineDraftOpen() ||
     reviewSubmitOpen();
 
-  if (props.standalone) {
-    useGlobalShortcuts({ inEditor: anyModalInput });
-  }
+  useSurfaceKeyContext("pull-requests", () => ({
+    active: isFocused(),
+    editableFocus: isFocused() && anyModalInput(),
+  }));
 
   const envId = () => ui.primaryEnvId();
 
@@ -109,13 +110,30 @@ export function PullRequestsSurface(props: {
 
   // Clear inline draft state when switching PRs
   createEffect(() => {
-    const pr = selectedPr();
-    void pr?.url;
+    void selectedPr()?.url;
     setDiffFileIdx(0);
     setDiffLineIdx(0);
     setSelectedThreadIdx(0);
     setDraftComments([]);
     setActionsMenuOpen(false);
+  });
+
+  // Publish active PR reference hint while focused; clear on blur/unmount
+  createEffect(() => {
+    const pr = selectedPr();
+    if (isFocused() && pr) {
+      ui.appState.setSurfaceReferenceHint("pull-requests", {
+        surface: "pull-requests",
+        url: pr.url,
+        prNumber: pr.number,
+        citeText: `PR #${pr.number}: ${pr.title} (${pr.url})`,
+      });
+    } else {
+      ui.appState.setSurfaceReferenceHint("pull-requests", null);
+    }
+  });
+  onCleanup(() => {
+    ui.appState.setSurfaceReferenceHint("pull-requests", null);
   });
 
   const prDetailRes = useDynamicAtom(
@@ -394,8 +412,8 @@ export function PullRequestsSurface(props: {
   };
 
   useKeyboard((key) => {
+    if (key.defaultPrevented || ui.pendingChords().length > 0) return;
     if (!isFocused() || ui.appState.overlay().kind !== "none") return;
-    if (ui.appState.leaderPrefix() !== null) return;
 
     if (commentOpen()) {
       if (key.name === "escape") {
