@@ -33,6 +33,7 @@ import {
   useT3Ui,
 } from "../context.tsx";
 import { formatLeaderDisplay } from "../../state/keybindings.ts";
+import { isThreadBadgeSpinning } from "../../state/threadStatus.ts";
 import {
   extractSelectionEffortLabel,
   resolveEffectiveModelSelection,
@@ -1561,7 +1562,7 @@ export function ThreadSurface(props: {
             <Show when={statusBadge()}>
               {(b) => (
                 <text fg={toneColor(ui.theme(), b().tone)} flexShrink={0} wrapMode="none">
-                  {isRunning() ? spinner() : b().icon}
+                  {isThreadBadgeSpinning(b()) ? spinner() : b().icon}
                 </text>
               )}
             </Show>
