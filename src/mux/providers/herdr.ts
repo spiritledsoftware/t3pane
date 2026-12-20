@@ -215,13 +215,26 @@ export class HerdrMuxProvider implements MuxProvider {
     try {
       const res = await this.rpc<{ snapshot?: HerdrSnapshot }>("session.snapshot", {}, 2000);
       const snap = res.snapshot ?? (res as unknown as HerdrSnapshot);
-      const panes: MuxPaneInfo[] = [];
+      const paneIds = new Set<string>();
       for (const tab of snap.tabs ?? []) {
         for (const id of tab.pane_ids ?? []) {
-          panes.push({ id, focused: id === snap.focused_pane_id });
+          if (typeof id === "string" && id.length > 0) {
+            paneIds.add(id);
+          }
         }
       }
-      return panes;
+      for (const layout of snap.layouts ?? []) {
+        for (const pane of layout.panes ?? []) {
+          const id = pane?.pane_id;
+          if (typeof id === "string" && id.length > 0) {
+            paneIds.add(id);
+          }
+        }
+      }
+      return [...paneIds].map((id) => ({
+        id,
+        focused: id === snap.focused_pane_id,
+      }));
     } catch {
       return [];
     }
