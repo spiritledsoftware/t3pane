@@ -468,6 +468,25 @@ describe("resolveThreadStatusBadge", () => {
       urgent: false,
     });
   });
+
+  test("handles sparse thread shells omitting createdAt, updatedAt, pullRequests, and lineage without throwing", () => {
+    const sparse = {
+      id: ThreadId.make("sparse-1"),
+      projectId: ProjectId.make("proj-1"),
+      title: "Sparse thread",
+      status: "idle",
+      deletedAt: null,
+      archivedAt: null,
+    } as unknown as OrchestrationV2ThreadShell;
+
+    const context = buildThreadStatusContext([{ environmentId: ENV_LOCAL, thread: sparse }]);
+    const badge = resolveThreadStatusBadge(sparse, UNICODE_ICONS, {
+      environmentId: ENV_LOCAL,
+      context,
+      nowMs: NOW_MS,
+    });
+    expect(badge.kind).toBe("idle");
+  });
 });
 
 describe("SidebarSurface rendering for threads waiting on subagents", () => {

@@ -29,9 +29,11 @@ import {
   backgroundWorkHoldsCompletion,
   backgroundWorkNeedsUserAction,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import * as DateTime from "effect/DateTime";
 import { UNICODE_ICONS, type TuiIcons } from "../ui/theme/icons.ts";
 
 const DEFAULT_ENV_ID = EnvironmentId.make("local");
+const EPOCH_UTC = DateTime.makeUnsafe(0);
 
 export type ThreadStatusKind =
   | "input"
@@ -117,6 +119,7 @@ function normalizeShellForPresentation(
 ): OrchestrationV2ThreadShell {
   return {
     ...thread,
+    pullRequests: thread.pullRequests ?? [],
     lineage: thread.lineage ?? {
       parentThreadId: null,
       relationshipToParent: null,
@@ -128,6 +131,8 @@ function normalizeShellForPresentation(
     latestUserMessageAt: thread.latestUserMessageAt ?? null,
     hasActionableProposedPlan: thread.hasActionableProposedPlan ?? false,
     pendingBackgroundTasks: thread.pendingBackgroundTasks ?? [],
+    createdAt: thread.createdAt ?? EPOCH_UTC,
+    updatedAt: thread.updatedAt ?? EPOCH_UTC,
     archivedAt: thread.archivedAt ?? null,
     settledOverride: thread.settledOverride ?? null,
     settledAt: thread.settledAt ?? null,
