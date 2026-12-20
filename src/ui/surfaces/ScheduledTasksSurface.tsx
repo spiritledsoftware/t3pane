@@ -1,34 +1,18 @@
 import { useKeyboard } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import {
-  reportedScheduledRunStatus,
-  type ScheduledTask,
-  type ScheduledTaskSchedule,
-} from "@t3tools/contracts";
+import { reportedScheduledRunStatus, type ScheduledTask } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { resolveDefaultNewThreadModelSelection } from "../../state/newThreadDefaults.ts";
-import { formatRelativeTime, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
+import {
+  deriveScheduledTaskStatusPresentation,
+  formatScheduledTaskSchedule,
+  parseScheduledTaskScheduleInput,
+} from "../../state/scheduledTasksSurface.ts";
+import { clampSelectionIndex } from "../../state/secondarySurfaces.ts";
+import { formatRelativeTime, toneColor, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
-
-function formatSchedule(schedule: ScheduledTaskSchedule): string {
-  switch (schedule.type) {
-    case "interval": {
-      const mins = Math.round(schedule.everyMs / 60_000);
-      if (mins >= 60 && mins % 60 === 0) return `every ${mins / 60}h`;
-      return `every ${mins}m`;
-    }
-    case "fixed_time": {
-      const days = schedule.weekdays?.length ? ` (${schedule.weekdays.length}d/wk)` : " daily";
-      return `at ${schedule.timeOfDay}${days}`;
-    }
-    case "once":
-      return `once ${schedule.runAt.slice(0, 16)}`;
-    case "webhook":
-      return "webhook trigger";
-  }
-}
 
 export function ScheduledTasksSurface(props: {
   readonly focused?: boolean;
@@ -44,6 +28,7 @@ export function ScheduledTasksSurface(props: {
   const [newTitle, setNewTitle] = createSignal("");
   const [newSchedule, setNewSchedule] = createSignal("60m");
   const [newPrompt, setNewPrompt] = createSignal("");
+  const [createError, setCreateError] = createSignal<string | null>(null);
 
   useSurfaceKeyContext("scheduled-tasks", () => ({
     active: isFocused(),
@@ -65,6 +50,11 @@ export function ScheduledTasksSurface(props: {
   const tasks = createMemo<ReadonlyArray<ScheduledTask>>(() => {
     const r = tasksRes();
     return r._tag === "Success" ? r.value.tasks : [];
+  });
+
+  createEffect(() => {
+    const count = tasks().length;
+    setSelectedIdx((i) => clampSelectionIndex(i, count));
   });
 
   const selectedTask = () => tasks()[selectedIdx()] ?? null;
@@ -118,36 +108,34 @@ export function ScheduledTasksSurface(props: {
     const prompt = newPrompt().trim();
     const schedStr = newSchedule().trim();
     if (!e || !project || !title || !prompt) {
+      setCreateError(null);
       ui.appState.pushToast("Provide title, prompt, and have an active project", "warning");
       return;
     }
 
     const defaultSelection = resolveDefaultNewThreadModelSelection(cfg, project);
     if (!defaultSelection) {
+      setCreateError(null);
       ui.appState.pushToast("No enabled provider available for scheduled task", "warning");
       return;
     }
 
-    const timeMatch = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(schedStr);
-    const intervalMatch = /^(\d+)\s*(m|min|h|hr)?$/i.exec(schedStr);
-    const schedule = timeMatch
-      ? ({ type: "fixed_time", timeOfDay: schedStr } as const)
-      : ({
-          type: "interval",
-          everyMs: Math.max(
-            60_000,
-            (intervalMatch ? Number(intervalMatch[1]) : 60) *
-              (intervalMatch?.[2]?.toLowerCase().startsWith("h") ? 3_600_000 : 60_000),
-          ),
-        } as const);
+    const parsedSchedule = parseScheduledTaskScheduleInput(schedStr);
+    if (!parsedSchedule.ok) {
+      setCreateError(parsedSchedule.error);
+      setCreateField("schedule");
+      ui.appState.pushToast(parsedSchedule.error, "error");
+      return;
+    }
 
+    setCreateError(null);
     await runAtomCommand(ui.runtime.registry, ui.runtime.atoms.server.upsertScheduledTask, {
       environmentId: e,
       input: {
         title,
         prompt,
         enabled: true,
-        schedule,
+        schedule: parsedSchedule.schedule,
         projectId: project.id,
         workspaceStrategy: { type: "root" },
         modelSelection: defaultSelection,
@@ -157,6 +145,7 @@ export function ScheduledTasksSurface(props: {
     });
 
     setCreateOpen(false);
+    setCreateError(null);
     setNewTitle("");
     setNewPrompt("");
     ui.appState.pushToast(`Created scheduled task "${title}"`, "success");
@@ -170,6 +159,7 @@ export function ScheduledTasksSurface(props: {
       if (key.name === "escape") {
         key.preventDefault();
         setCreateOpen(false);
+        setCreateError(null);
       } else if (key.name === "tab") {
         key.preventDefault();
         setCreateField((f) => (f === "title" ? "schedule" : f === "schedule" ? "prompt" : "title"));
@@ -187,6 +177,7 @@ export function ScheduledTasksSurface(props: {
       setSelectedIdx((i) => Math.max(0, i - 1));
     } else if (key.name === "n") {
       key.preventDefault();
+      setCreateError(null);
       setCreateField("title");
       setCreateOpen(true);
     } else if ((key.name === "e" || key.name === "space") && selectedTask()) {
@@ -205,14 +196,6 @@ export function ScheduledTasksSurface(props: {
     }
   });
 
-  const statusColor = (task: ScheduledTask) => {
-    const st = reportedScheduledRunStatus(task);
-    if (st === "succeeded") return ui.theme().semantic.success;
-    if (st === "failed") return c().error;
-    if (st === "running" || st === "queued") return ui.theme().semantic.info;
-    return c().textMuted;
-  };
-
   const projectTitle = (projectId: string) =>
     ui.allProjects().find((p) => p.project.id === projectId)?.project.title ?? projectId;
 
@@ -223,9 +206,16 @@ export function ScheduledTasksSurface(props: {
         subtitle={`${tasks().length} task(s)`}
         active={isFocused()}
         right={
-          <text fg={c().accent} onMouseDown={() => setCreateOpen(true)}>
-            [n:New Task]
-          </text>
+          <QuietAction
+            keyHint="n"
+            label="New Task"
+            color={c().accent}
+            onPress={() => {
+              setCreateError(null);
+              setCreateField("title");
+              setCreateOpen(true);
+            }}
+          />
         }
       />
 
@@ -259,13 +249,21 @@ export function ScheduledTasksSurface(props: {
             <input
               focused={createField() === "schedule"}
               value={newSchedule()}
-              onInput={(v) => setNewSchedule(v)}
+              onInput={(v) => {
+                setNewSchedule(v);
+                if (createError()) setCreateError(null);
+              }}
               placeholder="60m, 4h, or 09:00"
               width="100%"
               textColor={c().text}
               backgroundColor={c().surface}
             />
           </box>
+          <Show when={createError()}>
+            {(err) => (
+              <text fg={c().error}>{`${ui.icons().error} ${err()}`}</text>
+            )}
+          </Show>
           <box flexDirection="row" gap={1}>
             <text fg={createField() === "prompt" ? c().accent : c().textMuted}>Prompt:  </text>
             <input
@@ -307,6 +305,8 @@ export function ScheduledTasksSurface(props: {
               <For each={tasks()}>
                 {(task, idx) => {
                   const active = () => selectedIdx() === idx();
+                  const statusPres = deriveScheduledTaskStatusPresentation(task);
+                  const isBlocked = task.blockedByPolicy !== undefined;
                   return (
                     <box
                       flexDirection="column"
@@ -316,13 +316,15 @@ export function ScheduledTasksSurface(props: {
                       onMouseDown={() => setSelectedIdx(idx())}
                     >
                       <box flexDirection="row" justifyContent="space-between">
-                        <text fg={task.enabled ? c().text : c().textMuted}>
-                          <strong>{`${task.enabled ? ui.icons().schedule : ui.icons().idle} ${truncateText(task.title, 26)}`}</strong>
+                        <text fg={task.enabled && !isBlocked ? c().text : c().textMuted}>
+                          <strong>{`${isBlocked ? ui.icons().warning : task.enabled ? ui.icons().schedule : ui.icons().idle} ${truncateText(task.title, 24)}`}</strong>
                         </text>
-                        <text fg={statusColor(task)}>{reportedScheduledRunStatus(task)}</text>
+                        <text fg={toneColor(ui.theme(), statusPres.tone)}>
+                          {`${ui.icons()[statusPres.icon]} ${statusPres.label}`}
+                        </text>
                       </box>
                       <text fg={c().sidebarMutedForeground}>
-                        {`${formatSchedule(task.schedule)} · ${task.runCount} runs`}
+                        {`${formatScheduledTaskSchedule(task.schedule)} · ${task.runCount} runs`}
                       </text>
                     </box>
                   );
@@ -371,14 +373,22 @@ export function ScheduledTasksSurface(props: {
                 </box>
 
                 <text fg={c().textMuted}>
-                  {`Schedule: ${formatSchedule(task().schedule)} · Project: ${projectTitle(task().projectId)}`}
+                  {`Schedule: ${formatScheduledTaskSchedule(task().schedule)} · Project: ${projectTitle(task().projectId)}`}
                 </text>
                 <text fg={c().textMuted}>
                   {`Model: ${task().modelSelection.instanceId}/${task().modelSelection.model} · Mode: ${task().runtimeMode} · Runs: ${task().runCount}`}
                 </text>
                 <text fg={c().textMuted}>
-                  {`Next: ${task().nextRunAt ? formatRelativeTime(task().nextRunAt!) : "—"} · Last: ${task().lastRunAt ? formatRelativeTime(task().lastRunAt!) : "never"} (${reportedScheduledRunStatus(task())})`}
+                  {`Next: ${task().blockedByPolicy !== undefined ? "blocked by policy" : task().nextRunAt ? formatRelativeTime(task().nextRunAt!) : "—"} · Last: ${task().lastRunAt ? formatRelativeTime(task().lastRunAt!) : "never"} (${reportedScheduledRunStatus(task())})`}
                 </text>
+
+                <Show when={task().blockedByPolicy !== undefined}>
+                  <RailBlock railColor={c().warning} bg={c().warningSurface}>
+                    <text fg={c().warning}>
+                      {`${ui.icons().warning} Blocked by policy: ${task().blockedByPolicy}`}
+                    </text>
+                  </RailBlock>
+                </Show>
 
                 <Show when={task().threadId}>
                   <QuietAction

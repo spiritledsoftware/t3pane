@@ -79,6 +79,7 @@ import {
   type ThreadStatusContext,
 } from "../state/threadStatus.ts";
 import { resolveToggleReadAction } from "../state/threadVisits.ts";
+import { isSelectedFileStaleForCwd } from "../state/workspaceSurfaces.ts";
 import {
   buildSyntaxStyleForRenderer,
   resolveTuiTheme,
@@ -1067,6 +1068,32 @@ export const T3UiProvider: ParentComponent<{
         appState.threadMode(),
       ],
       () => setPendingChords([]),
+      { defer: true },
+    ),
+  );
+
+  // Clear stale file selection when active workspace cwd changes, even while FilesSurface is unmounted
+  const activeWorkspaceCwd = createMemo(
+    () =>
+      activeThreadShell()?.thread.worktreePath ??
+      activeProject()?.project.workspaceRoot ??
+      null,
+  );
+  createEffect(
+    on(
+      activeWorkspaceCwd,
+      (nextCwd, prevCwd) => {
+        if (
+          isSelectedFileStaleForCwd(
+            appState.selectedFilePath(),
+            appState.selectedFileCwd(),
+            nextCwd,
+            prevCwd,
+          )
+        ) {
+          appState.setSelectedFilePath(null);
+        }
+      },
       { defer: true },
     ),
   );

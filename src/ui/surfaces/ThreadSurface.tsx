@@ -783,7 +783,7 @@ export function ThreadSurface(props: {
       root && path.isAbsolute(ref.path) && ref.path.startsWith(root)
         ? path.relative(root, ref.path)
         : ref.path;
-    ui.appState.setSelectedFilePath(rel);
+    ui.appState.setSelectedFilePath(rel, root);
     void ui.openFileInEditor(ref.path, ref.line);
     ui.appState.pushToast(
       `Opening ${rel}${ref.line ? `:${ref.line}` : ""} in $EDITOR`,

@@ -9,10 +9,26 @@ import type {
   PullRequestReviewVerdict,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
-import { formatRelativeTime, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
-import { KeyHintsBar, QuietAction, SurfaceHeader, TabStrip, ToastStack } from "../components/Primitives.tsx";
+import {
+  allowedPullRequestReviewVerdicts,
+  canCommentOnPullRequest,
+  canInlineCommentOnPullRequest,
+  canReplyToPullRequestThread,
+  canResolvePullRequestConversationThread,
+  deriveAvailablePullRequestActions,
+  derivePullRequestCheckPresentation,
+  derivePullRequestConversationThreads,
+  deriveReviewGuidePresentation,
+  formatConversationThreadLocation,
+  resolvePullRequestPreferredMergeSetting,
+  resolvePullRequestSelection,
+  stepPullRequestSelection,
+} from "../../state/pullRequestsSurface.ts";
+import { clampSelectionIndex } from "../../state/secondarySurfaces.ts";
+import { formatRelativeTime, toneColor, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
+import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TabStrip, ToastStack } from "../components/Primitives.tsx";
 import {
   lineToPullRequestReviewPosition,
   parseUnifiedPatch,
@@ -34,7 +50,9 @@ export function PullRequestsSurface(props: {
   const [involvement, setInvolvement] = createSignal<PullRequestInvolvement>("all");
   const [search, setSearch] = createSignal("");
   const [searchFocused, setSearchFocused] = createSignal(false);
-  const [selectedIdx, setSelectedIdx] = createSignal(0);
+  const [selectedPrUrl, setSelectedPrUrl] = createSignal<string | null>(
+    ui.appState.selectedPrUrl(),
+  );
   const [detailTab, setDetailTab] = createSignal<PrDetailTab>("summary");
 
   // Top-level comment composer
@@ -98,25 +116,43 @@ export function PullRequestsSurface(props: {
     return r._tag === "Success" ? r.value.entries : [];
   });
 
-  createEffect(() => {
-    const wanted = ui.appState.selectedPrUrl();
-    if (wanted) {
-      const idx = items().findIndex((p) => p.url === wanted);
-      if (idx >= 0) setSelectedIdx(idx);
-    }
-  });
+  createEffect(
+    on(ui.appState.selectedPrUrl, (wanted) => {
+      if (wanted) setSelectedPrUrl(wanted);
+    }),
+  );
 
-  const selectedPr = () => items()[selectedIdx()] ?? null;
+  const selectPrUrl = (url: string) => {
+    setSelectedPrUrl(url);
+    ui.appState.setSelectedPrUrl(url);
+  };
 
-  // Clear inline draft state when switching PRs
-  createEffect(() => {
-    void selectedPr()?.url;
-    setDiffFileIdx(0);
-    setDiffLineIdx(0);
-    setSelectedThreadIdx(0);
-    setDraftComments([]);
-    setActionsMenuOpen(false);
-  });
+  const selection = createMemo(() => resolvePullRequestSelection(items(), selectedPrUrl()));
+  const selectedPr = () => selection().item;
+
+  // Reset open composers, drafts, and per-PR cursors when switching PRs
+  createEffect(
+    on(
+      () => selectedPr()?.url ?? null,
+      () => {
+        setCommentOpen(false);
+        setCommentBody("");
+        setReplyThreadId(null);
+        setReplyBody("");
+        setInlineDraftOpen(false);
+        setInlineDraftBody("");
+        setReviewSubmitOpen(false);
+        setReviewSummary("");
+        setReviewVerdict("comment");
+        setDiffFileIdx(0);
+        setDiffLineIdx(0);
+        setSelectedThreadIdx(0);
+        setDraftComments([]);
+        setActionsMenuOpen(false);
+      },
+      { defer: true },
+    ),
+  );
 
   // Publish active PR reference hint while focused; clear on blur/unmount
   createEffect(() => {
@@ -225,9 +261,39 @@ export function PullRequestsSurface(props: {
     return r._tag === "Success" ? r.value : null;
   });
 
-  const reviewGuideState = createMemo(() => {
+  const reviewGuideData = createMemo(() => {
     const r = prReviewGuideRes();
     return r._tag === "Success" ? r.value : null;
+  });
+
+  const reviewGuide = createMemo(() => deriveReviewGuidePresentation(reviewGuideData()));
+
+  const conversationThreads = createMemo(() =>
+    derivePullRequestConversationThreads(activity()),
+  );
+
+  createEffect(() => {
+    const count = conversationThreads().length;
+    setSelectedThreadIdx((i) => clampSelectionIndex(i, count));
+  });
+
+  const preferredMergeSetting = () =>
+    resolvePullRequestPreferredMergeSetting(
+      ui.activeServerConfig()?.settings,
+      selectedPr()?.projectId ?? null,
+    );
+
+  const availableActions = createMemo(() =>
+    deriveAvailablePullRequestActions(detail(), preferredMergeSetting()),
+  );
+
+  const allowedVerdicts = createMemo(() => allowedPullRequestReviewVerdicts(detail()));
+
+  createEffect(() => {
+    const verdicts = allowedVerdicts();
+    if (verdicts.length > 0 && !verdicts.includes(reviewVerdict())) {
+      setReviewVerdict(verdicts[0]!);
+    }
   });
 
   const parsedFiles = createMemo(() => {
@@ -454,9 +520,13 @@ export function PullRequestsSurface(props: {
         setReviewSubmitOpen(false);
       } else if (key.name === "tab") {
         key.preventDefault();
-        setReviewVerdict((v) =>
-          v === "comment" ? "approve" : v === "approve" ? "request-changes" : "comment",
-        );
+        const verdicts = allowedVerdicts();
+        if (verdicts.length > 0) {
+          setReviewVerdict((v) => {
+            const idx = verdicts.indexOf(v);
+            return verdicts[(idx + 1) % verdicts.length] ?? verdicts[0]!;
+          });
+        }
       } else if (key.name === "return") {
         key.preventDefault();
         void submitFullReview();
@@ -472,24 +542,43 @@ export function PullRequestsSurface(props: {
       return;
     }
 
+    if (actionsMenuOpen()) {
+      if (key.name === "escape") {
+        key.preventDefault();
+        setActionsMenuOpen(false);
+        return;
+      }
+      if (/^[1-9]$/.test(key.name)) {
+        const idx = Number(key.name) - 1;
+        const item = availableActions()[idx];
+        if (item) {
+          key.preventDefault();
+          void runPrAction(item.action, item.mergeMethod);
+          return;
+        }
+      }
+    }
+
     const list = items();
     if (key.name === "down" || key.name === "j") {
       key.preventDefault();
       if (detailTab() === "diff" && activeDiffLines().length > 0) {
         setDiffLineIdx((i) => Math.min(activeDiffLines().length - 1, i + 1));
-      } else if (detailTab() === "timeline" && (activity()?.reviewThreads.length ?? 0) > 0 && key.shift) {
-        setSelectedThreadIdx((i) => Math.min(activity()!.reviewThreads.length - 1, i + 1));
+      } else if (detailTab() === "timeline" && conversationThreads().length > 0 && key.shift) {
+        setSelectedThreadIdx((i) => Math.min(conversationThreads().length - 1, i + 1));
       } else if (list.length > 0) {
-        setSelectedIdx((i) => Math.min(list.length - 1, i + 1));
+        const nextUrl = stepPullRequestSelection(list, selection().url, 1);
+        if (nextUrl) selectPrUrl(nextUrl);
       }
     } else if (key.name === "up" || key.name === "k") {
       key.preventDefault();
       if (detailTab() === "diff" && activeDiffLines().length > 0) {
         setDiffLineIdx((i) => Math.max(0, i - 1));
-      } else if (detailTab() === "timeline" && (activity()?.reviewThreads.length ?? 0) > 0 && key.shift) {
+      } else if (detailTab() === "timeline" && conversationThreads().length > 0 && key.shift) {
         setSelectedThreadIdx((i) => Math.max(0, i - 1));
-      } else {
-        setSelectedIdx((i) => Math.max(0, i - 1));
+      } else if (list.length > 0) {
+        const prevUrl = stepPullRequestSelection(list, selection().url, -1);
+        if (prevUrl) selectPrUrl(prevUrl);
       }
     } else if (key.name === "[" && detailTab() === "diff") {
       setDiffFileIdx((i) => Math.max(0, i - 1));
@@ -499,21 +588,52 @@ export function PullRequestsSurface(props: {
       setDiffLineIdx(0);
     } else if (key.name === "i" && detailTab() === "diff" && activeDiffLine()) {
       key.preventDefault();
-      if (!lineToPullRequestReviewPosition(activeDiffLine()!)) {
+      if (detail() === null) {
+        ui.appState.pushToast("Pull request details still loading…", "info");
+      } else if (!canInlineCommentOnPullRequest(detail())) {
+        ui.appState.pushToast("Inline comments are not permitted on this pull request", "warning");
+      } else if (!lineToPullRequestReviewPosition(activeDiffLine()!)) {
         ui.appState.pushToast("Select an added, deleted, or context code line", "warning");
       } else {
         setInlineDraftOpen(true);
       }
     } else if (key.name === "s" && key.shift && selectedPr()) {
       key.preventDefault();
-      setReviewSubmitOpen(true);
+      if (detail() === null) {
+        ui.appState.pushToast("Pull request details still loading…", "info");
+      } else if (allowedVerdicts().length === 0) {
+        ui.appState.pushToast("Submitting reviews is not permitted on this pull request", "warning");
+      } else {
+        setReviewSubmitOpen(true);
+      }
     } else if (key.name === "a" && selectedPr()) {
       key.preventDefault();
       setActionsMenuOpen((v) => !v);
+    } else if (key.name === "p" && detailTab() === "timeline") {
+      const th = conversationThreads()[selectedThreadIdx()];
+      if (th) {
+        key.preventDefault();
+        if (detail() === null) {
+          ui.appState.pushToast("Pull request details still loading…", "info");
+        } else if (!canReplyToPullRequestThread(detail())) {
+          ui.appState.pushToast("Replying is not permitted on this pull request", "warning");
+        } else {
+          setReplyThreadId(th.id);
+        }
+      }
     } else if (key.name === "x" && detailTab() === "timeline") {
-      const th = activity()?.reviewThreads[selectedThreadIdx()];
-      if (th) void toggleThreadResolution(th.id, th.isResolved);
-    } else if (key.name === "g" && detailTab() === "guide" && selectedPr()) {
+      const th = conversationThreads()[selectedThreadIdx()];
+      if (th) {
+        if (detail() === null) {
+          ui.appState.pushToast("Pull request details still loading…", "info");
+        } else if (canResolvePullRequestConversationThread(detail(), th)) {
+          void toggleThreadResolution(th.id, th.isResolved);
+        } else {
+          ui.appState.pushToast("You do not have permission to resolve this thread", "warning");
+        }
+      }
+    } else if (key.name === "g" && key.shift && detailTab() === "guide" && selectedPr()) {
+      key.preventDefault();
       void triggerReviewGuide();
     } else if (key.name === "/") {
       key.preventDefault();
@@ -528,7 +648,13 @@ export function PullRequestsSurface(props: {
       setDetailTab("guide");
     } else if (key.name === "c" && selectedPr()) {
       key.preventDefault();
-      setCommentOpen(true);
+      if (detail() === null) {
+        ui.appState.pushToast("Pull request details still loading…", "info");
+      } else if (!canCommentOnPullRequest(detail())) {
+        ui.appState.pushToast("Commenting is not permitted on this pull request", "warning");
+      } else {
+        setCommentOpen(true);
+      }
     } else if (key.name === "o" && selectedPr()) {
       ui.openExternalUrl(selectedPr()!.url);
     } else if (key.name === "e" && detailTab() === "diff" && activeDiffFile()) {
@@ -583,14 +709,6 @@ export function PullRequestsSurface(props: {
       : state === "merged"
         ? ui.theme().semantic.guest
         : c().error;
-
-  const preferredMergeMethod = (): PullRequestMergeMethod => {
-    const mc = detail()?.mergeCapabilities;
-    if (mc?.squash) return "squash";
-    if (mc?.merge) return "merge";
-    if (mc?.rebase) return "rebase";
-    return "squash";
-  };
 
   return (
     <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>
@@ -682,8 +800,8 @@ export function PullRequestsSurface(props: {
               }
             >
               <For each={items()}>
-                {(pr, idx) => {
-                  const active = () => selectedIdx() === idx();
+                {(pr) => {
+                  const active = () => selection().url === pr.url;
                   return (
                     <box
                       flexDirection="column"
@@ -691,7 +809,7 @@ export function PullRequestsSurface(props: {
                       paddingLeft={1}
                       paddingRight={1}
                       backgroundColor={active() ? c().sidebarRowActive : undefined}
-                      onMouseDown={() => setSelectedIdx(idx())}
+                      onMouseDown={() => selectPrUrl(pr.url)}
                     >
                       <box flexDirection="row" justifyContent="space-between" gap={1}>
                         <text fg={stateColor(pr.state)} wrapMode="none" flexShrink={1}>
@@ -781,12 +899,14 @@ export function PullRequestsSurface(props: {
                         color={c().accent}
                         onPress={() => setActionsMenuOpen((v) => !v)}
                       />
-                      <QuietAction
-                        keyHint="S"
-                        label="Review"
-                        color={ui.theme().semantic.success}
-                        onPress={() => setReviewSubmitOpen(true)}
-                      />
+                      <Show when={allowedVerdicts().length > 0}>
+                        <QuietAction
+                          keyHint="S"
+                          label="Review"
+                          color={ui.theme().semantic.success}
+                          onPress={() => setReviewSubmitOpen(true)}
+                        />
+                      </Show>
                     </box>
                   </box>
                 </box>
@@ -803,43 +923,24 @@ export function PullRequestsSurface(props: {
                     backgroundColor={c().surfaceOverlay}
                     overflow="hidden"
                   >
-                    <Show when={pr().state === "open"}>
-                      <QuietAction
-                        label={`merge:${preferredMergeMethod()}`}
-                        color={ui.theme().semantic.success}
-                        onPress={() => void runPrAction("merge", preferredMergeMethod())}
-                      />
-                      <QuietAction
-                        label={pr().isDraft ? "ready" : "draft"}
-                        color={c().accent}
-                        onPress={() => void runPrAction(pr().isDraft ? "ready" : "draft")}
-                      />
-                      <QuietAction
-                        label="sync"
-                        color={c().accent}
-                        onPress={() => void runPrAction("update-branch")}
-                      />
-                      <QuietAction
-                        label={detail()?.autoMergeEnabled ? "auto:on" : "auto:off"}
-                        onPress={() =>
-                          void runPrAction(
-                            detail()?.autoMergeEnabled ? "disable-auto-merge" : "enable-auto-merge",
-                            preferredMergeMethod(),
-                          )
-                        }
-                      />
-                      <QuietAction
-                        label="close"
-                        color={c().error}
-                        onPress={() => void runPrAction("close")}
-                      />
-                    </Show>
-                    <Show when={pr().state === "closed"}>
-                      <QuietAction
-                        label="reopen"
-                        color={ui.theme().semantic.success}
-                        onPress={() => void runPrAction("reopen")}
-                      />
+                    <Show
+                      when={availableActions().length > 0}
+                      fallback={
+                        <text fg={c().textMuted}>
+                          {detail() ? "No available actions for this PR." : "Loading actions…"}
+                        </text>
+                      }
+                    >
+                      <For each={availableActions()}>
+                        {(item, idx) => (
+                          <QuietAction
+                            keyHint={String(idx() + 1)}
+                            label={item.label}
+                            color={toneColor(ui.theme(), item.tone)}
+                            onPress={() => void runPrAction(item.action, item.mergeMethod)}
+                          />
+                        )}
+                      </For>
                     </Show>
                   </box>
                 </Show>
@@ -909,7 +1010,7 @@ export function PullRequestsSurface(props: {
                       <text fg={c().accent}>
                         <strong>Submit Review</strong> (Tab cycles verdict · Enter posts · Esc cancels)
                       </text>
-                      <For each={["approve", "request-changes", "comment"] as const}>
+                      <For each={allowedVerdicts()}>
                         {(v) => (
                           <text
                             fg={reviewVerdict() === v ? ui.theme().semantic.success : c().textMuted}
@@ -972,33 +1073,22 @@ export function PullRequestsSurface(props: {
                         {`${pr().repository} · ${pr().baseBranch} ← ${pr().headBranch} · by @${pr().author?.login ?? "unknown"} · +${detail()?.additions ?? pr().additions} -${detail()?.deletions ?? pr().deletions}`}
                       </text>
                       <Show when={detail()?.checks && detail()!.checks.length > 0}>
-                        <box
-                          flexDirection="column"
-                          border={true}
-                          borderStyle="rounded"
-                          borderColor={c().border}
-                          paddingLeft={1}
-                          paddingRight={1}
-                        >
+                        <RailBlock railColor={c().border}>
                           <text fg={c().text}>
                             <strong>{`Checks (${detail()!.checks.length})`}</strong>
                           </text>
                           <For each={detail()!.checks.slice(0, 14)}>
-                            {(chk) => (
-                              <text
-                                fg={
-                                  chk.status === "success"
-                                    ? ui.theme().semantic.success
-                                    : chk.status === "failure"
-                                      ? c().error
-                                      : c().warning
-                                }
-                              >
-                                {`${chk.status === "success" ? ui.icons().done : chk.status === "failure" ? ui.icons().error : ui.icons().running} ${chk.name}${chk.required ? " (required)" : ""}`}
-                              </text>
-                            )}
+                            {(chk) => {
+                              const pres = derivePullRequestCheckPresentation(chk.status);
+                              const icon = () => ui.icons()[pres.icon];
+                              return (
+                                <text fg={toneColor(ui.theme(), pres.tone)}>
+                                  {`${icon()} ${chk.name} · ${pres.label}${chk.required ? " (required)" : ""}`}
+                                </text>
+                              );
+                            }}
                           </For>
-                        </box>
+                        </RailBlock>
                       </Show>
                       <Show when={detail()?.body}>
                         <markdown
@@ -1013,7 +1103,7 @@ export function PullRequestsSurface(props: {
                     <Show when={detailTab() === "timeline"}>
                       <Show
                         when={
-                          (activity()?.reviewThreads.length ?? 0) > 0 ||
+                          conversationThreads().length > 0 ||
                           (activity()?.comments.length ?? 0) > 0 ||
                           (activity()?.commits.length ?? 0) > 0
                         }
@@ -1025,26 +1115,24 @@ export function PullRequestsSurface(props: {
                           </text>
                         }
                       >
-                        <Show when={(activity()?.reviewThreads.length ?? 0) > 0}>
+                        <Show when={conversationThreads().length > 0}>
                           <text fg={c().text}>
-                            <strong>{`Review Threads (${activity()!.reviewThreads.length})`}</strong>
+                            <strong>{`Review Threads (${conversationThreads().length})`}</strong>
                           </text>
-                          <For each={activity()!.reviewThreads}>
+                          <For each={conversationThreads()}>
                             {(th, idx) => {
                               const selected = () => selectedThreadIdx() === idx();
+                              const canReply = () => canReplyToPullRequestThread(detail());
+                              const canResolve = () =>
+                                canResolvePullRequestConversationThread(detail(), th);
                               return (
-                                <box
-                                  flexDirection="column"
-                                  border={true}
-                                  borderStyle="rounded"
-                                  borderColor={selected() ? c().accent : c().border}
-                                  paddingLeft={1}
-                                  paddingRight={1}
+                                <RailBlock
+                                  railColor={selected() ? c().accent : c().border}
                                   onMouseDown={() => setSelectedThreadIdx(idx())}
                                 >
                                   <box flexDirection="row" justifyContent="space-between">
                                     <text fg={c().accent}>
-                                      <strong>{`${th.path}${th.line ? `:${th.line}` : ""}`}</strong>
+                                      <strong>{formatConversationThreadLocation(th)}</strong>
                                     </text>
                                     <box flexDirection="row" gap={2}>
                                       <text
@@ -1052,20 +1140,23 @@ export function PullRequestsSurface(props: {
                                       >
                                         {th.isResolved ? `${ui.icons().done} Resolved` : `${ui.icons().running} Open`}
                                       </text>
-                                      <text
-                                        fg={c().accent}
-                                        onMouseDown={() => setReplyThreadId(th.id)}
-                                      >
-                                        [Reply]
-                                      </text>
-                                      <text
-                                        fg={c().textMuted}
-                                        onMouseDown={() =>
-                                          void toggleThreadResolution(th.id, th.isResolved)
-                                        }
-                                      >
-                                        {th.isResolved ? "[x:Reopen]" : "[x:Resolve]"}
-                                      </text>
+                                      <Show when={canReply()}>
+                                        <QuietAction
+                                          keyHint="p"
+                                          label="Reply"
+                                          color={c().accent}
+                                          onPress={() => setReplyThreadId(th.id)}
+                                        />
+                                      </Show>
+                                      <Show when={canResolve()}>
+                                        <QuietAction
+                                          keyHint="x"
+                                          label={th.isResolved ? "Reopen" : "Resolve"}
+                                          onPress={() =>
+                                            void toggleThreadResolution(th.id, th.isResolved)
+                                          }
+                                        />
+                                      </Show>
                                     </box>
                                   </box>
                                   <For each={th.comments}>
@@ -1082,7 +1173,7 @@ export function PullRequestsSurface(props: {
                                       </box>
                                     )}
                                   </For>
-                                </box>
+                                </RailBlock>
                               );
                             }}
                           </For>
@@ -1259,38 +1350,60 @@ export function PullRequestsSurface(props: {
                         <text fg={c().text}>
                           <strong>AI Review Guide</strong>
                         </text>
-                        <text fg={c().accent} onMouseDown={() => void triggerReviewGuide()}>
-                          [g:Generate / Refresh Guide]
-                        </text>
+                        <QuietAction
+                          keyHint="G"
+                          label={reviewGuide().guide ? "Refresh Guide" : "Generate Guide"}
+                          color={c().accent}
+                          onPress={() => void triggerReviewGuide()}
+                        />
                       </box>
+                      <For each={reviewGuide().notices}>
+                        {(notice) => (
+                          <RailBlock
+                            railColor={toneColor(ui.theme(), notice.tone)}
+                            bg={
+                              notice.kind === "failed"
+                                ? c().errorSurface
+                                : notice.kind === "stale"
+                                  ? c().warningSurface
+                                  : undefined
+                            }
+                          >
+                            <text fg={toneColor(ui.theme(), notice.tone)}>
+                              {`${ui.icons()[notice.icon]} ${notice.message}`}
+                            </text>
+                          </RailBlock>
+                        )}
+                      </For>
                       <Show
-                        when={reviewGuideState()?.guide}
+                        when={reviewGuide().guide}
                         fallback={
-                          <text fg={c().textMuted}>
-                            {reviewGuideState()?.run?._tag === "Running"
-                              ? "Generating AI Review Guide…"
-                              : "No review guide generated yet for this PR. Press `g` to generate one."}
+                          <text
+                            fg={
+                              reviewGuide().running
+                                ? ui.theme().semantic.info
+                                : reviewGuide().failure !== null
+                                  ? c().error
+                                  : c().textMuted
+                            }
+                          >
+                            {`${reviewGuide().running ? `${ui.icons().running} ` : reviewGuide().failure !== null ? `${ui.icons().error} ` : ""}${reviewGuide().emptyMessage}`}
                           </text>
                         }
                       >
                         {(guide) => (
                           <For each={guide().stops}>
                             {(stop, idx) => (
-                              <box
-                                flexDirection="column"
-                                border={true}
-                                borderStyle="rounded"
-                                borderColor={stop.attention ? c().warning : c().border}
-                                paddingLeft={1}
-                                paddingRight={1}
-                              >
+                              <RailBlock railColor={stop.attention ? c().warning : c().border}>
                                 <box flexDirection="row" justifyContent="space-between">
                                   <text fg={c().text}>
                                     <strong>{`${idx() + 1}. ${stop.title}`}</strong>
                                   </text>
                                   <Show when={stop.attention}>
                                     {(att) => (
-                                      <text fg={c().warning}>{`[${att().kind.toUpperCase()}]`}</text>
+                                      <text fg={c().warning}>
+                                        {`${ui.icons().warning} ${att().kind.toUpperCase()}`}
+                                      </text>
                                     )}
                                   </Show>
                                 </box>
@@ -1303,7 +1416,7 @@ export function PullRequestsSurface(props: {
                                 <For each={stop.questions}>
                                   {(q) => <text fg={ui.theme().semantic.info}>{`? ${q}`}</text>}
                                 </For>
-                              </box>
+                              </RailBlock>
                             )}
                           </For>
                         )}
