@@ -1,5 +1,6 @@
 import { execCommand, parseSemverPair, resolveUserShell, versionAtLeast } from "../exec.ts";
 import {
+  TOP_RIGHT_FLOAT_BOUNDS_FRACTION,
   type FloatOptions,
   type MuxCapabilities,
   type MuxPaneInfo,
@@ -7,6 +8,34 @@ import {
   type SplitDirection,
   type SplitOptions,
 } from "../types.ts";
+
+export function buildZellijFloatArgs(argv: readonly string[], opts: FloatOptions): string[] {
+  const bounds =
+    opts.boundsFraction ?? (opts.anchor === "top-right" ? TOP_RIGHT_FLOAT_BOUNDS_FRACTION : undefined);
+  const args = ["new-pane", "--floating", "--pinned", "true", "--close-on-exit"];
+  if (bounds) {
+    const [bx, by, bw, bh] = bounds;
+    args.push(
+      "--x",
+      `${Math.max(0, Math.min(95, Math.round(bx * 100)))}%`,
+      "--y",
+      `${Math.max(0, Math.min(95, Math.round(by * 100)))}%`,
+      "--width",
+      `${Math.max(10, Math.min(95, Math.round(bw * 100)))}%`,
+      "--height",
+      `${Math.max(10, Math.min(95, Math.round(bh * 100)))}%`,
+    );
+  } else {
+    const width = Math.max(12, opts.widthCols + 2);
+    const height = Math.max(6, opts.heightRows + 2);
+    args.push("--width", String(width), "--height", String(height));
+  }
+  if (!opts.focus) args.push("--no-focus");
+  if (opts.title) args.push("--name", opts.title);
+  if (opts.cwd) args.push("--cwd", opts.cwd);
+  args.push("--", ...argv);
+  return args;
+}
 
 const TERMINAL_ID_RE = /^terminal_(\d+)$/;
 
@@ -175,23 +204,7 @@ export class ZellijMuxProvider implements MuxProvider {
 
   async openFloat(argv: readonly string[], opts: FloatOptions): Promise<string> {
     const origin = opts.originPaneId ?? this.initialPaneId ?? undefined;
-    const width = Math.max(12, opts.widthCols + 2);
-    const height = Math.max(6, opts.heightRows + 2);
-    const args = [
-      "new-pane",
-      "--floating",
-      "--pinned",
-      "true",
-      "--close-on-exit",
-      "--width",
-      String(width),
-      "--height",
-      String(height),
-    ];
-    if (!opts.focus) args.push("--no-focus");
-    if (opts.title) args.push("--name", opts.title);
-    if (opts.cwd) args.push("--cwd", opts.cwd);
-    args.push("--", ...argv);
+    const args = buildZellijFloatArgs(argv, opts);
 
     const res = await this.runZellij(args, { originPaneId: origin, timeoutMs: 4000 });
     if (res.exitCode !== 0) {

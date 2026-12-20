@@ -4,7 +4,13 @@ import type net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import type { HelloPayload } from "../src/attach/protocol.ts";
-import { SurfaceManager } from "../src/daemon/surfaceManager.ts";
+import {
+  DETAILS_FLOAT_BOUNDS_FRACTION,
+  DETAILS_FLOAT_HEIGHT_ROWS,
+  DETAILS_FLOAT_WIDTH_COLS,
+  SurfaceManager,
+} from "../src/daemon/surfaceManager.ts";
+import { computeDetailsPopoverGeometry } from "../src/ui/surfaces/DetailsSurface.tsx";
 import type { VirtualTtyConnection } from "../src/daemon/virtualTty.ts";
 import { NoneMuxProvider } from "../src/mux/providers/none.ts";
 import {
@@ -31,22 +37,32 @@ interface FakeMuxPane {
 }
 
 class FakeAsyncMuxProvider implements MuxProvider {
-  readonly name = "rex" as const;
-  readonly capabilities: MuxCapabilities = {
-    nativeSplits: true,
-    nativeFloats: true,
-    focusById: true,
-    focusDirection: true,
-    nativeShell: true,
-  };
+  readonly name: MuxProvider["name"];
+  readonly capabilities: MuxCapabilities;
 
   readonly originPaneId = "pane-origin";
   readonly livePanes = new Map<string, FakeMuxPane>([
     ["pane-origin", { id: "pane-origin", floating: false, shell: false }],
   ]);
   readonly focusedPanes: string[] = [];
+  readonly openedFloats: FloatOptions[] = [];
+  readonly openedSplits: SplitOptions[] = [];
   failNextFloat = false;
   private nextId = 1;
+
+  constructor(options?: {
+    readonly name?: MuxProvider["name"];
+    readonly nativeFloats?: boolean;
+  }) {
+    this.name = options?.name ?? "rex";
+    this.capabilities = {
+      nativeSplits: true,
+      nativeFloats: options?.nativeFloats ?? true,
+      focusById: true,
+      focusDirection: true,
+      nativeShell: true,
+    };
+  }
 
   private async tick(): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 1));
@@ -56,18 +72,20 @@ class FakeAsyncMuxProvider implements MuxProvider {
     return this.originPaneId;
   }
 
-  async openSplit(_argv: ReadonlyArray<string>, _options: SplitOptions): Promise<string> {
+  async openSplit(_argv: ReadonlyArray<string>, options: SplitOptions): Promise<string> {
     await this.tick();
+    this.openedSplits.push(options);
     const id = `pane-${this.nextId++}`;
     this.livePanes.set(id, { id, floating: false, shell: false });
     return id;
   }
 
-  async openFloat(_argv: ReadonlyArray<string>, _options: FloatOptions): Promise<string> {
+  async openFloat(_argv: ReadonlyArray<string>, options: FloatOptions): Promise<string> {
     await this.tick();
-    if (this.failNextFloat) {
+    this.openedFloats.push(options);
+    if (!this.capabilities.nativeFloats || this.failNextFloat) {
       this.failNextFloat = false;
-      throw new MuxUnsupportedError("rex", "nativeFloats", "simulated float failure");
+      throw new MuxUnsupportedError(this.name, "nativeFloats", "simulated float failure");
     }
     const id = `pane-${this.nextId++}`;
     this.livePanes.set(id, { id, floating: true, shell: false });
@@ -145,12 +163,17 @@ function createFakeHello(surfaceId: string): HelloPayload {
 }
 
 function createNativeManager(options?: {
+  readonly name?: MuxProvider["name"];
+  readonly nativeFloats?: boolean;
   readonly createRendererFn?: (
     socket: net.Socket,
     hello: HelloPayload,
   ) => Promise<VirtualTtyConnection>;
 }) {
-  const mux = new FakeAsyncMuxProvider();
+  const mux = new FakeAsyncMuxProvider({
+    name: options?.name,
+    nativeFloats: options?.nativeFloats,
+  });
   const appState = createAppState();
   let quitCalled = false;
   const sm = new SurfaceManager({
@@ -347,43 +370,181 @@ describe("SurfaceManager single-pane maximize and focus consistency", () => {
     expect(appState.focusedRegion()).toBe("main");
   });
 
-  test("toggling off details rail while focused moves focusedRegion to main", async () => {
-    const { sm, appState } = createSinglePaneManager();
-    appState.updatePreferences({ detailsRailOpen: true });
-    appState.setSingleMainView("thread");
-    appState.setFocusedRegion("details");
+  test("toggling details in native float mode opens top-right floating pane and toggles closed cleanly", async () => {
+    const { sm, mux, appState } = createNativeManager();
+    await sm.materializeInitialSplit(mux.originPaneId);
+    appState.setFocusedSurfaceId("main-thread");
 
-    await sm.openSurface("details");
-    expect(appState.preferences().detailsRailOpen).toBe(false);
-    expect(appState.focusedRegion()).toBe("main");
+    const opened = await sm.openSurface("details", {
+      floating: true,
+      floatAnchor: "top-right",
+      title: "Thread Info",
+    });
+    expect(opened).not.toBeNull();
+    expect(opened!.floating).toBe(true);
+    expect(opened!.paneId).toBeTruthy();
+    expect(appState.detailsSurfaceOpen()).toBe(true);
+    expect(appState.detailsPopoverOpen()).toBe(false);
+    expect(sm.hasOpenSurfaceKind("details")).toBe(true);
+    expect(sm.hasOpenRightPanel()).toBe(false);
+    expect(mux.openedFloats).toHaveLength(1);
+    expect(mux.openedFloats[0]).toMatchObject({
+      originPaneId: mux.originPaneId,
+      anchor: "top-right",
+      widthCols: DETAILS_FLOAT_WIDTH_COLS,
+      heightRows: DETAILS_FLOAT_HEIGHT_ROWS,
+      boundsFraction: DETAILS_FLOAT_BOUNDS_FRACTION,
+      title: "Thread Info",
+      focus: true,
+    });
+    assertNoOrphanedOrDuplicatePanes(sm, mux);
+
+    // noToggle focuses the open float instead of closing it
+    const refocused = await sm.openSurface("details", { noToggle: true });
+    expect(refocused?.paneId).toBe(opened!.paneId);
+    expect(appState.detailsSurfaceOpen()).toBe(true);
+
+    // Toggling again closes the floating pane and restores focus to main-thread
+    const closed = await sm.openSurface("details");
+    expect(closed).toBeNull();
+    expect(appState.detailsSurfaceOpen()).toBe(false);
+    expect(sm.hasOpenSurfaceKind("details")).toBe(false);
+    expect(appState.focusedSurfaceId()).toBe("main-thread");
+    expect(mux.focusedPanes[mux.focusedPanes.length - 1]).toBe(mux.originPaneId);
+    assertNoOrphanedOrDuplicatePanes(sm, mux);
   });
 
-  test("switching singleMainView away from thread while details is focused moves focusedRegion to main", async () => {
+  test("native float failure on details falls back to in-pane popover rather than opening a split pane", async () => {
+    const { sm, mux, appState } = createNativeManager();
+    await sm.materializeInitialSplit(mux.originPaneId);
+    const splitsBefore = mux.openedSplits.length;
+
+    mux.failNextFloat = true;
+    const res = await sm.openSurface("details");
+    expect(res).toBeNull();
+    expect(mux.openedSplits.length).toBe(splitsBefore);
+    expect(appState.detailsSurfaceOpen()).toBe(false);
+    expect(appState.detailsPopoverOpen()).toBe(true);
+    expect(sm.hasOpenSurfaceKind("details")).toBe(true);
+    assertNoOrphanedOrDuplicatePanes(sm, mux);
+
+    // Second toggle closes the fallback popover
+    await sm.openSurface("details");
+    expect(appState.detailsPopoverOpen()).toBe(false);
+    expect(sm.hasOpenSurfaceKind("details")).toBe(false);
+  });
+
+  test("opening details from overlay keeps focus on details when overlay closes", async () => {
+    const { sm, mux, appState } = createNativeManager();
+    await sm.materializeInitialSplit(mux.originPaneId);
+
+    await sm.openOverlay({ kind: "command-palette" });
+    expect(appState.focusedSurfaceId()).toBe("overlay");
+
+    const details = await sm.openSurface("details");
+    expect(details?.floating).toBe(true);
+    expect(appState.focusedSurfaceId()).toBe("details");
+
+    await sm.closeOverlay();
+    expect(appState.focusedSurfaceId()).toBe("details");
+    expect(appState.detailsSurfaceOpen()).toBe(true);
+    assertNoOrphanedOrDuplicatePanes(sm, mux);
+  });
+
+  test("herdr / non-native-float split mode toggles in-pane details popover without creating a split pane", async () => {
+    const { sm, mux, appState } = createNativeManager({ name: "herdr", nativeFloats: false });
+    await sm.materializeInitialSplit(mux.originPaneId);
+    const splitsBefore = mux.openedSplits.length;
+    appState.setFocusedSurfaceId("sidebar");
+
+    const opened = await sm.openSurface("details");
+    expect(opened).toBeNull();
+    expect(mux.openedSplits.length).toBe(splitsBefore);
+    expect(mux.openedFloats).toHaveLength(0);
+    expect(appState.detailsPopoverOpen()).toBe(true);
+    expect(sm.hasOpenSurfaceKind("details")).toBe(true);
+    expect(appState.focusedSurfaceId()).toBe("main-thread");
+    expect(mux.focusedPanes[mux.focusedPanes.length - 1]).toBe(mux.originPaneId);
+
+    // closeSurface("details") dismisses the in-pane popover
+    await sm.closeSurface("details");
+    expect(appState.detailsPopoverOpen()).toBe(false);
+    expect(sm.hasOpenSurfaceKind("details")).toBe(false);
+    assertNoOrphanedOrDuplicatePanes(sm, mux);
+  });
+
+  test("toggling details in single-pane mode opens floating popover on main thread without creating a right split", async () => {
     const { sm, appState } = createSinglePaneManager();
-    appState.updatePreferences({ detailsRailOpen: true });
-    appState.setSingleMainView("thread");
-    appState.setFocusedRegion("details");
+    appState.setSingleMainView("settings");
+    appState.setFocusedRegion("sidebar");
+
+    await sm.openSurface("details");
+    expect(appState.detailsPopoverOpen()).toBe(true);
+    expect(appState.singleMainView()).toBe("thread");
+    expect(appState.singleRightSurface()).toBeNull();
+    expect(appState.focusedRegion()).toBe("main");
+    expect(sm.hasOpenSurfaceKind("details")).toBe(true);
+    expect(sm.hasOpenRightPanel()).toBe(false);
+
+    // Second toggle closes the popover
+    await sm.openSurface("details");
+    expect(appState.detailsPopoverOpen()).toBe(false);
+    expect(sm.hasOpenSurfaceKind("details")).toBe(false);
+  });
+
+  test("switching singleMainView away from thread closes the in-pane details popover", async () => {
+    const { sm, appState } = createSinglePaneManager();
+    await sm.openSurface("details");
+    expect(appState.detailsPopoverOpen()).toBe(true);
 
     await sm.openSurface("settings");
     expect(appState.singleMainView()).toBe("settings");
+    expect(appState.detailsPopoverOpen()).toBe(false);
     expect(appState.focusedRegion()).toBe("main");
   });
 
-  test("opening a right surface while details is focused moves focusedRegion away from details and focusNextSurface skips hidden details", async () => {
+  test("opening details in single-pane mode unmaximizes a maximized right panel and closeSurface('details') keeps right split open", async () => {
     const { sm, appState } = createSinglePaneManager();
-    appState.updatePreferences({ detailsRailOpen: true });
-    appState.setSingleMainView("thread");
-    appState.setFocusedRegion("details");
-
     await sm.openSurface("diff");
-    expect(appState.singleRightSurface()).toBe("diff");
-    expect(appState.focusedRegion()).toBe("right");
+    appState.setRightPanelMaximized(true);
 
-    const visited = new Set<string>();
-    for (let i = 0; i < 4; i++) {
-      await sm.focusNextSurface(1);
-      visited.add(appState.focusedRegion());
-    }
-    expect(visited.has("details")).toBe(false);
+    await sm.openSurface("details");
+    expect(appState.detailsPopoverOpen()).toBe(true);
+    expect(appState.rightPanelMaximized()).toBe(false);
+    expect(appState.singleRightSurface()).toBe("diff");
+    expect(appState.focusedRegion()).toBe("main");
+
+    await sm.closeSurface("details");
+    expect(appState.detailsPopoverOpen()).toBe(false);
+    expect(appState.singleRightSurface()).toBe("diff");
+  });
+
+  test("computeDetailsPopoverGeometry positions top-right below header and clamps cleanly on small panes", () => {
+    expect(
+      computeDetailsPopoverGeometry({ paneWidth: 120, paneHeight: 40, headerVisible: true }),
+    ).toEqual({
+      width: 38,
+      height: 28,
+      top: 1,
+      right: 1,
+    });
+
+    expect(
+      computeDetailsPopoverGeometry({ paneWidth: 30, paneHeight: 16, headerVisible: true }),
+    ).toEqual({
+      width: 28,
+      height: 11,
+      top: 1,
+      right: 1,
+    });
+
+    expect(
+      computeDetailsPopoverGeometry({ paneWidth: 50, paneHeight: 10, headerVisible: false }),
+    ).toEqual({
+      width: 38,
+      height: 8,
+      top: 0,
+      right: 1,
+    });
   });
 });

@@ -364,7 +364,7 @@ export function SettingsSurface(props: {
   const activeSectionItemCount = (): number => {
     switch (section()) {
       case "general":
-        return 6;
+        return 5;
       case "appearance":
         return themes().length + 5; // 0 dark/light, 1 nerdFont, 2 transparentBg, 3 compactChrome, 4 ansiColors, 5..N themes
       case "chat":
@@ -471,9 +471,6 @@ export function SettingsSurface(props: {
       const next = !(s?.guestSharingEnabled ?? false);
       void patchServerSettings({ guestSharingEnabled: next }, `Guest sharing: ${next ? "ON" : "OFF"}`);
     } else if (idx === 4) {
-      const next = !prefs().detailsRailOpen;
-      ui.appState.updatePreferences({ detailsRailOpen: next });
-    } else if (idx === 5) {
       const next = !(s?.promptSuggestionsEnabled ?? true);
       void patchServerSettings(
         { promptSuggestionsEnabled: next },
@@ -1221,19 +1218,11 @@ export function SettingsSurface(props: {
                 />
                 <SettingRow
                   index={4}
-                  label="Open Thread Details Rail on Wide Terminals"
-                  badge="local"
-                  valueText={boolText(prefs().detailsRailOpen)}
-                  valueColor={boolColor(prefs().detailsRailOpen)}
-                  onActivate={() => toggleGeneralItem(4)}
-                />
-                <SettingRow
-                  index={5}
                   label="Prompt Suggestions"
                   badge="server"
                   valueText={boolText(serverSettings()?.promptSuggestionsEnabled ?? true)}
                   valueColor={boolColor(serverSettings()?.promptSuggestionsEnabled ?? true)}
-                  onActivate={() => toggleGeneralItem(5)}
+                  onActivate={() => toggleGeneralItem(4)}
                 />
                 <text fg={c().textMuted}>{`TUI Settings: ${getTuiSettingsPath()}`}</text>
                 <text fg={c().textMuted}>{`Preferences:  ${getUserPreferencesPath()}`}</text>

@@ -922,7 +922,6 @@ export const T3UiProvider: ParentComponent<{
     if (surfaceManager.isNativeSplitMode) return props.surface.kind;
     const region = appState.focusedRegion();
     if (region === "sidebar") return "sidebar";
-    if (region === "details") return "details";
     if (region === "right") return appState.singleRightSurface() ?? "thread";
     return appState.singleMainView();
   };
@@ -1195,7 +1194,11 @@ export const T3UiProvider: ParentComponent<{
         }
         return;
       case "threadPanel.toggle":
-        await surfaceManager.openSurface("details");
+        await surfaceManager.openSurface("details", {
+          floating: true,
+          floatAnchor: "top-right",
+          title: "Thread Info",
+        });
         return;
       case "rightPanel.toggle":
         if (!surfaceManager.isNativeSplitMode) {
@@ -1220,7 +1223,10 @@ export const T3UiProvider: ParentComponent<{
             if (!appState.singleRightSurface()) {
               appState.setSingleRightSurface("diff");
             }
-            if (next) appState.setFocusedRegion("right");
+            if (next) {
+              appState.setFocusedRegion("right");
+              appState.setDetailsPopoverOpen(false);
+            }
             appState.setRightPanelMaximized(next);
           });
           appState.pushToast(next ? "Right panel maximized" : "Right panel restored", "info");

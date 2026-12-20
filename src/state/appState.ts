@@ -318,8 +318,10 @@ export function createAppState() {
   const [singleRightSurface, setSingleRightSurface] = createSignal<SurfaceKind | null>(null);
   const [rightPanelMaximized, setRightPanelMaximized] = createSignal(false);
   const [singleMainView, setSingleMainView] = createSignal<SurfaceKind>("thread");
-  const [focusedRegion, setFocusedRegion] = createSignal<"sidebar" | "main" | "right" | "details">("main");
+  const [focusedRegion, setFocusedRegion] = createSignal<"sidebar" | "main" | "right">("main");
   const [focusedSurfaceId, setFocusedSurfaceId] = createSignal<string>("main-thread");
+  const [detailsPopoverOpen, setDetailsPopoverOpen] = createSignal(false);
+  const [detailsSurfaceOpen, setDetailsSurfaceOpen] = createSignal(false);
 
   // Sidebar filtering & search
   const [sidebarSearch, setSidebarSearch] = createSignal("");
@@ -647,6 +649,10 @@ export function createAppState() {
     setFocusedRegion,
     focusedSurfaceId,
     setFocusedSurfaceId,
+    detailsPopoverOpen,
+    setDetailsPopoverOpen,
+    detailsSurfaceOpen,
+    setDetailsSurfaceOpen,
     sidebarSearch,
     setSidebarSearch,
     selectedProjectId,

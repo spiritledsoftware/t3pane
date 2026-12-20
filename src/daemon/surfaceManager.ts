@@ -4,12 +4,22 @@ import type net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { FrameType, encodeJsonFrame, type HelloPayload } from "../attach/protocol.ts";
-import { MuxUnsupportedError, type MuxProvider, type SplitDirection } from "../mux/types.ts";
+import {
+  MuxUnsupportedError,
+  TOP_RIGHT_FLOAT_BOUNDS_FRACTION,
+  type FloatAnchor,
+  type MuxProvider,
+  type SplitDirection,
+} from "../mux/types.ts";
 import type { T3ClientRuntime } from "../runtime/clientRuntime.ts";
 import { buildEditorArgv, resolveEditorCommand } from "../runtime/editor.ts";
 import { buildSelfArgv } from "../runtime/paths.ts";
 import type { AppState, OverlayMode, SurfaceKind } from "../state/appState.ts";
 import { createSocketRenderer, type VirtualTtyConnection } from "./virtualTty.ts";
+
+export const DETAILS_FLOAT_WIDTH_COLS = 38;
+export const DETAILS_FLOAT_HEIGHT_ROWS = 26;
+export const DETAILS_FLOAT_BOUNDS_FRACTION = TOP_RIGHT_FLOAT_BOUNDS_FRACTION;
 
 export interface SurfaceRecord {
   readonly id: string;
@@ -230,6 +240,7 @@ export class SurfaceManager {
   private lastRightPanelKind: SurfaceKind | null = null;
 
   hasOpenSurfaceKind(kind: SurfaceKind): boolean {
+    if (kind === "details" && this.appState.detailsPopoverOpen()) return true;
     if (!this.isNativeSplitMode) {
       return (
         this.appState.singleRightSurface() === kind ||
@@ -254,7 +265,6 @@ export class SurfaceManager {
       "files",
       "terminal",
       "preview",
-      "details",
     ]);
     if (this.shellPaneIds.size > 0) return true;
     for (const surf of this.surfaces.values()) {
@@ -288,12 +298,131 @@ export class SurfaceManager {
       readonly direction?: SplitDirection;
       readonly ratio?: number;
       readonly floating?: boolean;
+      readonly floatAnchor?: FloatAnchor;
+      readonly floatWidthCols?: number;
+      readonly floatHeightRows?: number;
+      readonly floatBoundsFraction?: readonly [number, number, number, number];
       readonly title?: string;
       readonly focus?: boolean;
       readonly noToggle?: boolean;
     },
   ): Promise<SurfaceRecord | null> {
     return this.enqueueLifecycle(() => this.openSurfaceUnlocked(kind, options));
+  }
+
+  private async openInPaneDetailsPopoverUnlocked(): Promise<null> {
+    this.appState.setDetailsPopoverOpen(true);
+    if (!this.isNativeSplitMode) {
+      if (this.appState.singleMainView() !== "thread") {
+        this.appState.setSingleMainView("thread");
+      }
+      if (this.appState.rightPanelMaximized()) {
+        this.appState.setRightPanelMaximized(false);
+      }
+      this.appState.setFocusedRegion("main");
+      return null;
+    }
+    const mainPane = this.surfaces.get("main-thread")?.paneId;
+    if (mainPane && this.appState.focusedSurfaceId() !== "main-thread") {
+      await this.mux.focusPane(mainPane).catch(() => {});
+      this.appState.setFocusedSurfaceId("main-thread");
+    }
+    return null;
+  }
+
+  private async toggleDetailsUnlocked(options?: {
+    readonly id?: string;
+    readonly params?: Record<string, string>;
+    readonly floatAnchor?: FloatAnchor;
+    readonly floatWidthCols?: number;
+    readonly floatHeightRows?: number;
+    readonly floatBoundsFraction?: readonly [number, number, number, number];
+    readonly title?: string;
+    readonly focus?: boolean;
+    readonly noToggle?: boolean;
+  }): Promise<SurfaceRecord | null> {
+    if (this.isNativeSplitMode && this.isNativeFloatMode) {
+      if (this.appState.detailsPopoverOpen()) {
+        if (!options?.noToggle) {
+          this.appState.setDetailsPopoverOpen(false);
+        }
+        return null;
+      }
+
+      const id = options?.id ?? "details";
+      const existing = this.surfaces.get(id);
+      if (existing?.paneId) {
+        if (!options?.noToggle) {
+          await this.closeSurfaceUnlocked(id);
+          return null;
+        }
+        try {
+          await this.mux.focusPane(existing.paneId);
+          this.appState.setFocusedSurfaceId(existing.id);
+          return existing;
+        } catch {
+          existing.paneId = null;
+          const oldSock = existing.socket;
+          const oldTty = existing.tty;
+          existing.socket = null;
+          existing.tty = null;
+          if (oldTty) {
+            await oldTty.destroy();
+          }
+          if (oldSock && !oldSock.destroyed && oldSock.writable) {
+            try {
+              oldSock.write(encodeJsonFrame(FrameType.DETACH, { reason: "replaced" }));
+              oldSock.end();
+            } catch {}
+          }
+        }
+      }
+
+      const record = this.registerSurface({
+        id,
+        kind: "details",
+        primary: false,
+        floating: false,
+        params: options?.params,
+        title: options?.title ?? "Thread Info",
+      });
+
+      const argv = this.buildAttachArgv(record.id);
+      const anchor = this.surfaces.get("main-thread")?.paneId ?? this.originPaneId ?? undefined;
+
+      try {
+        record.paneId = await this.mux.openFloat(argv, {
+          originPaneId: anchor,
+          widthCols: options?.floatWidthCols ?? DETAILS_FLOAT_WIDTH_COLS,
+          heightRows: options?.floatHeightRows ?? DETAILS_FLOAT_HEIGHT_ROWS,
+          anchor: options?.floatAnchor ?? "top-right",
+          boundsFraction: options?.floatBoundsFraction ?? DETAILS_FLOAT_BOUNDS_FRACTION,
+          title: record.title,
+          focus: options?.focus ?? true,
+        });
+        record.floating = true;
+        this.appState.setDetailsPopoverOpen(false);
+        this.appState.setDetailsSurfaceOpen(true);
+        this.appState.setFocusedSurfaceId(record.id);
+        return record;
+      } catch (err) {
+        this.surfaces.delete(record.id);
+        this.appState.setDetailsSurfaceOpen(false);
+        if (!(err instanceof MuxUnsupportedError)) {
+          this.appState.pushToast(`Float fallback: ${String(err)}`, "warning");
+        }
+        return this.openInPaneDetailsPopoverUnlocked();
+      }
+    }
+
+    if (this.appState.detailsPopoverOpen()) {
+      if (!options?.noToggle) {
+        this.appState.setDetailsPopoverOpen(false);
+      }
+      return null;
+    }
+
+    return this.openInPaneDetailsPopoverUnlocked();
   }
 
   private async openSurfaceUnlocked(
@@ -304,6 +433,10 @@ export class SurfaceManager {
       readonly direction?: SplitDirection;
       readonly ratio?: number;
       readonly floating?: boolean;
+      readonly floatAnchor?: FloatAnchor;
+      readonly floatWidthCols?: number;
+      readonly floatHeightRows?: number;
+      readonly floatBoundsFraction?: readonly [number, number, number, number];
       readonly title?: string;
       readonly focus?: boolean;
       readonly noToggle?: boolean;
@@ -311,22 +444,16 @@ export class SurfaceManager {
   ): Promise<SurfaceRecord | null> {
     if (this.isQuit) return null;
 
+    if (kind === "details") {
+      return this.toggleDetailsUnlocked(options);
+    }
+
     if (!this.isNativeSplitMode) {
       // Single-pane mode routes inside SinglePaneShell
       if (kind === "sidebar") {
         const nextVisible = !this.appState.sidebarVisible();
         this.appState.setSidebarVisible(nextVisible);
         if (!nextVisible && this.appState.focusedRegion() === "sidebar") {
-          this.appState.setFocusedRegion("main");
-        }
-        return null;
-      }
-      if (kind === "details") {
-        const nextOpen = !this.appState.preferences().detailsRailOpen;
-        this.appState.updatePreferences({
-          detailsRailOpen: nextOpen,
-        });
-        if (!nextOpen && this.appState.focusedRegion() === "details") {
           this.appState.setFocusedRegion("main");
         }
         return null;
@@ -340,6 +467,7 @@ export class SurfaceManager {
         kind === "connections" ||
         kind === "scheduled-tasks"
       ) {
+        this.appState.setDetailsPopoverOpen(false);
         this.appState.setSingleMainView(kind);
         this.appState.setFocusedRegion("main");
         return null;
@@ -414,8 +542,10 @@ export class SurfaceManager {
       try {
         record.paneId = await this.mux.openFloat(argv, {
           originPaneId: anchor,
-          widthCols: 108,
-          heightRows: 30,
+          widthCols: options?.floatWidthCols ?? 108,
+          heightRows: options?.floatHeightRows ?? 30,
+          anchor: options?.floatAnchor,
+          boundsFraction: options?.floatBoundsFraction,
           title: record.title,
           focus: options?.focus ?? true,
         });
@@ -503,10 +633,14 @@ export class SurfaceManager {
     if (this.isQuit) return;
     this.appState.setOverlay({ kind: "none" });
     if (this.surfaces.has("overlay")) {
+      const wasOverlayFocused = this.appState.focusedSurfaceId() === "overlay";
       await this.closeSurfaceUnlocked("overlay");
-      const mainPane = this.surfaces.get("main-thread")?.paneId;
-      if (mainPane) {
-        await this.mux.focusPane(mainPane).catch(() => {});
+      if (wasOverlayFocused) {
+        const mainPane = this.surfaces.get("main-thread")?.paneId;
+        if (mainPane) {
+          await this.mux.focusPane(mainPane).catch(() => {});
+          this.appState.setFocusedSurfaceId("main-thread");
+        }
       }
     }
   }
@@ -793,17 +927,10 @@ export class SurfaceManager {
   private async focusNextSurfaceUnlocked(delta: 1 | -1 = 1): Promise<void> {
     if (this.isQuit) return;
     if (!this.isNativeSplitMode) {
-      const regions: Array<"sidebar" | "main" | "right" | "details"> = [];
+      const regions: Array<"sidebar" | "main" | "right"> = [];
       if (this.appState.sidebarVisible()) regions.push("sidebar");
       regions.push("main");
       if (this.appState.singleRightSurface() !== null) regions.push("right");
-      if (
-        this.appState.preferences().detailsRailOpen &&
-        this.appState.singleMainView() === "thread" &&
-        this.appState.singleRightSurface() === null
-      ) {
-        regions.push("details");
-      }
       const idx = Math.max(0, regions.indexOf(this.appState.focusedRegion()));
       const next = regions[(idx + delta + regions.length) % regions.length] ?? "main";
       this.appState.setFocusedRegion(next);
@@ -839,7 +966,9 @@ export class SurfaceManager {
               ? "thread"
               : hello.surfaceId === "overlay"
                 ? "overlay"
-                : "thread";
+                : hello.surfaceId === "details"
+                  ? "details"
+                  : "thread";
       surface = this.registerSurface({
         id: hello.surfaceId,
         kind: inferredKind,
@@ -937,9 +1066,12 @@ export class SurfaceManager {
     if (surface.id === "overlay") {
       this.appState.setOverlay({ kind: "none" });
     }
+    if (surface.kind === "details") {
+      this.appState.setDetailsSurfaceOpen(false);
+    }
 
     if (!surface.primary) {
-      if (surface.kind !== "overlay") {
+      if (surface.kind !== "overlay" && surface.kind !== "details") {
         this.appState.recordClosedView(surface.kind);
       }
       this.surfaces.delete(surface.id);
@@ -956,6 +1088,10 @@ export class SurfaceManager {
   private async closeSurfaceUnlocked(surfaceId: string): Promise<void> {
     if (this.isQuit) return;
     if (!this.isNativeSplitMode) {
+      if (surfaceId === "details") {
+        this.appState.setDetailsPopoverOpen(false);
+        return;
+      }
       const right = this.appState.singleRightSurface();
       if (right) {
         this.appState.recordClosedView(right);
@@ -969,18 +1105,27 @@ export class SurfaceManager {
       return;
     }
 
+    if (surfaceId === "details" && this.appState.detailsPopoverOpen()) {
+      this.appState.setDetailsPopoverOpen(false);
+    }
+
     const surface = this.surfaces.get(surfaceId);
     if (!surface) return;
     const paneId = surface.paneId;
     const sock = surface.socket;
     const tty = surface.tty;
+    const wasFloatingDetails = surface.kind === "details" && surface.floating;
 
     surface.socket = null;
     surface.tty = null;
     surface.paneId = null;
 
+    if (surface.kind === "details") {
+      this.appState.setDetailsSurfaceOpen(false);
+    }
+
     if (!surface.primary) {
-      if (surface.kind !== "overlay") {
+      if (surface.kind !== "overlay" && surface.kind !== "details") {
         this.appState.recordClosedView(surface.kind);
       }
       this.surfaces.delete(surface.id);
@@ -996,6 +1141,13 @@ export class SurfaceManager {
     if (paneId) {
       await this.mux.closePane(paneId).catch(() => {});
     }
+    if (wasFloatingDetails) {
+      const mainPane = this.surfaces.get("main-thread")?.paneId;
+      if (mainPane) {
+        await this.mux.focusPane(mainPane).catch(() => {});
+        this.appState.setFocusedSurfaceId("main-thread");
+      }
+    }
   }
 
   /** Detach all clients while keeping the daemon + `@t3tools/client-runtime` warm in RAM. */
@@ -1005,6 +1157,8 @@ export class SurfaceManager {
 
   private async detachAllUnlocked(): Promise<void> {
     if (this.isQuit) return;
+    this.appState.setDetailsPopoverOpen(false);
+    this.appState.setDetailsSurfaceOpen(false);
     const snapshot = Array.from(this.surfaces.values());
     for (const surface of snapshot) {
       const tty = surface.tty;
@@ -1044,6 +1198,8 @@ export class SurfaceManager {
   private async quitAllUnlocked(): Promise<void> {
     if (this.isQuit) return;
     this.isQuit = true;
+    this.appState.setDetailsPopoverOpen(false);
+    this.appState.setDetailsSurfaceOpen(false);
     const panesToClose = new Set<string>();
     for (const surface of this.surfaces.values()) {
       if (surface.paneId) panesToClose.add(surface.paneId);

@@ -22,6 +22,58 @@ export function extractTmuxSocket(tmuxEnv: string | undefined): string | null {
   return socket.length > 0 ? socket : null;
 }
 
+export interface TmuxFloatGeometry {
+  readonly width: number;
+  readonly height: number;
+  readonly originX: number;
+  readonly originY: number;
+}
+
+export function computeTmuxFloatGeometry(input: {
+  readonly winW: number;
+  readonly winH: number;
+  readonly paneLeft?: number;
+  readonly paneTop?: number;
+  readonly paneW?: number;
+  readonly paneH?: number;
+  readonly is38Plus: boolean;
+  readonly opts: Pick<FloatOptions, "widthCols" | "heightRows" | "anchor">;
+}): TmuxFloatGeometry {
+  const winW = Math.max(20, input.winW);
+  const winH = Math.max(10, input.winH);
+  const paneLeft = input.paneLeft ?? 0;
+  const paneTop = input.paneTop ?? 0;
+  const paneW = input.paneW !== undefined ? Math.max(12, input.paneW) : winW;
+  const paneH = input.paneH !== undefined ? Math.max(6, input.paneH) : winH;
+
+  if (input.opts.anchor === "top-right") {
+    const maxW = input.is38Plus ? Math.min(winW, paneW) : Math.min(Math.max(1, winW - 1), paneW);
+    const maxH = input.is38Plus
+      ? Math.min(winH, Math.max(6, paneH - 2))
+      : Math.min(Math.max(1, winH - 1), Math.max(5, paneH - 2));
+    const width = input.is38Plus
+      ? Math.min(maxW, Math.max(12, input.opts.widthCols + 2))
+      : Math.min(maxW, Math.max(10, input.opts.widthCols));
+    const height = input.is38Plus
+      ? Math.min(maxH, Math.max(6, input.opts.heightRows + 2))
+      : Math.min(maxH, Math.max(5, input.opts.heightRows));
+    const originX = Math.max(0, Math.min(winW - width, paneLeft + paneW - width - 1));
+    const originY = Math.max(0, Math.min(winH - height, paneTop + 1));
+    return { width, height, originX, originY };
+  }
+
+  // tmux 3.7 uses content dimensions (clamped to window-1); 3.8+ uses frame dimensions (+2 border)
+  const width = input.is38Plus
+    ? Math.min(winW, Math.max(12, input.opts.widthCols + 2))
+    : Math.min(Math.max(1, winW - 1), Math.max(10, input.opts.widthCols));
+  const height = input.is38Plus
+    ? Math.min(winH, Math.max(6, input.opts.heightRows + 2))
+    : Math.min(Math.max(1, winH - 1), Math.max(5, input.opts.heightRows));
+  const originX = Math.max(0, Math.floor((winW - width) / 2));
+  const originY = Math.max(0, Math.floor((winH - height) / 2));
+  return { width, height, originX, originY };
+}
+
 export class TmuxMuxProvider implements MuxProvider {
   readonly name = "tmux" as const;
   readonly capabilities: MuxCapabilities;
@@ -144,27 +196,46 @@ export class TmuxMuxProvider implements MuxProvider {
       throw new MuxUnsupportedError("tmux", "nativeFloats", "tmux >= 3.7 required for floating panes");
     }
     const target = opts.originPaneId && isValidPaneId(opts.originPaneId) ? opts.originPaneId : undefined;
+    const geomFormat =
+      opts.anchor === "top-right"
+        ? "#{window_width} #{window_height} #{pane_left} #{pane_top} #{pane_width} #{pane_height}"
+        : "#{window_width} #{window_height}";
     const geomArgs = target
-      ? ["display-message", "-p", "-t", target, "#{window_width} #{window_height}"]
-      : ["display-message", "-p", "#{window_width} #{window_height}"];
+      ? ["display-message", "-p", "-t", target, geomFormat]
+      : ["display-message", "-p", geomFormat];
     const geomOut = (await this.runTmux(geomArgs, 2000)).trim().split(/\s+/);
     const winW = Math.max(20, Number(geomOut[0]) || 120);
     const winH = Math.max(10, Number(geomOut[1]) || 40);
+    const hasPaneGeom = geomOut.length >= 6 && geomOut.slice(2, 6).every((v) => /^\d+$/.test(v));
 
     const is38Plus = versionAtLeast(this.version, 3, 8);
-    // tmux 3.7 uses content dimensions (clamped to window-1); 3.8+ uses frame dimensions (+2 border)
-    const w = is38Plus
-      ? Math.min(winW, Math.max(12, opts.widthCols + 2))
-      : Math.min(Math.max(1, winW - 1), Math.max(10, opts.widthCols));
-    const h = is38Plus
-      ? Math.min(winH, Math.max(6, opts.heightRows + 2))
-      : Math.min(Math.max(1, winH - 1), Math.max(5, opts.heightRows));
-    const ox = Math.max(0, Math.floor((winW - w) / 2));
-    const oy = Math.max(0, Math.floor((winH - h) / 2));
+    const geom = computeTmuxFloatGeometry({
+      winW,
+      winH,
+      ...(hasPaneGeom
+        ? {
+            paneLeft: Number(geomOut[2]),
+            paneTop: Number(geomOut[3]),
+            paneW: Number(geomOut[4]),
+            paneH: Number(geomOut[5]),
+          }
+        : {}),
+      is38Plus,
+      opts,
+    });
 
     const args: string[] = ["new-pane"];
     if (!opts.focus) args.push("-d");
-    args.push("-x", String(w), "-y", String(h), "-X", String(ox), "-Y", String(oy));
+    args.push(
+      "-x",
+      String(geom.width),
+      "-y",
+      String(geom.height),
+      "-X",
+      String(geom.originX),
+      "-Y",
+      String(geom.originY),
+    );
     if (target) args.push("-t", target);
     if (opts.cwd) args.push("-c", opts.cwd);
     args.push("-P", "-F", "#{pane_id}");

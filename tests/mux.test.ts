@@ -6,7 +6,18 @@ import { describe, expect, test } from "bun:test";
 import { detectMuxCandidates, resolveMuxProvider } from "../src/mux/detect.ts";
 import { parseSemverPair, versionAtLeast } from "../src/mux/exec.ts";
 import { HerdrMuxProvider } from "../src/mux/providers/herdr.ts";
-import { TmuxMuxProvider, extractTmuxSocket } from "../src/mux/providers/tmux.ts";
+import { HerdrAppMuxProvider } from "../src/mux/providers/herdrApp.ts";
+import { buildRexFloatPayload } from "../src/mux/providers/rex.ts";
+import {
+  TmuxMuxProvider,
+  computeTmuxFloatGeometry,
+  extractTmuxSocket,
+} from "../src/mux/providers/tmux.ts";
+import { buildZellijFloatArgs } from "../src/mux/providers/zellij.ts";
+import {
+  CENTER_FLOAT_BOUNDS_FRACTION,
+  TOP_RIGHT_FLOAT_BOUNDS_FRACTION,
+} from "../src/mux/types.ts";
 
 describe("mux detection & capabilities", () => {
   test("detects providers in neopane precedence order", () => {
@@ -72,6 +83,128 @@ describe("mux detection & capabilities", () => {
     const p37 = new TmuxMuxProvider("/tmp/sock", v37);
     expect(p37.capabilities.nativeSplits).toBe(true);
     expect(p37.capabilities.nativeFloats).toBe(true);
+
+    const herdr = new HerdrMuxProvider("/tmp/herdr.sock", "pane-1");
+    expect(herdr.capabilities.nativeSplits).toBe(true);
+    expect(herdr.capabilities.nativeFloats).toBe(false);
+
+    const herdrApp = new HerdrAppMuxProvider("/tmp/hc.sock", "term-1", "/usr/local/bin/herdr-app");
+    expect(herdrApp.capabilities.nativeSplits).toBe(true);
+    expect(herdrApp.capabilities.nativeFloats).toBe(false);
+  });
+
+  test("rex, zellij, and tmux float positioning support top-right anchor and boundsFraction", () => {
+    const rexCenter = buildRexFloatPayload(["t3pane", "attach"], {
+      widthCols: 108,
+      heightRows: 30,
+      title: "Overlay",
+    });
+    expect(rexCenter.bounds).toEqual([...CENTER_FLOAT_BOUNDS_FRACTION]);
+
+    const rexTopRight = buildRexFloatPayload(["t3pane", "attach"], {
+      widthCols: 38,
+      heightRows: 26,
+      anchor: "top-right",
+      title: "Thread Info",
+    });
+    expect(rexTopRight.bounds).toEqual([...TOP_RIGHT_FLOAT_BOUNDS_FRACTION]);
+
+    const rexCustom = buildRexFloatPayload(["t3pane", "attach"], {
+      widthCols: 38,
+      heightRows: 26,
+      boundsFraction: [0.65, 0.05, 0.33, 0.7],
+    });
+    expect(rexCustom.bounds).toEqual([0.65, 0.05, 0.33, 0.7]);
+
+    const zellijCenter = buildZellijFloatArgs(["t3pane", "attach"], {
+      widthCols: 108,
+      heightRows: 30,
+      focus: true,
+    });
+    expect(zellijCenter).toContain("--width");
+    expect(zellijCenter).toContain("110");
+    expect(zellijCenter).not.toContain("--x");
+
+    const zellijTopRight = buildZellijFloatArgs(["t3pane", "attach"], {
+      widthCols: 38,
+      heightRows: 26,
+      anchor: "top-right",
+      title: "Thread Info",
+      focus: true,
+    });
+    expect(zellijTopRight).toEqual([
+      "new-pane",
+      "--floating",
+      "--pinned",
+      "true",
+      "--close-on-exit",
+      "--x",
+      "70%",
+      "--y",
+      "4%",
+      "--width",
+      "28%",
+      "--height",
+      "72%",
+      "--name",
+      "Thread Info",
+      "--",
+      "t3pane",
+      "attach",
+    ]);
+
+    // tmux 3.8+ top-right anchored to main thread pane (right of 32-col sidebar)
+    expect(
+      computeTmuxFloatGeometry({
+        winW: 160,
+        winH: 45,
+        paneLeft: 33,
+        paneTop: 0,
+        paneW: 127,
+        paneH: 45,
+        is38Plus: true,
+        opts: { widthCols: 38, heightRows: 26, anchor: "top-right" },
+      }),
+    ).toEqual({
+      width: 40,
+      height: 28,
+      originX: 119,
+      originY: 1,
+    });
+
+    // tmux 3.7 top-right anchored to main thread pane with a right split next to it
+    expect(
+      computeTmuxFloatGeometry({
+        winW: 160,
+        winH: 45,
+        paneLeft: 33,
+        paneTop: 0,
+        paneW: 70,
+        paneH: 45,
+        is38Plus: false,
+        opts: { widthCols: 38, heightRows: 26, anchor: "top-right" },
+      }),
+    ).toEqual({
+      width: 38,
+      height: 26,
+      originX: 64,
+      originY: 1,
+    });
+
+    // tmux centered default unchanged
+    expect(
+      computeTmuxFloatGeometry({
+        winW: 160,
+        winH: 45,
+        is38Plus: true,
+        opts: { widthCols: 108, heightRows: 30 },
+      }),
+    ).toEqual({
+      width: 110,
+      height: 32,
+      originX: 25,
+      originY: 6,
+    });
   });
 });
 

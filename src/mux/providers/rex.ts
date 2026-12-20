@@ -1,5 +1,7 @@
 import { execCommand } from "../exec.ts";
 import {
+  CENTER_FLOAT_BOUNDS_FRACTION,
+  TOP_RIGHT_FLOAT_BOUNDS_FRACTION,
   type FloatOptions,
   type MuxCapabilities,
   type MuxPaneInfo,
@@ -7,6 +9,30 @@ import {
   type SplitDirection,
   type SplitOptions,
 } from "../types.ts";
+
+export function buildRexFloatPayload(
+  argv: readonly string[],
+  opts: FloatOptions,
+): Record<string, unknown> {
+  const defaultBounds =
+    opts.anchor === "top-right" ? TOP_RIGHT_FLOAT_BOUNDS_FRACTION : CENTER_FLOAT_BOUNDS_FRACTION;
+  const bounds = opts.boundsFraction ?? defaultBounds;
+  return {
+    bounds: bounds.map((n) => (Number.isInteger(n) ? n : Number(n.toFixed(4)))),
+    focus: opts.focus ?? true,
+    layout: {
+      block: {
+        flavor: "com.superlogical.terminal.shell",
+        label: opts.title ?? "t3pane",
+        options: {
+          shell: "none",
+          command: [...argv],
+          ...(opts.cwd ? { cwd: opts.cwd } : {}),
+        },
+      },
+    },
+  };
+}
 
 function rexDirection(dir: SplitDirection): "left" | "right" | "above" | "below" {
   switch (dir) {
@@ -109,22 +135,7 @@ export class RexMuxProvider implements MuxProvider {
 
   async openFloat(argv: readonly string[], opts: FloatOptions): Promise<string> {
     const sessionRef = await this.resolveSessionTarget(opts.originPaneId);
-    const bounds = opts.boundsFraction ?? [0.14, 0.12, 0.72, 0.74];
-    const payload: Record<string, unknown> = {
-      bounds: bounds.map((n) => (Number.isInteger(n) ? n : Number(n.toFixed(4)))),
-      focus: opts.focus ?? true,
-      layout: {
-        block: {
-          flavor: "com.superlogical.terminal.shell",
-          label: opts.title ?? "t3pane",
-          options: {
-            shell: "none",
-            command: [...argv],
-            ...(opts.cwd ? { cwd: opts.cwd } : {}),
-          },
-        },
-      },
-    };
+    const payload = buildRexFloatPayload(argv, opts);
 
     const apiArgs = ["api", "call"];
     if (sessionRef) apiArgs.push("-s", sessionRef);
