@@ -706,6 +706,40 @@ describe("tui-keybindings.json JSONC persistence, migration, comment preservatio
       expect(resetDiff.ok).toBe(true);
       expect(resetDiff.rules).toEqual([]);
       expect(fs.readFileSync(kbPath, "utf8")).toContain("// Keep header comment");
+
+      // 5. Invalid bare-uppercase Chords never collide with valid lowercase Key Sequences
+      fs.writeFileSync(
+        kbPath,
+        `[\n  { "key": "G", "command": "diff.toggle" },\n  { "key": "g", "command": "files.toggle" },\n  { "key": "enter G", "command": "settings.open" },\n  { "key": "return g", "command": "sidebar.toggle" }\n]\n`,
+        "utf8",
+      );
+      const unbindLowerG = unbindKeybindingRule(
+        { key: "g", isDefault: false },
+        { filePath: kbPath },
+      );
+      expect(unbindLowerG.ok).toBe(true);
+      expect(unbindLowerG.rules).toEqual([
+        { key: "G", command: "diff.toggle" },
+        { key: "enter G", command: "settings.open" },
+        { key: "return g", command: "sidebar.toggle" },
+      ]);
+
+      const unbindUpperG = unbindKeybindingRule(
+        { key: "G", isDefault: false },
+        { filePath: kbPath },
+      );
+      expect(unbindUpperG.ok).toBe(true);
+      expect(unbindUpperG.rules).toEqual([
+        { key: "enter G", command: "settings.open" },
+        { key: "return g", command: "sidebar.toggle" },
+      ]);
+
+      const unbindReturnLowerG = unbindKeybindingRule(
+        { key: "enter g", isDefault: false },
+        { filePath: kbPath },
+      );
+      expect(unbindReturnLowerG.ok).toBe(true);
+      expect(unbindReturnLowerG.rules).toEqual([{ key: "enter G", command: "settings.open" }]);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -756,6 +790,28 @@ describe("tui-keybindings.json JSONC persistence, migration, comment preservatio
       const inPlaceText = fs.readFileSync(kbPath, "utf8");
       expect(inPlaceText).toContain("// Top-level JSONC comment");
       expect(inPlaceText).toContain("// Custom g d rule");
+
+      // Re-saving the tail rule onto an alias of the same canonical slot via replaceSlot preserves its comment
+      fs.writeFileSync(
+        kbPath,
+        `// Top-level JSONC comment\n[\n  { "key": "g", "command": null },\n  // Tail alias rule\n  { "key": "shift+/", "command": "files.toggle" }\n]\n`,
+        "utf8",
+      );
+      const replacedTailInPlace = upsertUserKeybindingRule(
+        { key: "?", command: "settings.open" },
+        {
+          filePath: kbPath,
+          replaceSlot: { key: "shift+/", isDefault: true },
+        },
+      );
+      expect(replacedTailInPlace.ok).toBe(true);
+      expect(replacedTailInPlace.rules).toEqual([
+        { key: "g", command: null },
+        { key: "?", command: "settings.open" },
+      ]);
+      const replacedTailText = fs.readFileSync(kbPath, "utf8");
+      expect(replacedTailText).toContain("// Top-level JSONC comment");
+      expect(replacedTailText).toContain("// Tail alias rule");
 
       const { rules } = compileKeybindingTable(reupserted.rules ?? [], "space");
       const step1 = stepKeySequence([], fakeKey({ name: "g" }), rules, ctx());

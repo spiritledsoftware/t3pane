@@ -186,10 +186,12 @@ function canonicalizeSlotKey(rawKey: string): string {
       continue;
     }
     const parsed = parseTuiChord(token);
-    if (!parsed) {
-      return tokens.join(" ").toLowerCase();
+    if (parsed) {
+      canonicalTokens.push(chordToCanonicalString(parsed));
+    } else {
+      const normalizedRaw = /^[A-Z]$/.test(token) ? token : token.toLowerCase();
+      canonicalTokens.push(`raw:${normalizedRaw}`);
     }
-    canonicalTokens.push(chordToCanonicalString(parsed));
   }
   return canonicalTokens.join(" ");
 }
@@ -253,7 +255,7 @@ export function upsertUserKeybindingRule(
 ): KeybindingMutationResult {
   const filePath = options?.filePath ?? getTuiKeybindingsPath();
   return mutateKeybindingsFile(filePath, ({ getRules, applyEdit }) => {
-    if (options?.replaceSlot) {
+    if (options?.replaceSlot && !sameRuleSlot(rule, options.replaceSlot)) {
       const slot = options.replaceSlot;
       const rules = getRules();
       for (let i = rules.length - 1; i >= 0; i--) {
@@ -261,7 +263,7 @@ export function upsertUserKeybindingRule(
           applyEdit([i], undefined);
         }
       }
-      if (slot.isDefault && !sameRuleSlot(rule, slot)) {
+      if (slot.isDefault) {
         const tombstone = formatRuleObject({ key: slot.key, command: null, when: slot.when });
         applyEdit([getRules().length], tombstone);
       }
