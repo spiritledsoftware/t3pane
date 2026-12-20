@@ -14,6 +14,7 @@ import {
   type ScopedThread,
 } from "../context.tsx";
 import { ToastStack, useElapsedClock, useSpinnerFrame } from "../components/Primitives.tsx";
+import { filterListedThreads, resolveListedAncestorRef } from "../../state/threadVisibility.ts";
 
 type SidebarRow =
   | { readonly kind: "header"; readonly id: string; readonly label: string; readonly count: number; readonly expanded: boolean; readonly toggle: () => void }
@@ -54,19 +55,21 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     setCursorIndex(0);
   });
 
-  const anyRunningThread = createMemo(() =>
-    ui
-      .allThreads()
-      .some(
-        (t) =>
-          Boolean(t.thread.activeRunId) ||
-          t.thread.status === "running" ||
-          t.thread.status === "starting" ||
-          t.thread.status === "preparing",
-      ),
+  const activeListedRef = createMemo(
+    () => {
+      const sel = ui.appState.activeThread();
+      return sel
+        ? resolveListedAncestorRef(sel, ui.allThreads(), {
+            environmentId: ui.appState.selectedEnvFilter(),
+            projectId: ui.appState.selectedProjectId(),
+          })
+        : null;
+    },
+    null,
+    {
+      equals: (a, b) => a?.environmentId === b?.environmentId && a?.threadId === b?.threadId,
+    },
   );
-  const spinner = useSpinnerFrame(anyRunningThread);
-  const nowClock = useElapsedClock(anyRunningThread);
 
   const filteredThreads = createMemo<ReadonlyArray<ScopedThread>>(() => {
     const query = ui.appState.sidebarSearch().trim().toLowerCase();
@@ -74,11 +77,11 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     const envFilter = ui.appState.selectedEnvFilter();
     const triage = triageFilter();
 
-    return ui
-      .allThreads()
+    return filterListedThreads(ui.allThreads(), {
+      environmentId: envFilter,
+      projectId: projectFilter,
+    })
       .filter((entry) => {
-        if (projectFilter && entry.thread.projectId !== projectFilter) return false;
-        if (envFilter && entry.environmentId !== envFilter) return false;
         if (triage === "inbox") {
           const settled = Boolean(
             entry.thread.settledAt || entry.thread.settledOverride === "settled",
@@ -114,6 +117,18 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
       })
       .sort((a, b) => DateTime.toEpochMillis(b.thread.updatedAt) - DateTime.toEpochMillis(a.thread.updatedAt));
   });
+
+  const anyRunningThread = createMemo(() =>
+    filteredThreads().some(
+      (t) =>
+        Boolean(t.thread.activeRunId) ||
+        t.thread.status === "running" ||
+        t.thread.status === "starting" ||
+        t.thread.status === "preparing",
+    ),
+  );
+  const spinner = useSpinnerFrame(anyRunningThread);
+  const nowClock = useElapsedClock(anyRunningThread);
 
   const rows = createMemo<ReadonlyArray<SidebarRow>>(() => {
     const prefs = ui.appState.preferences();
@@ -947,7 +962,14 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
 
               // Thread Row matching stock T3 Code density & badges with live Braille spinner
               const item = row.item;
-              const isActive = () => ui.appState.activeThread()?.threadId === item.thread.id;
+              const isActive = () => {
+                const sel = activeListedRef();
+                return (
+                  sel !== null &&
+                  sel.environmentId === item.environmentId &&
+                  sel.threadId === item.thread.id
+                );
+              };
               const isThreadRunning = () =>
                 Boolean(
                   item.thread.activeRunId ||

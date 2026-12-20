@@ -579,7 +579,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
 
     if (m.kind === "thread-switcher") {
       return fuzzyFilterRank(
-        ui.allThreads(),
+        ui.listedThreads(),
         q,
         (t) => t.thread.title,
         (t) => `${t.project?.title ?? ""} ${t.thread.branch ?? ""}`,
@@ -670,7 +670,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
       const threads: PickerEntry[] = actionsOnly
         ? []
         : ui
-            .allThreads()
+            .listedThreads()
             .slice(0, term ? 60 : 12)
             .map((t) => ({
               id: `th:${t.thread.id}`,

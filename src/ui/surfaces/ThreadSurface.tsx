@@ -757,7 +757,7 @@ export function ThreadSurface(props: {
       }
 
       // 2. Threads & projects as secondary `@` references
-      for (const t of ui.allThreads().slice(0, 12)) {
+      for (const t of ui.listedThreads().slice(0, 12)) {
         const fm = q ? fuzzyMatch(q, t.thread.title) : { score: 0, indices: [] };
         if (fm) {
           candidates.push({
@@ -1642,12 +1642,12 @@ export function ThreadSurface(props: {
                 </Show>
 
                 {/* Recent Threads Quick-Jump when not in a draft */}
-                <Show when={!ui.appState.activeDraft() && ui.allThreads().length > 0 && dims().height >= 20}>
+                <Show when={!ui.appState.activeDraft() && ui.listedThreads().length > 0 && dims().height >= 20}>
                   <box flexDirection="column" gap={0} paddingLeft={1}>
                     <text fg={c().textMuted}>
                       <strong>Recent threads</strong>
                     </text>
-                    <For each={ui.allThreads().slice(0, 5)}>
+                    <For each={ui.listedThreads().slice(0, 5)}>
                       {(entry) => {
                         const b = () => resolveThreadStatusBadge(entry.thread, ui.icons());
                         return (
