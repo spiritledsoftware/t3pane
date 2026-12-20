@@ -336,7 +336,7 @@ export function resolveThreadStatusKind(
     return "settled";
   }
 
-  if (shell.hasActionableProposedPlan) {
+  if (shell.interactionMode === "plan" && shell.hasActionableProposedPlan) {
     return "plan";
   }
 
@@ -421,9 +421,9 @@ export function shouldShowSidebarStatusLabel(
 
 /** Whether a thread is marked settled. */
 export function isThreadSettled(
-  thread: Pick<OrchestrationV2ThreadShell | EnvironmentThreadShell, "settledAt" | "settledOverride">,
+  thread: Pick<OrchestrationV2ThreadShell | EnvironmentThreadShell, "settledOverride">,
 ): boolean {
-  return thread.settledAt != null || thread.settledOverride === "settled";
+  return thread.settledOverride === "settled";
 }
 
 /**

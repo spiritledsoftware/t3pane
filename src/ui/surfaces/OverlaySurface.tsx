@@ -20,9 +20,9 @@ import {
   getCheatsheetKeybindingRows,
   validateLeaderKeyChord,
 } from "../../state/keybindings.ts";
+import { isThreadSettled } from "../../state/threadStatus.ts";
 import {
   formatRelativeTime,
-  resolveThreadStatusBadge,
   toneColor,
   truncateText,
   useSurfaceKeyContext,
@@ -75,7 +75,7 @@ const EFFORT_LEVELS = [
 function ThreadLivePreview(props: { readonly scoped: ScopedThread }) {
   const ui = useT3Ui();
   const c = () => ui.theme().colors;
-  const badge = () => resolveThreadStatusBadge(props.scoped.thread, ui.icons());
+  const badge = () => ui.resolveThreadBadge(props.scoped);
 
   const items = useDynamicAtom(
     ui.runtime.registry,
@@ -963,7 +963,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
         .find((t) => t.environmentId === m.environmentId && t.thread.id === m.threadId);
       if (!target) return [];
       const { environmentId, thread } = target;
-      const settled = Boolean(thread.settledAt || thread.settledOverride === "settled");
+      const settled = isThreadSettled(thread);
       const pinned = Boolean(thread.pinnedAt);
       return [
         {

@@ -22,6 +22,7 @@ import {
   buildThreadStatusContext,
   isThreadActivelySpinning,
   isThreadActiveTriage,
+  isThreadSettled,
   isThreadStatusSpinning,
   presentThreadForStatus,
   resolveThreadStatusBadge,
@@ -467,6 +468,52 @@ describe("resolveThreadStatusBadge", () => {
       tone: "success",
       urgent: false,
     });
+  });
+
+  test("treats only settledOverride === 'settled' as settled (ignoring historical settledAt)", () => {
+    const historicallySettled = makeThreadShell({
+      settledAt: DateTime.makeUnsafe("2026-12-20T11:20:00.000Z"),
+      settledOverride: null,
+    });
+    expect(isThreadSettled(historicallySettled)).toBe(false);
+    expect(resolveThreadStatusBadge(historicallySettled, UNICODE_ICONS, { nowMs: NOW_MS }).kind).toBe(
+      "done",
+    );
+
+    const explicitlyActive = makeThreadShell({
+      settledAt: DateTime.makeUnsafe("2026-12-20T11:20:00.000Z"),
+      settledOverride: "active",
+    });
+    expect(isThreadSettled(explicitlyActive)).toBe(false);
+
+    const explicitlySettled = makeThreadShell({
+      settledAt: null,
+      settledOverride: "settled",
+    });
+    expect(isThreadSettled(explicitlySettled)).toBe(true);
+    expect(resolveThreadStatusBadge(explicitlySettled, UNICODE_ICONS, { nowMs: NOW_MS }).kind).toBe(
+      "settled",
+    );
+  });
+
+  test("gates plan status on interactionMode === 'plan' && hasActionableProposedPlan", () => {
+    const defaultModeWithPlan = makeThreadShell({
+      interactionMode: "default",
+      hasActionableProposedPlan: true,
+      lastVisitedAt: DateTime.makeUnsafe("2026-12-20T11:50:00.000Z"),
+    });
+    expect(resolveThreadStatusBadge(defaultModeWithPlan, UNICODE_ICONS, { nowMs: NOW_MS }).kind).toBe(
+      "idle",
+    );
+
+    const planModeWithPlan = makeThreadShell({
+      interactionMode: "plan",
+      hasActionableProposedPlan: true,
+      lastVisitedAt: DateTime.makeUnsafe("2026-12-20T11:50:00.000Z"),
+    });
+    expect(resolveThreadStatusBadge(planModeWithPlan, UNICODE_ICONS, { nowMs: NOW_MS }).kind).toBe(
+      "plan",
+    );
   });
 
   test("handles sparse thread shells omitting createdAt, updatedAt, pullRequests, and lineage without throwing", () => {

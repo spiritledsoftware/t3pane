@@ -22,18 +22,19 @@ import {
 import * as DateTime from "effect/DateTime";
 import { AsyncResult } from "effect/reactivity";
 import path from "node:path";
-import { For, Show, createEffect, createMemo, createSignal, on, untrack } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import {
   formatDuration,
   formatRelativeTime,
-  resolveThreadStatusBadge,
   toneColor,
   truncateText,
   useSurfaceKeyContext,
   useT3Ui,
 } from "../context.tsx";
 import { formatLeaderDisplay } from "../../state/keybindings.ts";
+import { isThreadSettled, isThreadStatusSpinning } from "../../state/threadStatus.ts";
+import { getTuiThreadVisitTracker } from "../../state/threadVisits.ts";
 import {
   extractSelectionEffortLabel,
   resolveEffectiveModelSelection,
@@ -177,15 +178,31 @@ export function ThreadSurface(props: {
   };
 
   // Bind to explicit split-pane thread params if provided, else track active workspace selection
-  const threadRef = createMemo<ScopedThreadRef | null>(() => {
-    if (props.boundThread) return props.boundThread;
-    if (ui.surface.params?.environmentId && ui.surface.params?.threadId) {
-      return {
-        environmentId: EnvironmentId.make(ui.surface.params.environmentId),
-        threadId: ThreadId.make(ui.surface.params.threadId),
-      };
-    }
-    return ui.appState.activeThread();
+  const threadRef = createMemo<ScopedThreadRef | null>(
+    () => {
+      if (props.boundThread) return props.boundThread;
+      if (ui.surface.params?.environmentId && ui.surface.params?.threadId) {
+        return {
+          environmentId: EnvironmentId.make(ui.surface.params.environmentId),
+          threadId: ThreadId.make(ui.surface.params.threadId),
+        };
+      }
+      return ui.appState.activeThread();
+    },
+    null,
+    {
+      equals: (a, b) => a?.environmentId === b?.environmentId && a?.threadId === b?.threadId,
+    },
+  );
+
+  // Sync thread opens and visit watermarks while this surface views a thread
+  createEffect(() => {
+    const ref = threadRef();
+    if (!ref) return;
+    const tracker = getTuiThreadVisitTracker(ui.runtime);
+    if (!tracker) return;
+    const unmount = ui.runtime.registry.mount(tracker(ref));
+    onCleanup(unmount);
   });
 
   const scopedShell = createMemo(() => {
@@ -1058,7 +1075,17 @@ export function ThreadSurface(props: {
     );
   };
 
-  const spinner = useSpinnerFrame(isRunning);
+  const statusBadge = createMemo(() => {
+    const sh = scopedShell();
+    return sh ? ui.resolveThreadBadge(sh) : null;
+  });
+
+  const isHeaderSpinning = createMemo(() => {
+    const b = statusBadge();
+    return b !== null && isThreadStatusSpinning(b.kind);
+  });
+
+  const spinner = useSpinnerFrame(() => isRunning() || isHeaderSpinning());
   const nowClock = useElapsedClock(isRunning);
 
   const elapsedLabel = createMemo(() => {
@@ -1554,12 +1581,8 @@ export function ThreadSurface(props: {
   };
   const isSettled = () => {
     const t = scopedShell()?.thread;
-    return Boolean(t && (t.settledAt || t.settledOverride === "settled"));
+    return Boolean(t && isThreadSettled(t));
   };
-  const statusBadge = createMemo(() => {
-    const t = scopedShell()?.thread;
-    return t ? resolveThreadStatusBadge(t, ui.icons()) : null;
-  });
 
   const paneWidth = createMemo(() => {
     if (props.standalone) return Math.max(30, dims().width);
@@ -1664,7 +1687,7 @@ export function ThreadSurface(props: {
             <Show when={statusBadge()}>
               {(b) => (
                 <text fg={toneColor(ui.theme(), b().tone)} flexShrink={0} wrapMode="none">
-                  {isRunning() ? spinner() : b().icon}
+                  {isThreadStatusSpinning(b().kind) ? spinner() : b().icon}
                 </text>
               )}
             </Show>
@@ -1836,7 +1859,7 @@ export function ThreadSurface(props: {
                     </text>
                     <For each={ui.listedThreads().slice(0, 5)}>
                       {(entry) => {
-                        const b = () => resolveThreadStatusBadge(entry.thread, ui.icons());
+                        const b = () => ui.resolveThreadBadge(entry);
                         return (
                           <box
                             flexDirection="row"

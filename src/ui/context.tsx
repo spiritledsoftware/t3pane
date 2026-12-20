@@ -1,4 +1,5 @@
 import { useRenderer, useTerminalDimensions } from "@opentui/solid";
+import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   CommandId,
@@ -59,9 +60,14 @@ import {
 } from "../state/newThreadDefaults.ts";
 import { filterListedThreads, stepListedThread } from "../state/threadVisibility.ts";
 import {
+  buildThreadStatusContext,
+  isThreadSettled,
+  presentThreadForStatus,
   resolveThreadStatusBadge,
   type ThreadStatusBadge,
+  type ThreadStatusContext,
 } from "../state/threadStatus.ts";
+import { resolveToggleReadAction } from "../state/threadVisits.ts";
 import {
   buildSyntaxStyleForRenderer,
   resolveTuiTheme,
@@ -162,6 +168,10 @@ export interface T3UiContextValue extends SurfaceManagerContext {
   readonly activeShellSnapshot: Accessor<OrchestrationV2ShellSnapshot | null>;
   readonly allProjects: Accessor<ReadonlyArray<ScopedProject>>;
   readonly allThreads: Accessor<ReadonlyArray<ScopedThread>>;
+  readonly threadStatusContext: Accessor<ThreadStatusContext>;
+  readonly resolveThreadBadge: (
+    scoped: Pick<ScopedThread, "environmentId" | "thread">,
+  ) => ThreadStatusBadge;
   readonly listedThreads: Accessor<ReadonlyArray<ScopedThread>>;
   readonly activeThreadShell: Accessor<ScopedThread | null>;
   readonly activeProject: Accessor<ScopedProject | null>;
@@ -213,13 +223,9 @@ export const T3UiProvider: ParentComponent<{
 
   const catalog = useAtom(runtime.registry, runtime.atoms.catalog.catalogValueAtom);
 
-  const environmentIds = createMemo<ReadonlyArray<EnvironmentId>>(() => {
-    const ids: EnvironmentId[] = [];
-    for (const [id, entry] of catalog().entries) {
-      if (entry.enabled) ids.push(id);
-    }
-    return ids;
-  });
+  const environmentIds = createMemo<ReadonlyArray<EnvironmentId>>(() => [
+    ...enabledEnvironmentIds(catalog()),
+  ]);
 
   const environmentLabels = createMemo<ReadonlyMap<EnvironmentId, string>>(() => {
     const map = new Map<EnvironmentId, string>();
@@ -298,6 +304,18 @@ export const T3UiProvider: ParentComponent<{
     return out;
   });
 
+  const threadStatusContext = createMemo<ThreadStatusContext>(() =>
+    buildThreadStatusContext(allThreads()),
+  );
+
+  const resolveThreadBadge = (
+    scoped: Pick<ScopedThread, "environmentId" | "thread">,
+  ): ThreadStatusBadge =>
+    resolveThreadStatusBadge(scoped.thread, icons(), {
+      environmentId: scoped.environmentId,
+      context: threadStatusContext(),
+    });
+
   const listedThreads = createMemo<ReadonlyArray<ScopedThread>>(() =>
     filterListedThreads(allThreads()),
   );
@@ -310,9 +328,7 @@ export const T3UiProvider: ParentComponent<{
     }
     if (!appState.activeThread() && !appState.activeDraft()) {
       const candidates = listedThreads();
-      const firstActive =
-        candidates.find((t) => !t.thread.settledAt && t.thread.settledOverride !== "settled") ??
-        candidates[0];
+      const firstActive = candidates.find((t) => !isThreadSettled(t.thread)) ?? candidates[0];
       if (firstActive) {
         appState.selectThread(firstActive.environmentId, firstActive.thread.id, false);
       }
@@ -1539,25 +1555,37 @@ export const T3UiProvider: ParentComponent<{
       case "thread.toggleRead": {
         const t = activeThreadShell();
         if (!t) return;
-        const completedAt = t.thread.latestRunCompletedAt
-          ? DateTime.toEpochMillis(t.thread.latestRunCompletedAt)
-          : 0;
-        const visitedAt = t.thread.lastVisitedAt
-          ? DateTime.toEpochMillis(t.thread.lastVisitedAt)
-          : 0;
-        const isUnread = completedAt > visitedAt;
-        if (isUnread) {
-          await runAtomCommand(runtime.registry, runtime.atoms.threadCommands.visit, {
+        const presented = presentThreadForStatus(t.thread, {
+          environmentId: t.environmentId,
+          context: threadStatusContext(),
+        });
+        const action = resolveToggleReadAction(presented);
+        if (action.kind === "mark-read") {
+          const res = await runAtomCommand(runtime.registry, runtime.atoms.threadCommands.visit, {
             environmentId: t.environmentId,
-            input: { threadId: t.thread.id, visitedAt: new Date().toISOString() },
+            input: { threadId: t.thread.id, visitedAt: action.visitedAt },
           });
+          if (res._tag === "Failure") {
+            appState.pushToast(`Could not mark thread read: ${String(res.cause)}`, "error");
+            return;
+          }
           appState.pushToast("Marked thread read", "info");
-        } else {
-          await runAtomCommand(runtime.registry, runtime.atoms.threadCommands.markUnread, {
-            environmentId: t.environmentId,
-            input: { threadId: t.thread.id },
-          });
+        } else if (action.kind === "mark-unread") {
+          const res = await runAtomCommand(
+            runtime.registry,
+            runtime.atoms.threadCommands.markUnread,
+            {
+              environmentId: t.environmentId,
+              input: { threadId: t.thread.id },
+            },
+          );
+          if (res._tag === "Failure") {
+            appState.pushToast(`Could not mark thread unread: ${String(res.cause)}`, "error");
+            return;
+          }
           appState.pushToast("Marked thread unread", "info");
+        } else {
+          appState.pushToast(action.reason, "info");
         }
         return;
       }
@@ -1587,7 +1615,7 @@ export const T3UiProvider: ParentComponent<{
       case "thread.settle": {
         const t = activeThreadShell();
         if (!t) return;
-        const settled = Boolean(t.thread.settledAt || t.thread.settledOverride === "settled");
+        const settled = isThreadSettled(t.thread);
         if (settled) {
           await runAtomCommand(runtime.registry, runtime.atoms.threadCommands.unsettle, {
             environmentId: t.environmentId,
@@ -1834,6 +1862,8 @@ export const T3UiProvider: ParentComponent<{
     activeShellSnapshot,
     allProjects,
     allThreads,
+    threadStatusContext,
+    resolveThreadBadge,
     listedThreads,
     activeThreadShell,
     activeProject,

@@ -6,7 +6,6 @@ import { AsyncResult } from "effect/reactivity";
 import { For, Show, createMemo } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import {
-  resolveThreadStatusBadge,
   toneColor,
   truncateText,
   useSurfaceKeyContext,
@@ -137,7 +136,7 @@ export function DetailsSurface(props: {
       ui
         .allThreads()
         .find((t) => t.environmentId === ref.environmentId && t.thread.id === ref.threadId) ??
-      ui.activeThreadShell()
+      null
     );
   });
 
@@ -150,10 +149,14 @@ export function DetailsSurface(props: {
         project: t.project,
       };
     }
-    return ui.activeProject();
+    return boundRef() ? null : ui.activeProject();
   });
 
-  const envId = () => thread()?.environmentId ?? ui.primaryEnvId();
+  const envId = () => boundRef()?.environmentId ?? thread()?.environmentId ?? ui.primaryEnvId();
+  const serverConfig = createMemo(() => {
+    const id = envId();
+    return id ? (ui.serverConfigsByEnv().get(id) ?? null) : null;
+  });
   const cwd = createMemo(
     () => thread()?.thread.worktreePath ?? project()?.project.workspaceRoot ?? null,
   );
@@ -205,7 +208,7 @@ export function DetailsSurface(props: {
   );
 
   const providerLimits = createMemo(() =>
-    (ui.activeServerConfig()?.providers ?? []).filter((p) => (p.usageLimits?.windows.length ?? 0) > 0),
+    (serverConfig()?.providers ?? []).filter((p) => (p.usageLimits?.windows.length ?? 0) > 0),
   );
   const scripts = createMemo(() => project()?.project.scripts ?? []);
 
@@ -260,9 +263,9 @@ export function DetailsSurface(props: {
             <text fg={c().text}>
               {`${ui.icons().server} ${envId() ? ui.environmentLabels().get(envId()!) ?? envId() : "Disconnected"}`}
             </text>
-            <Show when={ui.activeServerConfig()?.environment.serverVersion}>
+            <Show when={serverConfig()?.environment.serverVersion}>
               <text fg={c().textMuted}>
-                {`Server v${ui.activeServerConfig()!.environment.serverVersion}`}
+                {`Server v${serverConfig()!.environment.serverVersion}`}
               </text>
             </Show>
           </box>
@@ -288,7 +291,7 @@ export function DetailsSurface(props: {
                   const e = envId();
                   const dir = cwd();
                   if (!e || !dir) return;
-                  const editor = ui.activeServerConfig()?.availableEditors[0] ?? "zed";
+                  const editor = serverConfig()?.availableEditors[0] ?? "zed";
                   void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.shellCommands.openInEditor, {
                     environmentId: e,
                     input: { cwd: dir, editor },
@@ -453,7 +456,7 @@ export function DetailsSurface(props: {
           {/* 7. Status & Checkpoints */}
           <Show when={thread()}>
             {(t) => {
-              const badge = createMemo(() => resolveThreadStatusBadge(t().thread, ui.icons()));
+              const badge = createMemo(() => ui.resolveThreadBadge(t()));
               return (
                 <box flexDirection="column">
                   <text fg={c().sidebarMutedForeground}>
