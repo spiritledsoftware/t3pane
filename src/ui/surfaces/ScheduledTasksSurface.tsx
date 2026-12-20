@@ -140,10 +140,7 @@ export function ScheduledTasksSurface(props: {
           ),
         } as const);
 
-    const modelId =
-      ui.appState.selectedModel() ??
-      firstProvider.models[0]?.slug ??
-      "default";
+    const effectiveSelection = ui.resolvedModelSelection();
 
     await runAtomCommand(ui.runtime.registry, ui.runtime.atoms.server.upsertScheduledTask, {
       environmentId: e,
@@ -154,10 +151,7 @@ export function ScheduledTasksSurface(props: {
         schedule,
         projectId: project.id,
         workspaceStrategy: { type: "root" },
-        modelSelection: {
-          instanceId: firstProvider.instanceId,
-          model: modelId,
-        },
+        modelSelection: effectiveSelection,
         runtimeMode: ui.appState.runtimeMode(),
         interactionMode: ui.appState.interactionMode(),
       },

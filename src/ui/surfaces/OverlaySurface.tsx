@@ -708,10 +708,9 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
     }
 
     if (m.kind === "model-picker") {
-      const currentInstance =
-        ui.appState.selectedProvider() ?? ui.activeThreadShell()?.thread.modelSelection?.instanceId;
-      const currentModel =
-        ui.appState.selectedModel() ?? ui.activeThreadShell()?.thread.modelSelection?.model;
+      const effectiveSelection = ui.resolvedModelSelection();
+      const currentInstance = effectiveSelection.instanceId;
+      const currentModel = effectiveSelection.model;
       const providers = [...(ui.activeServerConfig()?.providers ?? [])].sort((a, b) => {
         const aCurrent = a.instanceId === currentInstance ? 4 : 0;
         const bCurrent = b.instanceId === currentInstance ? 4 : 0;

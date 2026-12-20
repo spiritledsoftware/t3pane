@@ -11,6 +11,10 @@ import type {
   ServerProviderSkill,
 } from "@t3tools/contracts";
 import {
+  resolveDefaultNewThreadModelSelection,
+  type ProjectDefaultsSource,
+} from "../../state/newThreadDefaults.ts";
+import {
   detectComposerTrigger,
   isTriggerAtPromptStart,
   replaceTextRange,
@@ -52,12 +56,14 @@ export function wrapTriggerIndex(index: number, total: number): number {
 
 /**
  * Resolves the active provider for composer suggestions, matching `resolveModelSelectionForSend`
- * precedence: explicit picker selection -> thread model selection -> first enabled provider.
+ * precedence: explicit picker selection -> thread model selection -> server/project default
+ * model selection -> first enabled provider.
  */
 export function resolveActiveComposerProvider(
   cfg: ServerConfig | null | undefined,
   selectedProviderId: string | null | undefined,
   threadProviderId: ProviderInstanceId | string | null | undefined,
+  project?: ProjectDefaultsSource | null,
 ): ServerProvider | null {
   const providers = cfg?.providers;
   if (!providers || providers.length === 0) return null;
@@ -70,6 +76,12 @@ export function resolveActiveComposerProvider(
   if (threadProviderId) {
     const existing = providers.find((p) => p.instanceId === threadProviderId);
     if (existing) return existing;
+  }
+
+  const defaultSelection = resolveDefaultNewThreadModelSelection(cfg, project);
+  if (defaultSelection) {
+    const defaultProvider = providers.find((p) => p.instanceId === defaultSelection.instanceId);
+    if (defaultProvider) return defaultProvider;
   }
 
   return (
