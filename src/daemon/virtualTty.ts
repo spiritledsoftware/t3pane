@@ -96,7 +96,98 @@ export async function createSocketRenderer(
   });
 
   let destroyed = false;
+  let execQueue: Promise<void> = Promise.resolve();
   const pendingExecs = new Map<string, (res: ExecResultPayload) => void>();
+
+  const formatError = (error: unknown): string =>
+    error instanceof Error ? error.message : String(error);
+
+  const unavailableError = (id: string): ExecResultPayload | null => {
+    if (destroyed) {
+      return { id, exitCode: 1, error: "Surface destroyed" };
+    }
+    if (socket.destroyed || !socket.writable) {
+      return { id, exitCode: 1, error: "Surface socket not connected" };
+    }
+    return null;
+  };
+
+  const settlePendingExecs = (error: string) => {
+    for (const [id, resolver] of pendingExecs) {
+      pendingExecs.delete(id);
+      resolver({ id, exitCode: 1, error });
+    }
+  };
+
+  const onSocketClose = () => {
+    settlePendingExecs(destroyed ? "Surface destroyed" : "Surface socket not connected");
+  };
+  socket.once?.("close", onSocketClose);
+
+  const runExternalCommandUnlocked = async (
+    argv: ReadonlyArray<string>,
+    cwd?: string,
+  ): Promise<ExecResultPayload> => {
+    const precheck = unavailableError("");
+    if (precheck) return precheck;
+
+    const id = `exec-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+    try {
+      await renderer.suspend();
+    } catch (error) {
+      return {
+        id,
+        exitCode: 1,
+        error: destroyed ? "Surface destroyed" : formatError(error),
+      };
+    }
+
+    const postSuspend = unavailableError(id);
+    if (postSuspend) return postSuspend;
+
+    const resultPromise = new Promise<ExecResultPayload>((resolve) => {
+      pendingExecs.set(id, resolve);
+    });
+    const payload: ExecExternalPayload = { id, argv, ...(cwd ? { cwd } : {}) };
+
+    try {
+      socket.write(encodeJsonFrame(FrameType.EXEC_EXTERNAL, payload));
+    } catch (error) {
+      pendingExecs.delete(id);
+      if (!unavailableError(id)) {
+        try {
+          await renderer.resume();
+        } catch {}
+      }
+      return {
+        id,
+        exitCode: 1,
+        error: destroyed ? "Surface destroyed" : formatError(error),
+      };
+    }
+
+    const result = await resultPromise;
+
+    if (!unavailableError(id)) {
+      try {
+        await renderer.resume();
+      } catch (error) {
+        if (destroyed) {
+          return { id, exitCode: 1, error: "Surface destroyed" };
+        }
+        if (!result.error) {
+          return {
+            id,
+            exitCode: result.exitCode || 1,
+            error: formatError(error),
+          };
+        }
+      }
+    }
+
+    return result;
+  };
 
   return {
     renderer,
@@ -118,25 +209,16 @@ export async function createSocketRenderer(
       if (destroyed || socket.destroyed || !socket.writable) return;
       socket.write(encodeFrame(FrameType.OUTPUT, data));
     },
-    async runExternalCommand(
+    runExternalCommand(
       argv: ReadonlyArray<string>,
       cwd?: string,
     ): Promise<ExecResultPayload> {
-      if (destroyed || socket.destroyed || !socket.writable) {
-        return { id: "", exitCode: 1, error: "Surface socket not connected" };
-      }
-      const id = `exec-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      await renderer.suspend();
-      const resultPromise = new Promise<ExecResultPayload>((resolve) => {
-        pendingExecs.set(id, resolve);
-      });
-      const payload: ExecExternalPayload = { id, argv, ...(cwd ? { cwd } : {}) };
-      socket.write(encodeJsonFrame(FrameType.EXEC_EXTERNAL, payload));
-      const result = await resultPromise;
-      if (!destroyed) {
-        await renderer.resume();
-      }
-      return result;
+      const run = execQueue.then(() => runExternalCommandUnlocked(argv, cwd));
+      execQueue = run.then(
+        () => undefined,
+        () => undefined,
+      );
+      return run;
     },
     handleExecResult(result: ExecResultPayload) {
       const resolver = pendingExecs.get(result.id);
@@ -148,10 +230,8 @@ export async function createSocketRenderer(
     async destroy() {
       if (destroyed) return;
       destroyed = true;
-      for (const [id, resolver] of pendingExecs) {
-        pendingExecs.delete(id);
-        resolver({ id, exitCode: 1, error: "Surface destroyed" });
-      }
+      socket.off?.("close", onSocketClose);
+      settlePendingExecs("Surface destroyed");
       try {
         renderer.destroy();
         await renderer.closed;
