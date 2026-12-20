@@ -20,8 +20,11 @@ import {
   forgetRemovedConnectionsInCatalog,
   lastConnectedRoutesFromCatalog,
   makeThreadTriageOutboxStore,
+  putRemoteDpopTokenInCatalog,
   registerConnectionInCatalog,
+  removeCatalogValue,
   removeConnectionFromCatalog,
+  replaceCatalogValue,
   setConnectionEnabledInCatalog,
   setConnectionPinnedInCatalog,
   setLastConnectedRouteInCatalog,
@@ -84,7 +87,7 @@ export function createTuiStorage(dbPath = getStorageDbPath()) {
     "INSERT OR REPLACE INTO kv (namespace, key, value, updated_at) VALUES (?1, ?2, ?3, ?4)",
   );
   const stmtDelPrefix = db.query<void, [string, string]>(
-    "DELETE FROM kv WHERE namespace = ?1 AND key LIKE ?2",
+    "DELETE FROM kv WHERE namespace = ?1 AND substr(key, 1, length(?2)) = ?2",
   );
 
   const getKv = (ns: string, key: string): string | null => stmtGet.get(ns, key)?.value ?? null;
@@ -92,7 +95,7 @@ export function createTuiStorage(dbPath = getStorageDbPath()) {
     stmtSet.run(ns, key, value, Date.now());
   };
   const delPrefix = (ns: string, prefix: string): void => {
-    stmtDelPrefix.run(ns, `${prefix}%`);
+    stmtDelPrefix.run(ns, prefix);
   };
 
   let catalogDoc: ConnectionCatalogDocumentType = (() => {
@@ -105,23 +108,34 @@ export function createTuiStorage(dbPath = getStorageDbPath()) {
     }
   })();
 
+  // Hydrate profiles, credentials, and DPoP tokens from persisted ConnectionCatalogDocument
+  const profiles = new Map<string, ConnectionProfile>();
+  const credentials = new Map<string, ConnectionCredential>();
+  const dpopTokens = new Map<string, TokenStore.RemoteDpopAccessToken>();
+
+  const syncCatalogMaps = (doc: ConnectionCatalogDocumentType) => {
+    profiles.clear();
+    for (const p of doc.profiles) {
+      profiles.set(p.connectionId, p);
+    }
+    credentials.clear();
+    for (const c of doc.credentials) {
+      credentials.set(c.connectionId, c.credential);
+    }
+    dpopTokens.clear();
+    for (const t of doc.remoteDpopTokens ?? []) {
+      dpopTokens.set(t.environmentId, t);
+    }
+  };
+  syncCatalogMaps(catalogDoc);
+
   const saveCatalog = (next: ConnectionCatalogDocumentType) => {
     catalogDoc = next;
+    syncCatalogMaps(next);
     try {
       setKv("catalog", "document", encodeCatalog(next));
     } catch {}
   };
-
-  // Hydrate profiles, credentials, and DPoP tokens from persisted ConnectionCatalogDocument
-  const profiles = new Map<string, ConnectionProfile>(
-    catalogDoc.profiles.map((p) => [p.connectionId, p]),
-  );
-  const credentials = new Map<string, ConnectionCredential>(
-    catalogDoc.credentials.map((c) => [c.connectionId, c.credential]),
-  );
-  const dpopTokens = new Map<string, TokenStore.RemoteDpopAccessToken>(
-    (catalogDoc.remoteDpopTokens ?? []).map((t) => [t.environmentId, t]),
-  );
   const shells = new Map<string, Persistence.CachedShellSnapshot>();
   const threads = new Map<string, OrchestrationV2ThreadDetailSnapshot>();
   const serverConfigs = new Map<string, ServerConfig>();
@@ -139,12 +153,6 @@ export function createTuiStorage(dbPath = getStorageDbPath()) {
     register: (registration, routes) =>
       Effect.sync(() => {
         saveCatalog(registerConnectionInCatalog(catalogDoc, registration, routes));
-        if (registration._tag === "BearerConnectionRegistration") {
-          profiles.set(registration.profile.connectionId, registration.profile);
-          credentials.set(registration.profile.connectionId, registration.credential);
-        } else if (registration._tag === "SshConnectionRegistration") {
-          profiles.set(registration.profile.connectionId, registration.profile);
-        }
       }),
     setRoutes: (environmentId, routes) =>
       Effect.sync(() => {
@@ -175,11 +183,21 @@ export function createTuiStorage(dbPath = getStorageDbPath()) {
     get: (id) => Effect.sync(() => Option.fromNullishOr(profiles.get(id))),
     put: (profile) =>
       Effect.sync(() => {
-        profiles.set(profile.connectionId, profile);
+        saveCatalog({
+          ...catalogDoc,
+          profiles: replaceCatalogValue(
+            catalogDoc.profiles,
+            (value) => value.connectionId,
+            profile,
+          ),
+        });
       }),
     remove: (id) =>
       Effect.sync(() => {
-        profiles.delete(id);
+        saveCatalog({
+          ...catalogDoc,
+          profiles: removeCatalogValue(catalogDoc.profiles, (value) => value.connectionId, id),
+        });
       }),
   });
 
@@ -187,11 +205,25 @@ export function createTuiStorage(dbPath = getStorageDbPath()) {
     get: (id) => Effect.sync(() => Option.fromNullishOr(credentials.get(id))),
     put: (id, cred) =>
       Effect.sync(() => {
-        credentials.set(id, cred);
+        saveCatalog({
+          ...catalogDoc,
+          credentials: replaceCatalogValue(
+            catalogDoc.credentials,
+            (value) => value.connectionId,
+            { connectionId: id, credential: cred },
+          ),
+        });
       }),
     remove: (id) =>
       Effect.sync(() => {
-        credentials.delete(id);
+        saveCatalog({
+          ...catalogDoc,
+          credentials: removeCatalogValue(
+            catalogDoc.credentials,
+            (value) => value.connectionId,
+            id,
+          ),
+        });
       }),
   });
 
@@ -199,11 +231,18 @@ export function createTuiStorage(dbPath = getStorageDbPath()) {
     get: (id) => Effect.sync(() => Option.fromNullishOr(dpopTokens.get(id))),
     put: (token) =>
       Effect.sync(() => {
-        dpopTokens.set(token.environmentId, token);
+        saveCatalog(putRemoteDpopTokenInCatalog(catalogDoc, token));
       }),
     remove: (id) =>
       Effect.sync(() => {
-        dpopTokens.delete(id);
+        saveCatalog({
+          ...catalogDoc,
+          remoteDpopTokens: removeCatalogValue(
+            catalogDoc.remoteDpopTokens,
+            (value) => value.environmentId,
+            id,
+          ),
+        });
       }),
   });
 
