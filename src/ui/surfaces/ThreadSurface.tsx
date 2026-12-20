@@ -48,7 +48,6 @@ import {
   deriveStopIndicator,
   executeCancelQueuedRun,
   executeEditQueuedRun,
-  executeResumeHeldQueue,
   isBackgroundStopActive,
   isPinnedThreadPane,
   isThreadExecutionLiveRunning,
@@ -531,13 +530,13 @@ export function ThreadSurface(props: {
 
   const isPinnedToDifferentThread = createMemo(() => {
     if (isPinnedToForeignEnv()) return true;
-    const sh = scopedShell();
-    if (!sh) return false;
-    const globalActive = ui.activeThreadShell();
+    const ref = threadRef();
+    if (!ref) return false;
+    const globalActive = ui.appState.activeThread();
     return (
       globalActive === null ||
-      globalActive.environmentId !== sh.environmentId ||
-      globalActive.thread.id !== sh.thread.id
+      globalActive.environmentId !== ref.environmentId ||
+      globalActive.threadId !== ref.threadId
     );
   });
 
@@ -549,7 +548,8 @@ export function ThreadSurface(props: {
     resolveActiveComposerProvider(
       effectiveServerConfig(),
       isPinnedToDifferentThread() ? null : ui.appState.selectedProvider(),
-      scopedShell()?.thread.modelSelection?.instanceId,
+      scopedShell()?.thread.modelSelection?.instanceId ??
+        effectiveProjection()?.thread.modelSelection?.instanceId,
       isPinnedToDifferentThread()
         ? (scopedShell()?.project ?? null)
         : (scopedShell()?.project ?? ui.activeProject()?.project ?? null),
@@ -898,6 +898,30 @@ export function ThreadSurface(props: {
     turnRunning: isRunning(),
   }));
 
+  const editQueuedRun = (
+    queued: NonNullable<ReturnType<typeof queueWorkflow>>["queuedRuns"][number] | undefined,
+  ) => {
+    if (isLinkedReadOnly()) return;
+    const ref = threadRef();
+    if (!ref) {
+      ui.appState.pushToast("No queued follow-up message to edit", "info");
+      return;
+    }
+    void executeEditQueuedRun({
+      queued,
+      cancel: (runId) =>
+        runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.cancelQueuedRun, {
+          environmentId: ref.environmentId,
+          input: { threadId: ref.threadId, runId },
+        }),
+      onLoaded: (text) => {
+        applyComposerText(text);
+        setComposerFocused(true);
+      },
+      pushToast: ui.appState.pushToast,
+    });
+  };
+
   // React to global thread/composer commands dispatched via `appState.threadCommand` (surface-scoped)
   let lastThreadCmdSeq = untrack(() => ui.appState.threadCommand()?.seq ?? 0);
   createEffect(() => {
@@ -977,27 +1001,8 @@ export function ThreadSurface(props: {
         });
         return;
       case "editQueuedMessage": {
-        if (isLinkedReadOnly()) return;
-        const ref = threadRef();
         const wf = queueWorkflow();
-        const queued = wf?.queuedRuns[wf.queuedRuns.length - 1];
-        if (!ref) {
-          ui.appState.pushToast("No queued follow-up message to edit", "info");
-          return;
-        }
-        void executeEditQueuedRun({
-          queued,
-          cancel: (runId) =>
-            runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.cancelQueuedRun, {
-              environmentId: ref.environmentId,
-              input: { threadId: ref.threadId, runId },
-            }),
-          onLoaded: (text) => {
-            applyComposerText(text);
-            setComposerFocused(true);
-          },
-          pushToast: ui.appState.pushToast,
-        });
+        editQueuedRun(wf?.queuedRuns[wf.queuedRuns.length - 1]);
         return;
       }
     }
@@ -1396,7 +1401,8 @@ export function ThreadSurface(props: {
     const req = currentBgStopRequest();
     if (!ref || !req) return;
     const key = threadKey(ref);
-    if (!isBackgroundStopActive(req, key, pendingBackgroundTasks(), nowClock())) {
+    const effectiveNowMs = Math.max(nowClock(), Date.now());
+    if (!isBackgroundStopActive(req, key, pendingBackgroundTasks(), effectiveNowMs)) {
       ui.appState.setBackgroundWorkStopRequest(key, null);
     }
   });
@@ -1409,7 +1415,7 @@ export function ThreadSurface(props: {
       backgroundStopRequest: currentBgStopRequest(),
       threadKey: ref ? threadKey(ref) : null,
       pendingBackgroundTasks: pendingBackgroundTasks(),
-      nowMs: nowClock(),
+      nowMs: Math.max(nowClock(), Date.now()),
       isLiveRunning: isLiveRunning(),
     });
   });
@@ -1441,15 +1447,18 @@ export function ThreadSurface(props: {
       return resolveEffectiveModelSelection({
         config: effectiveServerConfig(),
         project: scopedShell()?.project ?? null,
-        existingSelection: scopedShell()?.thread.modelSelection ?? null,
+        existingSelection:
+          scopedShell()?.thread.modelSelection ??
+          effectiveProjection()?.thread.modelSelection ??
+          null,
       });
     }
     return ui.resolvedModelSelection();
   });
 
   const activeModelLabel = createMemo(() => {
-    const sh = scopedShell();
-    if (!sh && !ui.appState.selectedModel() && !effectiveServerConfig()) return "default";
+    const hasThread = Boolean(scopedShell() || effectiveProjection());
+    if (!hasThread && !ui.appState.selectedModel() && !effectiveServerConfig()) return "default";
     return effectiveModelSelection().model;
   });
 
@@ -1898,10 +1907,14 @@ export function ThreadSurface(props: {
   const headerThreadTitle = () =>
     isLinkedReadOnly()
       ? (linkedProjection()?.thread.title ?? "Linked thread")
-      : (scopedShell()?.thread.title ?? (ui.appState.activeDraft() ? "New thread" : "Select a thread"));
+      : (scopedShell()?.thread.title ??
+          effectiveProjection()?.thread.title ??
+          (ui.appState.activeDraft() ? "New thread" : "Select a thread"));
   const branchBadge = () => {
     const sh = scopedShell();
     if (sh) return sh.thread.branch ?? null;
+    const proj = effectiveProjection();
+    if (proj) return proj.thread.branch ?? null;
     const draft = ui.appState.activeDraft();
     return draft ? draft.baseBranch : ui.appState.baseBranch();
   };
@@ -3208,19 +3221,8 @@ export function ThreadSurface(props: {
                   keyHint="Alt+Shift+R"
                   color={c().accent}
                   onPress={() => {
-                    const ref = threadRef();
-                    if (!ref) return;
-                    void executeResumeHeldQueue({
-                      resume: () =>
-                        runAtomCommand(
-                          ui.runtime.registry,
-                          ui.runtime.atoms.threadCommands.resumeThreadQueue,
-                          {
-                            environmentId: ref.environmentId,
-                            input: { threadId: ref.threadId },
-                          },
-                        ),
-                      pushToast: ui.appState.pushToast,
+                    void ui.dispatchCommand("thread.resumeQueue", {
+                      targetThread: isPinnedPane() ? threadRef() : undefined,
                     });
                   }}
                 />
@@ -3239,27 +3241,7 @@ export function ThreadSurface(props: {
                       label="edit"
                       keyHint="Alt+Shift+U"
                       color={c().textMuted}
-                      onPress={() => {
-                        const ref = threadRef();
-                        if (!ref) return;
-                        void executeEditQueuedRun({
-                          queued: entry.queued,
-                          cancel: (runId) =>
-                            runAtomCommand(
-                              ui.runtime.registry,
-                              ui.runtime.atoms.threadCommands.cancelQueuedRun,
-                              {
-                                environmentId: ref.environmentId,
-                                input: { threadId: ref.threadId, runId },
-                              },
-                            ),
-                          onLoaded: (text) => {
-                            applyComposerText(text);
-                            setComposerFocused(true);
-                          },
-                          pushToast: ui.appState.pushToast,
-                        });
-                      }}
+                      onPress={() => editQueuedRun(entry.queued)}
                     />
                   </Show>
                   <Show

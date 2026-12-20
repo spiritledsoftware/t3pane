@@ -1101,10 +1101,10 @@ export const T3UiProvider: ParentComponent<{
       });
       const runtimeMode =
         options.runtimeMode ??
-        (target.isPinnedDifferent ? (target.runtimeMode ?? "auto") : appState.runtimeMode());
+        (target.isPinned ? (target.runtimeMode ?? "auto") : appState.runtimeMode());
       const interactionMode =
         options.interactionMode ??
-        (target.isPinnedDifferent ? (target.interactionMode ?? "default") : appState.interactionMode());
+        (target.isPinned ? (target.interactionMode ?? "default") : appState.interactionMode());
       const res = await runCheckedAtomCommand({
         execute: () =>
           runAtomCommand(runtime.registry, runtime.atoms.threadCommands.startTurn, {
