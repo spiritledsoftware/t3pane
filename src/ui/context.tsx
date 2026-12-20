@@ -1,5 +1,7 @@
 import { useRenderer, useTerminalDimensions } from "@opentui/solid";
+import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { hasUnseenCompletion } from "@t3tools/client-runtime/state/thread-status";
 import {
   CommandId,
   MessageId,
@@ -59,8 +61,12 @@ import {
 } from "../state/newThreadDefaults.ts";
 import { filterListedThreads, stepListedThread } from "../state/threadVisibility.ts";
 import {
+  buildThreadStatusContext,
+  isThreadSettled,
+  presentThreadForStatus,
   resolveThreadStatusBadge,
   type ThreadStatusBadge,
+  type ThreadStatusContext,
 } from "../state/threadStatus.ts";
 import {
   buildSyntaxStyleForRenderer,
@@ -162,6 +168,7 @@ export interface T3UiContextValue extends SurfaceManagerContext {
   readonly activeShellSnapshot: Accessor<OrchestrationV2ShellSnapshot | null>;
   readonly allProjects: Accessor<ReadonlyArray<ScopedProject>>;
   readonly allThreads: Accessor<ReadonlyArray<ScopedThread>>;
+  readonly threadStatusContext: Accessor<ThreadStatusContext>;
   readonly listedThreads: Accessor<ReadonlyArray<ScopedThread>>;
   readonly activeThreadShell: Accessor<ScopedThread | null>;
   readonly activeProject: Accessor<ScopedProject | null>;
@@ -213,13 +220,9 @@ export const T3UiProvider: ParentComponent<{
 
   const catalog = useAtom(runtime.registry, runtime.atoms.catalog.catalogValueAtom);
 
-  const environmentIds = createMemo<ReadonlyArray<EnvironmentId>>(() => {
-    const ids: EnvironmentId[] = [];
-    for (const [id, entry] of catalog().entries) {
-      if (entry.enabled) ids.push(id);
-    }
-    return ids;
-  });
+  const environmentIds = createMemo<ReadonlyArray<EnvironmentId>>(() => [
+    ...enabledEnvironmentIds(catalog()),
+  ]);
 
   const environmentLabels = createMemo<ReadonlyMap<EnvironmentId, string>>(() => {
     const map = new Map<EnvironmentId, string>();
@@ -298,6 +301,10 @@ export const T3UiProvider: ParentComponent<{
     return out;
   });
 
+  const threadStatusContext = createMemo<ThreadStatusContext>(() =>
+    buildThreadStatusContext(allThreads()),
+  );
+
   const listedThreads = createMemo<ReadonlyArray<ScopedThread>>(() =>
     filterListedThreads(allThreads()),
   );
@@ -310,9 +317,7 @@ export const T3UiProvider: ParentComponent<{
     }
     if (!appState.activeThread() && !appState.activeDraft()) {
       const candidates = listedThreads();
-      const firstActive =
-        candidates.find((t) => !t.thread.settledAt && t.thread.settledOverride !== "settled") ??
-        candidates[0];
+      const firstActive = candidates.find((t) => !isThreadSettled(t.thread)) ?? candidates[0];
       if (firstActive) {
         appState.selectThread(firstActive.environmentId, firstActive.thread.id, false);
       }
@@ -1539,13 +1544,12 @@ export const T3UiProvider: ParentComponent<{
       case "thread.toggleRead": {
         const t = activeThreadShell();
         if (!t) return;
-        const completedAt = t.thread.latestRunCompletedAt
-          ? DateTime.toEpochMillis(t.thread.latestRunCompletedAt)
-          : 0;
-        const visitedAt = t.thread.lastVisitedAt
-          ? DateTime.toEpochMillis(t.thread.lastVisitedAt)
-          : 0;
-        const isUnread = completedAt > visitedAt;
+        const isUnread = hasUnseenCompletion(
+          presentThreadForStatus(t.thread, {
+            environmentId: t.environmentId,
+            context: threadStatusContext(),
+          }),
+        );
         if (isUnread) {
           await runAtomCommand(runtime.registry, runtime.atoms.threadCommands.visit, {
             environmentId: t.environmentId,
@@ -1587,7 +1591,7 @@ export const T3UiProvider: ParentComponent<{
       case "thread.settle": {
         const t = activeThreadShell();
         if (!t) return;
-        const settled = Boolean(t.thread.settledAt || t.thread.settledOverride === "settled");
+        const settled = isThreadSettled(t.thread);
         if (settled) {
           await runAtomCommand(runtime.registry, runtime.atoms.threadCommands.unsettle, {
             environmentId: t.environmentId,
@@ -1834,6 +1838,7 @@ export const T3UiProvider: ParentComponent<{
     activeShellSnapshot,
     allProjects,
     allThreads,
+    threadStatusContext,
     listedThreads,
     activeThreadShell,
     activeProject,

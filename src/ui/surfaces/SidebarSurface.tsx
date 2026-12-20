@@ -2,7 +2,7 @@ import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
-import type { EnvironmentId, OrchestrationProjectShell, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, OrchestrationProjectShell, ScopedThreadRef } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { For, Show, createEffect, createMemo, createSignal, untrack } from "solid-js";
 import {
@@ -16,7 +16,6 @@ import {
 } from "../context.tsx";
 import { ToastStack, useElapsedClock, useSpinnerFrame } from "../components/Primitives.tsx";
 import {
-  buildThreadStatusContext,
   isThreadActivelySpinning,
   isThreadActiveTriage,
   isThreadSettled,
@@ -43,14 +42,14 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
 
   const [searchFocused, setSearchFocused] = createSignal(false);
   const [triageFilter, setTriageFilter] = createSignal<"all" | "inbox" | "active">("all");
-  const [renamingThreadId, setRenamingThreadId] = createSignal<ThreadId | null>(null);
+  const [renamingThread, setRenamingThread] = createSignal<ScopedThreadRef | null>(null);
   const [renameDraft, setRenameDraft] = createSignal("");
   const [cursorIndex, setCursorIndex] = createSignal(0);
 
   useSurfaceKeyContext("sidebar", () => ({
     active: isFocused(),
     sidebarFocus: isFocused(),
-    editableFocus: isFocused() && (searchFocused() || renamingThreadId() !== null),
+    editableFocus: isFocused() && (searchFocused() || renamingThread() !== null),
   }));
 
   // React to global `gg` scroll-top command (surface-scoped)
@@ -59,7 +58,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     const cmd = ui.appState.threadCommand();
     if (!cmd || cmd.seq === lastScrollSeq || cmd.kind !== "scrollTop") return;
     lastScrollSeq = cmd.seq;
-    if (cmd.targetSurfaceId !== ui.surface.id || !isFocused() || searchFocused() || renamingThreadId() !== null) {
+    if (cmd.targetSurfaceId !== ui.surface.id || !isFocused() || searchFocused() || renamingThread() !== null) {
       return;
     }
     ui.appState.consumeThreadCommand(cmd.seq);
@@ -82,14 +81,12 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     },
   );
 
-  const threadStatusContext = createMemo(() => buildThreadStatusContext(ui.allThreads()));
-
   const filteredThreads = createMemo<ReadonlyArray<ScopedThread>>(() => {
     const query = ui.appState.sidebarSearch().trim().toLowerCase();
     const projectFilter = ui.appState.selectedProjectId();
     const envFilter = ui.appState.selectedEnvFilter();
     const triage = triageFilter();
-    const statusCtx = threadStatusContext();
+    const statusCtx = ui.threadStatusContext();
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
 
@@ -133,7 +130,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
   });
 
   const anyRunningThread = createMemo(() => {
-    const statusCtx = threadStatusContext();
+    const statusCtx = ui.threadStatusContext();
     return filteredThreads().some((t) =>
       isThreadActivelySpinning(t.thread, {
         environmentId: t.environmentId,
@@ -162,7 +159,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     }
 
     const nowIso = new Date().toISOString();
-    const statusCtx = threadStatusContext();
+    const statusCtx = ui.threadStatusContext();
 
     if (prefs.boringSidebar) {
       // Boring mode: group all threads directly under collapsible Project Folders (scoped by env)
@@ -433,15 +430,22 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
   };
 
   const commitRename = async () => {
-    const tid = renamingThreadId();
-    const envId = ui.primaryEnvId();
+    const target = renamingThread();
     const nextTitle = renameDraft().trim();
-    setRenamingThreadId(null);
-    if (!tid || !envId || !nextTitle) return;
-    await runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.updateMetadata, {
-      environmentId: envId,
-      input: { threadId: tid, title: nextTitle },
-    });
+    setRenamingThread(null);
+    if (!target || !nextTitle) return;
+    const res = await runAtomCommand(
+      ui.runtime.registry,
+      ui.runtime.atoms.threadCommands.updateMetadata,
+      {
+        environmentId: target.environmentId,
+        input: { threadId: target.threadId, title: nextTitle },
+      },
+    );
+    if (res._tag === "Failure") {
+      ui.appState.pushToast(`Rename failed: ${String(res.cause)}`, "error");
+      return;
+    }
     ui.appState.pushToast(`Renamed to "${nextTitle}"`, "success");
   };
 
@@ -449,10 +453,10 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     if (key.defaultPrevented || ui.pendingChords().length > 0) return;
     if (!isFocused() || ui.appState.overlay().kind !== "none") return;
 
-    if (renamingThreadId() !== null) {
+    if (renamingThread() !== null) {
       if (key.name === "escape") {
         key.preventDefault();
-        setRenamingThreadId(null);
+        setRenamingThread(null);
       } else if (key.name === "return") {
         key.preventDefault();
         void commitRename();
@@ -602,7 +606,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     // `x` settle-and-advance (single-key inbox triage!)
     if (key.name === "x" && !key.ctrl && !key.option) {
       key.preventDefault();
-      const settled = Boolean(thread.settledAt || thread.settledOverride === "settled");
+      const settled = isThreadSettled(thread);
       void runAtomCommand(
         ui.runtime.registry,
         settled ? ui.runtime.atoms.threadCommands.unsettle : ui.runtime.atoms.threadCommands.settle,
@@ -666,7 +670,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     if (key.name === "f2") {
       key.preventDefault();
       setRenameDraft(thread.title);
-      setRenamingThreadId(thread.id);
+      setRenamingThread({ environmentId, threadId: thread.id });
       return;
     }
     if (key.name === "m" && !key.ctrl && !key.option) {
@@ -982,7 +986,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
               const badge = createMemo(() =>
                 resolveThreadStatusBadge(item.thread, ui.icons(), {
                   environmentId: item.environmentId,
-                  context: threadStatusContext(),
+                  context: ui.threadStatusContext(),
                 }),
               );
               const isThreadSpinning = () => isThreadStatusSpinning(badge().kind);
@@ -1002,7 +1006,14 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
                 }
                 return formatRelativeTime(item.thread.updatedAt);
               };
-              const isRenaming = () => renamingThreadId() === item.thread.id;
+              const isRenaming = () => {
+                const target = renamingThread();
+                return (
+                  target !== null &&
+                  target.environmentId === item.environmentId &&
+                  target.threadId === item.thread.id
+                );
+              };
               const bg = () =>
                 isActive()
                   ? c().sidebarRowActive
