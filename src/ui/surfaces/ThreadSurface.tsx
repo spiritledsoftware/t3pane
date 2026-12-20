@@ -35,7 +35,11 @@ import {
   useT3Ui,
 } from "../context.tsx";
 import { formatLeaderDisplay } from "../../state/keybindings.ts";
-import { isThreadSettled, isThreadStatusSpinning } from "../../state/threadStatus.ts";
+import {
+  isThreadSettled,
+  isThreadStatusConnectionPhase,
+  isThreadStatusSpinning,
+} from "../../state/threadStatus.ts";
 import { getTuiThreadVisitTracker } from "../../state/threadVisits.ts";
 import {
   extractSelectionEffortLabel,
@@ -1221,6 +1225,13 @@ export function ThreadSurface(props: {
     return b !== null && isThreadStatusSpinning(b.kind);
   });
 
+  const isDisconnected = createMemo(() => {
+    const b = statusBadge();
+    return b !== null && isThreadStatusConnectionPhase(b.kind);
+  });
+
+  const isLiveRunning = () => isRunning() && !isDisconnected();
+
   const hasActiveTimelineWork = createMemo(() => {
     for (const block of timelineBlocks()) {
       if (block.kind === "work-group") {
@@ -1244,11 +1255,13 @@ export function ThreadSurface(props: {
     return false;
   });
 
-  const spinner = useSpinnerFrame(() => isRunning() || isHeaderSpinning() || hasActiveTimelineWork());
-  const nowClock = useElapsedClock(isRunning);
+  const spinner = useSpinnerFrame(
+    () => !isDisconnected() && (isRunning() || isHeaderSpinning() || hasActiveTimelineWork()),
+  );
+  const nowClock = useElapsedClock(isLiveRunning);
 
   const elapsedLabel = createMemo(() => {
-    if (!isRunning()) return "";
+    if (!isLiveRunning()) return "";
     const started = scopedShell()?.thread.activityRunStartedAt;
     if (!started) return "running";
     const diff = Math.max(0, nowClock() - DateTime.toEpochMillis(started));
@@ -2861,7 +2874,7 @@ export function ThreadSurface(props: {
             zIndex={40}
             border={true}
             borderStyle="rounded"
-            borderColor={isRunning() ? ui.theme().semantic.info : c().accent}
+            borderColor={isLiveRunning() ? ui.theme().semantic.info : c().accent}
             backgroundColor={c().surfaceOverlay}
             paddingLeft={1}
             paddingRight={1}
@@ -2871,9 +2884,9 @@ export function ThreadSurface(props: {
               setScrolledAboveBottom(false);
             }}
           >
-            <text fg={isRunning() ? ui.theme().semantic.info : c().accent} wrapMode="none">
+            <text fg={isLiveRunning() ? ui.theme().semantic.info : c().accent} wrapMode="none">
               <strong>
-                {isRunning()
+                {isLiveRunning()
                   ? `${spinner()} Streaming below · G`
                   : `↓ Latest (${blockCursor() + 1}/${timelineBlocks().length}) · G`}
               </strong>
@@ -3453,7 +3466,7 @@ export function ThreadSurface(props: {
             </text>
           </Show>
           <Show
-            when={isRunning()}
+            when={isLiveRunning()}
             fallback={
               <text
                 fg={c().textMuted}

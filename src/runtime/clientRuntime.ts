@@ -6,6 +6,7 @@ import {
   PlatformConnectionSource,
 } from "@t3tools/client-runtime/platform";
 import {
+  AVAILABLE_CONNECTION_STATE,
   Connection,
   ConnectionBlockedError,
   ConnectionOnboarding,
@@ -52,6 +53,7 @@ import {
   ShellSnapshotLoader,
   createEnvironmentShellAtoms,
   createShellEnvironmentAtoms,
+  type EnvironmentShellState,
 } from "@t3tools/client-runtime/state/shell";
 import { createSourceControlEnvironmentAtoms } from "@t3tools/client-runtime/state/source-control";
 import { createTerminalEnvironmentAtoms } from "@t3tools/client-runtime/state/terminal";
@@ -454,12 +456,35 @@ export async function createT3ClientRuntime(options: CreateT3RuntimeOptions = {}
     for (const [envId, entry] of cat.entries) {
       if (!entry.enabled || entry.unsupportedReason !== undefined) continue;
       const res = get(catalog.stateAtom(envId));
-      if (AsyncResult.isSuccess(res)) {
-        out.set(envId, res.value);
-      }
+      out.set(envId, AsyncResult.isSuccess(res) ? res.value : AVAILABLE_CONNECTION_STATE);
     }
     return out;
   }).pipe(Atom.withLabel("t3pane:all-connection-states"));
+
+  let previousShellSnapshotStatuses: ReadonlyMap<
+    EnvironmentId,
+    EnvironmentShellState["status"]
+  > = new Map();
+  const allShellSnapshotStatusesAtom = Atom.make((get) => {
+    const cat = get(catalog.catalogValueAtom);
+    const out = new Map<EnvironmentId, EnvironmentShellState["status"]>();
+    for (const [envId, entry] of cat.entries) {
+      if (!entry.enabled || entry.unsupportedReason !== undefined) continue;
+      out.set(envId, get(shell.stateValueAtom(envId)).status);
+    }
+    if (out.size === previousShellSnapshotStatuses.size) {
+      let same = true;
+      for (const [envId, status] of out) {
+        if (previousShellSnapshotStatuses.get(envId) !== status) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return previousShellSnapshotStatuses;
+    }
+    previousShellSnapshotStatuses = out;
+    return out;
+  }).pipe(Atom.withLabel("t3pane:all-shell-snapshot-statuses"));
 
   return {
     discovered,
@@ -470,6 +495,7 @@ export async function createT3ClientRuntime(options: CreateT3RuntimeOptions = {}
       catalog,
       pairRemoteEnvironment,
       allShellSnapshotsAtom,
+      allShellSnapshotStatusesAtom,
       allServerConfigsAtom,
       allConnectionStatesAtom,
       session,

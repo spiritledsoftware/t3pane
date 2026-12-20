@@ -3,6 +3,7 @@ import type { SupervisorConnectionState } from "@t3tools/client-runtime/connecti
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentShellState } from "@t3tools/client-runtime/state/shell";
 import {
   CommandId,
   MessageId,
@@ -34,7 +35,6 @@ import {
   buildOsc52Clipboard,
   buildOscNotification,
   buildOscTitle,
-  formatSurfacePaneTitle,
 } from "../runtime/osc.ts";
 import { useAtom, useDynamicAtom } from "../runtime/solidBridge.ts";
 import type { SurfaceKind } from "../state/appState.ts";
@@ -70,6 +70,11 @@ import {
   resolveSnoozeActionState,
   resolveThreadPullRequestSummary,
 } from "../state/sidebarThreads.ts";
+import {
+  createOscTrackerState,
+  formatThreadOscTitle,
+  stepOscTrackerBatch,
+} from "../state/oscStatus.ts";
 import {
   buildThreadStatusContext,
   isThreadSettled,
@@ -270,9 +275,22 @@ export const T3UiProvider: ParentComponent<{
     return ids[0] ?? null;
   });
 
+  const isNotificationOwner =
+    props.surface.primary &&
+    (props.surface.kind === "single-shell" || props.surface.kind === "thread");
+  const hasShellSnapshotStatusAtom = runtime.atoms.allShellSnapshotStatusesAtom != null;
+
   const shellSnapshotsByEnv = useDynamicAtom<ReadonlyMap<EnvironmentId, OrchestrationV2ShellSnapshot>>(
     runtime.registry,
     () => runtime.atoms.allShellSnapshotsAtom ?? null,
+    new Map(),
+  );
+
+  const shellSnapshotStatusesByEnv = useDynamicAtom<
+    ReadonlyMap<EnvironmentId, EnvironmentShellState["status"]>
+  >(
+    runtime.registry,
+    () => (isNotificationOwner ? (runtime.atoms.allShellSnapshotStatusesAtom ?? null) : null),
     new Map(),
   );
 
@@ -337,7 +355,9 @@ export const T3UiProvider: ParentComponent<{
   });
 
   const threadStatusContext = createMemo<ThreadStatusContext>(() =>
-    buildThreadStatusContext(allThreads()),
+    buildThreadStatusContext(allThreads(), {
+      connectionStatesByEnv: connectionStatesByEnv(),
+    }),
   );
 
   // Hoisted one-shot snooze wake clock shared across SidebarSurface, DetailsSurface, OverlaySurface,
@@ -581,9 +601,7 @@ export const T3UiProvider: ParentComponent<{
     });
   };
 
-  // Dynamic OSC 2 pane titles + OSC 9/777 approval & completion notifications
-  let lastNotifiedRunning = false;
-  let lastNotifiedApproval = false;
+  // Per-pane OSC 2 titles (derived from this pane's active or pinned thread)
   let lastEmittedTitle = "";
   createEffect(() => {
     const tty = props.surface.tty;
@@ -597,54 +615,71 @@ export const T3UiProvider: ParentComponent<{
       return;
     }
 
-    const active = activeThreadShell();
-    const t = active?.thread;
-    const running = Boolean(
-      t &&
-        (t.activeRunId ||
-          t.status === "running" ||
-          t.status === "starting" ||
-          t.status === "preparing"),
-    );
-    const approvalNeeded = Boolean(
-      t?.pendingRuntimeRequest && t.pendingRuntimeRequest.kind !== "user_input",
-    );
-    const userInputNeeded = Boolean(t?.pendingRuntimeRequest?.kind === "user_input");
-    const lastVisitMs = t?.lastVisitedAt ? DateTime.toEpochMillis(t.lastVisitedAt) : 0;
-    const completedMs = t?.latestRunCompletedAt ? DateTime.toEpochMillis(t.latestRunCompletedAt) : 0;
-    const doneUnread = completedMs > lastVisitMs && completedMs > 0;
+    const pinnedEnvId = props.surface.params?.environmentId;
+    const pinnedThreadId = props.surface.params?.threadId;
+    const isPinnedThreadPane =
+      props.surface.kind === "thread" && Boolean(pinnedEnvId && pinnedThreadId);
+    const target = isPinnedThreadPane
+      ? (allThreads().find(
+          (t) => t.environmentId === pinnedEnvId && t.thread.id === pinnedThreadId,
+        ) ?? null)
+      : activeThreadShell();
+    const presented = target
+      ? presentThreadForStatus(target.thread, {
+          environmentId: target.environmentId,
+          context: threadStatusContext(),
+        })
+      : null;
 
-    const nextTitle = formatSurfacePaneTitle({
-      running,
-      approvalNeeded,
-      userInputNeeded,
-      doneUnread,
-      threadTitle: t?.title ?? null,
-      fallbackTitle: props.surface.title,
-    });
+    const nextTitle = formatThreadOscTitle(presented, props.surface.title, snoozeWakeClock());
     if (nextTitle !== lastEmittedTitle) {
       lastEmittedTitle = nextTitle;
       tty.writeRaw(buildOscTitle(nextTitle));
     }
+  });
 
-    const useOsc777 = Boolean(tty.env.GHOSTTY_RESOURCES_DIR || tty.env.VTE_VERSION);
-    if ((approvalNeeded || userInputNeeded) && !lastNotifiedApproval) {
-      tty.writeRaw(
-        buildOscNotification(
-          `${approvalNeeded ? "Approval" : "Input"} needed: ${t?.title ?? "thread"}`,
-          { title: "t3pane", useOsc777 },
-        ),
-      );
-    } else if (lastNotifiedRunning && !running && t) {
-      tty.writeRaw(
-        buildOscNotification(`Turn completed: ${t.title}`, {
-          title: "t3pane",
-          useOsc777,
-        }),
-      );
+  // Single-owner OSC 9/777 desktop notifications across all listed threads.
+  // Only the primary thread or single-shell surface owns notifications so secondary,
+  // pinned, and subagent split panes never double-fire.
+  let oscTrackerState = createOscTrackerState();
+  createEffect(() => {
+    if (!isNotificationOwner) return;
+    const tty = props.surface.tty;
+    if (!tty) return;
+
+    const statuses = shellSnapshotStatusesByEnv();
+    const liveEnvironmentIds = new Set<string>();
+    for (const envId of shellSnapshotsByEnv().keys()) {
+      const status = statuses.get(envId);
+      if (!hasShellSnapshotStatusAtom || status === "live") {
+        liveEnvironmentIds.add(envId);
+      }
     }
-    lastNotifiedRunning = running;
-    lastNotifiedApproval = approvalNeeded || userInputNeeded;
+    if (liveEnvironmentIds.size === 0) return;
+
+    const livePresentedThreads = presentedListedThreads()
+      .filter((entry) => liveEnvironmentIds.has(entry.item.environmentId))
+      .map((entry) => entry.presented);
+
+    const result = stepOscTrackerBatch({
+      state: oscTrackerState,
+      threads: livePresentedThreads,
+      nowMs: snoozeWakeClock(),
+      pruneEnvironmentIds: liveEnvironmentIds,
+    });
+    oscTrackerState = result.nextState;
+
+    if (result.notifications.length > 0) {
+      const useOsc777 = Boolean(tty.env.GHOSTTY_RESOURCES_DIR || tty.env.VTE_VERSION);
+      for (const notification of result.notifications) {
+        tty.writeRaw(
+          buildOscNotification(notification.message, {
+            title: "t3pane",
+            useOsc777,
+          }),
+        );
+      }
+    }
   });
 
   const openExternalUrl = (url: string) => {

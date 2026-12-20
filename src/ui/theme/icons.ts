@@ -16,6 +16,9 @@ export interface TuiIcons {
   readonly snoozed: string;
   readonly guest: string;
   readonly queued: string;
+  readonly connecting: string;
+  readonly reconnecting: string;
+  readonly offline: string;
   readonly pinned: string;
   readonly goal: string;
   readonly unread: string;
@@ -98,6 +101,9 @@ export const UNICODE_ICONS: TuiIcons = {
   snoozed: "◷",
   guest: "◉",
   queued: "◷",
+  connecting: "◌",
+  reconnecting: "↻",
+  offline: "⊘",
   pinned: "★",
   goal: "◎",
   unread: "●",
@@ -179,6 +185,9 @@ export const NERD_FONT_ICONS: TuiIcons = {
   snoozed: "\uf186",      // nf-fa-moon_o
   guest: "\uf007",        // nf-fa-user
   queued: "\uf017",       // nf-fa-clock_o
+  connecting: "\uf1ce",   // nf-fa-circle_o_notch
+  reconnecting: "\uf021", // nf-fa-refresh
+  offline: "\uf127",      // nf-fa-chain_broken
   pinned: "\uf08d",       // nf-fa-thumb_tack
   goal: "\uf140",         // nf-fa-bullseye
   unread: "\uf111",       // nf-fa-circle
