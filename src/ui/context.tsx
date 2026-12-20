@@ -275,6 +275,11 @@ export const T3UiProvider: ParentComponent<{
     return ids[0] ?? null;
   });
 
+  const isNotificationOwner =
+    props.surface.primary &&
+    (props.surface.kind === "single-shell" || props.surface.kind === "thread");
+  const hasShellSnapshotStatusAtom = runtime.atoms.allShellSnapshotStatusesAtom != null;
+
   const shellSnapshotsByEnv = useDynamicAtom<ReadonlyMap<EnvironmentId, OrchestrationV2ShellSnapshot>>(
     runtime.registry,
     () => runtime.atoms.allShellSnapshotsAtom ?? null,
@@ -285,7 +290,7 @@ export const T3UiProvider: ParentComponent<{
     ReadonlyMap<EnvironmentId, EnvironmentShellState["status"]>
   >(
     runtime.registry,
-    () => runtime.atoms.allShellSnapshotStatusesAtom ?? null,
+    () => (isNotificationOwner ? (runtime.atoms.allShellSnapshotStatusesAtom ?? null) : null),
     new Map(),
   );
 
@@ -636,9 +641,6 @@ export const T3UiProvider: ParentComponent<{
   // Single-owner OSC 9/777 desktop notifications across all listed threads.
   // Only the primary thread or single-shell surface owns notifications so secondary,
   // pinned, and subagent split panes never double-fire.
-  const isNotificationOwner =
-    props.surface.primary &&
-    (props.surface.kind === "single-shell" || props.surface.kind === "thread");
   let oscTrackerState = createOscTrackerState();
   createEffect(() => {
     if (!isNotificationOwner) return;
@@ -649,7 +651,7 @@ export const T3UiProvider: ParentComponent<{
     const liveEnvironmentIds = new Set<string>();
     for (const envId of shellSnapshotsByEnv().keys()) {
       const status = statuses.get(envId);
-      if (status === undefined || status === "live") {
+      if (!hasShellSnapshotStatusAtom || status === "live") {
         liveEnvironmentIds.add(envId);
       }
     }

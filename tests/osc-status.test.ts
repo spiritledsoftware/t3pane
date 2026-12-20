@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import {
   EnvironmentId,
   ProjectId,
@@ -20,7 +21,6 @@ import {
   createOscTrackerState,
   deriveThreadOscStatus,
   formatThreadOscTitle,
-  stepOscTracker,
   stepOscTrackerBatch,
 } from "../src/state/oscStatus.ts";
 import {
@@ -32,6 +32,7 @@ import { mountSurface } from "../src/ui/mountSurface.tsx";
 import { UNICODE_ICONS } from "../src/ui/theme/icons.ts";
 
 const ENV_LOCAL = EnvironmentId.make("env-local");
+const ENV_REMOTE = EnvironmentId.make("env-remote");
 const NOW_ISO = "2026-12-20T12:00:00.000Z";
 const NOW_MS = Date.parse(NOW_ISO);
 
@@ -96,7 +97,7 @@ function makeThreadShell(
   };
 }
 
-describe("deriveThreadOscStatus, stepOscTracker & stepOscTrackerBatch", () => {
+describe("deriveThreadOscStatus, formatThreadOscTitle & stepOscTrackerBatch", () => {
   test("does not fire a bogus Turn completed notification when switching from a running thread to an idle or already-done thread", () => {
     const runningThread = presentThreadForStatus(
       makeThreadShell({
@@ -128,38 +129,25 @@ describe("deriveThreadOscStatus, stepOscTracker & stepOscTrackerBatch", () => {
 
     let state = createOscTrackerState();
 
-    // Observe running thread A
-    const r1 = stepOscTracker({
+    // Baseline all threads
+    const r1 = stepOscTrackerBatch({
       state,
-      thread: runningThread,
-      fallbackTitle: "Thread",
+      threads: [runningThread, idleThread, alreadyDoneThread],
       nowMs: NOW_MS,
     });
     state = r1.nextState;
-    expect(r1.title).toBe("⠋ Build pipeline — t3pane");
-    expect(r1.notification).toBeNull();
+    expect(r1.notifications).toEqual([]);
+    expect(formatThreadOscTitle(runningThread, "Thread", NOW_MS)).toBe("⠋ Build pipeline — t3pane");
+    expect(formatThreadOscTitle(idleThread, "Thread", NOW_MS)).toBe("Docs cleanup — t3pane");
+    expect(formatThreadOscTitle(alreadyDoneThread, "Thread", NOW_MS)).toBe("✓ Already finished — t3pane");
 
-    // Switch to idle thread B: must NOT fire Turn completed
-    const r2 = stepOscTracker({
+    // Subsequent tick with same states: zero notifications
+    const r2 = stepOscTrackerBatch({
       state,
-      thread: idleThread,
-      fallbackTitle: "Thread",
+      threads: [runningThread, idleThread, alreadyDoneThread],
       nowMs: NOW_MS,
     });
-    state = r2.nextState;
-    expect(r2.title).toBe("Docs cleanup — t3pane");
-    expect(r2.notification).toBeNull();
-
-    // Switch to already-done thread C: shows ✓ title, must NOT fire Turn completed
-    const r3 = stepOscTracker({
-      state,
-      thread: alreadyDoneThread,
-      fallbackTitle: "Thread",
-      nowMs: NOW_MS,
-    });
-    state = r3.nextState;
-    expect(r3.title).toBe("✓ Already finished — t3pane");
-    expect(r3.notification).toBeNull();
+    expect(r2.notifications).toEqual([]);
   });
 
   test("preserves completion notification across Working -> Waiting -> Done and deduplicates snapshots", () => {
@@ -200,30 +188,29 @@ describe("deriveThreadOscStatus, stepOscTracker & stepOscTrackerBatch", () => {
     let state = createOscTrackerState();
 
     // Working
-    const s1 = stepOscTracker({ state, thread: working, fallbackTitle: "Thread", nowMs: NOW_MS });
+    const s1 = stepOscTrackerBatch({ state, threads: [working], nowMs: NOW_MS });
     state = s1.nextState;
-    expect(s1.title).toBe("⠋ Refactor tests — t3pane");
-    expect(s1.notification).toBeNull();
+    expect(formatThreadOscTitle(working, "Thread", NOW_MS)).toBe("⠋ Refactor tests — t3pane");
+    expect(s1.notifications).toEqual([]);
 
     // Waiting (subagent still running): no ✓ title, no premature Turn completed
-    const s2 = stepOscTracker({ state, thread: waiting, fallbackTitle: "Thread", nowMs: NOW_MS });
+    const s2 = stepOscTrackerBatch({ state, threads: [waiting], nowMs: NOW_MS });
     state = s2.nextState;
-    expect(s2.title).toBe("Refactor tests — t3pane");
-    expect(s2.notification).toBeNull();
+    expect(formatThreadOscTitle(waiting, "Thread", NOW_MS)).toBe("Refactor tests — t3pane");
+    expect(s2.notifications).toEqual([]);
 
     // Done (subagent cleared): shows ✓ title and fires Turn completed once
-    const s3 = stepOscTracker({ state, thread: done, fallbackTitle: "Thread", nowMs: NOW_MS });
+    const s3 = stepOscTrackerBatch({ state, threads: [done], nowMs: NOW_MS });
     state = s3.nextState;
-    expect(s3.title).toBe("✓ Refactor tests — t3pane");
-    expect(s3.notification).toEqual({
-      kind: "completed",
-      message: "Turn completed: Refactor tests",
-    });
+    expect(formatThreadOscTitle(done, "Thread", NOW_MS)).toBe("✓ Refactor tests — t3pane");
+    expect(s3.notifications).toEqual([
+      { kind: "completed", message: "Turn completed: Refactor tests" },
+    ]);
 
     // Repeated Done snapshot: deduplicated, no second notification
-    const s4 = stepOscTracker({ state, thread: done, fallbackTitle: "Thread", nowMs: NOW_MS });
+    const s4 = stepOscTrackerBatch({ state, threads: [done], nowMs: NOW_MS });
     state = s4.nextState;
-    expect(s4.notification).toBeNull();
+    expect(s4.notifications).toEqual([]);
 
     // Subsequent run on the same thread notifies again once it completes
     const run2Working = presentThreadForStatus(
@@ -248,12 +235,11 @@ describe("deriveThreadOscStatus, stepOscTracker & stepOscTrackerBatch", () => {
       }),
       { environmentId: ENV_LOCAL },
     );
-    state = stepOscTracker({ state, thread: run2Working, fallbackTitle: "Thread", nowMs: NOW_MS }).nextState;
-    const s5 = stepOscTracker({ state, thread: run2Done, fallbackTitle: "Thread", nowMs: NOW_MS });
-    expect(s5.notification).toEqual({
-      kind: "completed",
-      message: "Turn completed: Refactor tests",
-    });
+    state = stepOscTrackerBatch({ state, threads: [run2Working], nowMs: NOW_MS }).nextState;
+    const s5 = stepOscTrackerBatch({ state, threads: [run2Done], nowMs: NOW_MS });
+    expect(s5.notifications).toEqual([
+      { kind: "completed", message: "Turn completed: Refactor tests" },
+    ]);
   });
 
   test("suppresses notifications on first sighting for pending approval/input, notifies back-to-back request IDs, and notifies completion once answered", () => {
@@ -304,30 +290,30 @@ describe("deriveThreadOscStatus, stepOscTracker & stepOscTrackerBatch", () => {
     let state = createOscTrackerState();
 
     // First sighting of pending approval establishes baseline without notifying, while showing title
-    const r1 = stepOscTracker({ state, thread: approval1, fallbackTitle: "Thread", nowMs: NOW_MS });
+    const r1 = stepOscTrackerBatch({ state, threads: [approval1], nowMs: NOW_MS });
     state = r1.nextState;
-    expect(r1.title).toBe("? Approval needed — Deploy prod · t3pane");
-    expect(r1.notification).toBeNull();
+    expect(formatThreadOscTitle(approval1, "Thread", NOW_MS)).toBe(
+      "? Approval needed — Deploy prod · t3pane",
+    );
+    expect(r1.notifications).toEqual([]);
 
     // Same request ID on next tick: still no notification
-    const r1Dup = stepOscTracker({ state, thread: approval1, fallbackTitle: "Thread", nowMs: NOW_MS });
+    const r1Dup = stepOscTrackerBatch({ state, threads: [approval1], nowMs: NOW_MS });
     state = r1Dup.nextState;
-    expect(r1Dup.notification).toBeNull();
+    expect(r1Dup.notifications).toEqual([]);
 
     // Back-to-back approval with a NEW request ID notifies!
-    const r2 = stepOscTracker({ state, thread: approval2, fallbackTitle: "Thread", nowMs: NOW_MS });
+    const r2 = stepOscTrackerBatch({ state, threads: [approval2], nowMs: NOW_MS });
     state = r2.nextState;
-    expect(r2.notification).toEqual({
-      kind: "approval",
-      message: "Approval needed: Deploy prod",
-    });
+    expect(r2.notifications).toEqual([
+      { kind: "approval", message: "Approval needed: Deploy prod" },
+    ]);
 
     // Answering the approval and completing notifies Turn completed (inProgress preserved from baseline)
-    const r3 = stepOscTracker({ state, thread: done, fallbackTitle: "Thread", nowMs: NOW_MS });
-    expect(r3.notification).toEqual({
-      kind: "completed",
-      message: "Turn completed: Deploy prod",
-    });
+    const r3 = stepOscTrackerBatch({ state, threads: [done], nowMs: NOW_MS });
+    expect(r3.notifications).toEqual([
+      { kind: "completed", message: "Turn completed: Deploy prod" },
+    ]);
   });
 
   test("excludes auth_refresh and dynamic_tool_call (root and subagent) from Approval needed badges, titles, and notifications", () => {
@@ -346,22 +332,23 @@ describe("deriveThreadOscStatus, stepOscTracker & stepOscTrackerBatch", () => {
       });
       const thread = presentThreadForStatus(raw, { environmentId: ENV_LOCAL });
 
-      expect(resolveThreadStatusBadge(raw, UNICODE_ICONS, { environmentId: ENV_LOCAL, nowMs: NOW_MS }).kind).toBe("working");
+      expect(
+        resolveThreadStatusBadge(raw, UNICODE_ICONS, { environmentId: ENV_LOCAL, nowMs: NOW_MS }).kind,
+      ).toBe("working");
 
       const status = deriveThreadOscStatus(thread, NOW_MS);
       expect(status.approvalNeeded).toBe(false);
       expect(status.running).toBe(true);
 
       let state = createOscTrackerState();
-      // Prime as idle, then transition to running + request
       const idle = presentThreadForStatus(
         makeThreadShell({ title: "Background auth", status: "completed" }),
         { environmentId: ENV_LOCAL },
       );
-      state = stepOscTracker({ state, thread: idle, fallbackTitle: "Thread", nowMs: NOW_MS }).nextState;
-      const res = stepOscTracker({ state, thread, fallbackTitle: "Thread", nowMs: NOW_MS });
-      expect(res.title).toBe("⠋ Background auth — t3pane");
-      expect(res.notification).toBeNull();
+      state = stepOscTrackerBatch({ state, threads: [idle], nowMs: NOW_MS }).nextState;
+      const res = stepOscTrackerBatch({ state, threads: [thread], nowMs: NOW_MS });
+      expect(formatThreadOscTitle(thread, "Thread", NOW_MS)).toBe("⠋ Background auth — t3pane");
+      expect(res.notifications).toEqual([]);
     }
 
     // Subagent auth_refresh and dynamic_tool_call also do not roll up as approvals
@@ -401,15 +388,14 @@ describe("deriveThreadOscStatus, stepOscTracker & stepOscTrackerBatch", () => {
         environmentId: ENV_LOCAL,
         context: ctx,
       });
-      const res = stepOscTracker({
+      expect(deriveThreadOscStatus(presentedParent, NOW_MS).approvalNeeded).toBe(false);
+      expect(formatThreadOscTitle(presentedParent, "Thread", NOW_MS)).toBe("Coordinator — t3pane");
+      const res = stepOscTrackerBatch({
         state: createOscTrackerState(),
-        thread: presentedParent,
-        fallbackTitle: "Thread",
+        threads: [presentedParent],
         nowMs: NOW_MS,
       });
-      expect(res.status?.approvalNeeded).toBe(false);
-      expect(res.title).toBe("Coordinator — t3pane");
-      expect(res.notification).toBeNull();
+      expect(res.notifications).toEqual([]);
     }
   });
 
@@ -461,10 +447,9 @@ describe("deriveThreadOscStatus, stepOscTracker & stepOscTrackerBatch", () => {
       { environmentId: ENV_LOCAL, thread: childRunning },
     ]);
     let state = createOscTrackerState();
-    state = stepOscTracker({
+    state = stepOscTrackerBatch({
       state,
-      thread: presentThreadForStatus(baseParent, { environmentId: ENV_LOCAL, context: baselineCtx }),
-      fallbackTitle: "Thread",
+      threads: [presentThreadForStatus(baseParent, { environmentId: ENV_LOCAL, context: baselineCtx })],
       nowMs: NOW_MS,
     }).nextState;
 
@@ -477,27 +462,18 @@ describe("deriveThreadOscStatus, stepOscTracker & stepOscTrackerBatch", () => {
       environmentId: ENV_LOCAL,
       context: approvalCtx,
     });
-    const r1 = stepOscTracker({
-      state,
-      thread: presentedApproval,
-      fallbackTitle: "Thread",
-      nowMs: NOW_MS,
-    });
+    const r1 = stepOscTrackerBatch({ state, threads: [presentedApproval], nowMs: NOW_MS });
     state = r1.nextState;
-    expect(r1.title).toBe("? Approval needed — Deploy service · t3pane");
-    expect(r1.notification).toEqual({
-      kind: "approval",
-      message: "Approval needed: Deploy service",
-    });
+    expect(formatThreadOscTitle(presentedApproval, "Thread", NOW_MS)).toBe(
+      "? Approval needed — Deploy service · t3pane",
+    );
+    expect(r1.notifications).toEqual([
+      { kind: "approval", message: "Approval needed: Deploy service" },
+    ]);
 
     // Deduplicates repeated snapshots for the same pending approval
-    const r1Dup = stepOscTracker({
-      state,
-      thread: presentedApproval,
-      fallbackTitle: "Thread",
-      nowMs: NOW_MS,
-    });
-    expect(r1Dup.notification).toBeNull();
+    const r1Dup = stepOscTrackerBatch({ state, threads: [presentedApproval], nowMs: NOW_MS });
+    expect(r1Dup.notifications).toEqual([]);
 
     // Transition to rolled-up subagent user_input
     const inputCtx = buildThreadStatusContext([
@@ -508,18 +484,14 @@ describe("deriveThreadOscStatus, stepOscTracker & stepOscTrackerBatch", () => {
       environmentId: ENV_LOCAL,
       context: inputCtx,
     });
-    const r2 = stepOscTracker({
-      state,
-      thread: presentedInput,
-      fallbackTitle: "Thread",
-      nowMs: NOW_MS,
-    });
+    const r2 = stepOscTrackerBatch({ state, threads: [presentedInput], nowMs: NOW_MS });
     state = r2.nextState;
-    expect(r2.title).toBe("? Input needed — Deploy service · t3pane");
-    expect(r2.notification).toEqual({
-      kind: "input",
-      message: "Input needed: Deploy service",
-    });
+    expect(formatThreadOscTitle(presentedInput, "Thread", NOW_MS)).toBe(
+      "? Input needed — Deploy service · t3pane",
+    );
+    expect(r2.notifications).toEqual([
+      { kind: "input", message: "Input needed: Deploy service" },
+    ]);
 
     // needsUserAction background wait triggers Input needed on transition
     const oauthId = ThreadId.make("thread-user-action");
@@ -544,13 +516,14 @@ describe("deriveThreadOscStatus, stepOscTracker & stepOscTrackerBatch", () => {
       }),
       { environmentId: ENV_LOCAL },
     );
-    state = stepOscTracker({ state, thread: oauthRunning, fallbackTitle: "Thread", nowMs: NOW_MS }).nextState;
-    const r3 = stepOscTracker({ state, thread: oauthAction, fallbackTitle: "Thread", nowMs: NOW_MS });
-    expect(r3.title).toBe("? Input needed — Complete OAuth · t3pane");
-    expect(r3.notification).toEqual({
-      kind: "input",
-      message: "Input needed: Complete OAuth",
-    });
+    state = stepOscTrackerBatch({ state, threads: [oauthRunning], nowMs: NOW_MS }).nextState;
+    const r3 = stepOscTrackerBatch({ state, threads: [oauthAction], nowMs: NOW_MS });
+    expect(formatThreadOscTitle(oauthAction, "Thread", NOW_MS)).toBe(
+      "? Input needed — Complete OAuth · t3pane",
+    );
+    expect(r3.notifications).toEqual([
+      { kind: "input", message: "Input needed: Complete OAuth" },
+    ]);
   });
 
   test("suppresses unread checkmark titles and Turn completed notifications on unvisited, interrupted, cancelled, stop-requested, quiet, snoozed, and background-waiting threads", () => {
@@ -603,12 +576,99 @@ describe("deriveThreadOscStatus, stepOscTracker & stepOscTrackerBatch", () => {
       );
 
       let state = createOscTrackerState();
-      state = stepOscTracker({ state, thread: running, fallbackTitle: "Thread", nowMs: NOW_MS }).nextState;
-      const res = stepOscTracker({ state, thread: settled, fallbackTitle: "Thread", nowMs: NOW_MS });
-      expect(res.title).toBe(`Task ${c.name} — t3pane`);
-      expect(res.title.startsWith("✓")).toBe(false);
-      expect(res.notification).toBeNull();
+      state = stepOscTrackerBatch({ state, threads: [running], nowMs: NOW_MS }).nextState;
+      const res = stepOscTrackerBatch({ state, threads: [settled], nowMs: NOW_MS });
+      const title = formatThreadOscTitle(settled, "Thread", NOW_MS);
+      expect(title).toBe(`Task ${c.name} — t3pane`);
+      expect(title.startsWith("✓")).toBe(false);
+      expect(res.notifications).toEqual([]);
     }
+  });
+
+  test("records completedKey on silenced/snoozed states so re-entering and exiting waiting without a new run does not fire a spurious Turn completed", () => {
+    const id = ThreadId.make("thread-snoozed-reenter");
+    const snoozed = presentThreadForStatus(
+      makeThreadShell({
+        id,
+        title: "Snoozed task",
+        status: "completed",
+        snoozedAt: DateTime.makeUnsafe("2026-12-20T11:50:00.000Z"),
+        snoozedUntil: DateTime.makeUnsafe("2026-12-20T13:00:00.000Z"),
+      }),
+      { environmentId: ENV_LOCAL },
+    );
+    const waitingSameRun = presentThreadForStatus(
+      makeThreadShell({
+        id,
+        title: "Snoozed task",
+        status: "completed",
+        pendingBackgroundTasks: [{ taskId: "bg-1", kind: "background_task" }],
+      }),
+      { environmentId: ENV_LOCAL },
+    );
+    const doneSameRun = presentThreadForStatus(
+      makeThreadShell({
+        id,
+        title: "Snoozed task",
+        status: "completed",
+        pendingBackgroundTasks: [],
+      }),
+      { environmentId: ENV_LOCAL },
+    );
+
+    let state = createOscTrackerState();
+    state = stepOscTrackerBatch({ state, threads: [snoozed], nowMs: NOW_MS }).nextState;
+    state = stepOscTrackerBatch({ state, threads: [waitingSameRun], nowMs: NOW_MS }).nextState;
+    const res = stepOscTrackerBatch({ state, threads: [doneSameRun], nowMs: NOW_MS });
+    expect(res.notifications).toEqual([]);
+  });
+
+  test("pruneEnvironmentIds removes missing threads from live environments while retaining entries from non-live environments", () => {
+    const localA = presentThreadForStatus(
+      makeThreadShell({ id: ThreadId.make("local-a"), title: "Local A" }),
+      { environmentId: ENV_LOCAL },
+    );
+    const localB = presentThreadForStatus(
+      makeThreadShell({ id: ThreadId.make("local-b"), title: "Local B" }),
+      { environmentId: ENV_LOCAL },
+    );
+    const remoteA = presentThreadForStatus(
+      makeThreadShell({
+        id: ThreadId.make("remote-a"),
+        title: "Remote A",
+        status: "running",
+        activeRunId: RunId.make("run-r"),
+        activityRunStatus: "running",
+      }),
+      { environmentId: ENV_REMOTE },
+    );
+
+    let state = createOscTrackerState();
+    state = stepOscTrackerBatch({
+      state,
+      threads: [localA, localB, remoteA],
+      nowMs: NOW_MS,
+      pruneEnvironmentIds: new Set([ENV_LOCAL, ENV_REMOTE]),
+    }).nextState;
+
+    const keyLocalA = threadKey({ environmentId: ENV_LOCAL, threadId: localA.id });
+    const keyLocalB = threadKey({ environmentId: ENV_LOCAL, threadId: localB.id });
+    const keyRemoteA = threadKey({ environmentId: ENV_REMOTE, threadId: remoteA.id });
+    expect(state.byThreadKey.has(keyLocalA)).toBe(true);
+    expect(state.byThreadKey.has(keyLocalB)).toBe(true);
+    expect(state.byThreadKey.has(keyRemoteA)).toBe(true);
+
+    // localB disappears from live ENV_LOCAL, while ENV_REMOTE is non-live (excluded from pruneEnvironmentIds)
+    state = stepOscTrackerBatch({
+      state,
+      threads: [localA],
+      nowMs: NOW_MS,
+      pruneEnvironmentIds: new Set([ENV_LOCAL]),
+    }).nextState;
+
+    expect(state.byThreadKey.has(keyLocalA)).toBe(true);
+    expect(state.byThreadKey.has(keyLocalB)).toBe(false);
+    expect(state.byThreadKey.has(keyRemoteA)).toBe(true);
   });
 
   test("stepOscTrackerBatch notifies immediately when an unselected background thread transitions Working -> Waiting -> Done and avoids duplicates on switch", () => {

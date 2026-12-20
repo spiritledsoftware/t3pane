@@ -1,4 +1,4 @@
-import { threadKey } from "@t3tools/client-runtime/state/entities";
+import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { hasUnseenCompletion } from "@t3tools/client-runtime/state/thread-status";
 import { formatSurfacePaneTitle } from "../runtime/osc.ts";
@@ -35,20 +35,6 @@ export interface OscNotificationEvent {
   readonly message: string;
 }
 
-export interface StepOscTrackerInput {
-  readonly state: OscTrackerState;
-  readonly thread: EnvironmentThreadShell | null;
-  readonly fallbackTitle: string;
-  readonly nowMs?: number;
-}
-
-export interface StepOscTrackerResult {
-  readonly nextState: OscTrackerState;
-  readonly title: string;
-  readonly notification: OscNotificationEvent | null;
-  readonly status: ThreadOscStatus | null;
-}
-
 export interface StepOscTrackerBatchInput {
   readonly state: OscTrackerState;
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
@@ -83,20 +69,27 @@ function resolveAttentionKey(
   attentionKind: OscAttentionKind,
 ): string {
   const req = shell.source.pendingRuntimeRequest;
-  if (req && req.kind !== "auth_refresh" && req.kind !== "dynamic_tool_call") {
-    return `${attentionKind}:${req.id}`;
+  if (attentionKind === "approval") {
+    if (shell.hasPendingApprovals) {
+      return `approval:${req?.id ?? ""}`;
+    }
+    return "approval:subagent";
   }
-  if (shell.pendingUserInputAt) {
-    return `${attentionKind}:user-action:${shell.pendingUserInputAt}`;
+
+  if (shell.hasPendingUserInput) {
+    if (req?.kind === "user_input") {
+      return `input:${req.id}`;
+    }
+    if (shell.pendingUserInputAt) {
+      return `input:user-action:${shell.pendingUserInputAt}`;
+    }
+    const userActionTask = shell.pendingBackgroundTasks.find((t) => t.needsUserAction === true);
+    if (userActionTask) {
+      return `input:task:${userActionTask.taskId}`;
+    }
+    return "input:";
   }
-  const userActionTask = shell.pendingBackgroundTasks.find((t) => t.needsUserAction === true);
-  if (userActionTask) {
-    return `${attentionKind}:task:${userActionTask.taskId}`;
-  }
-  if (shell.pendingSubagentRequest !== null) {
-    return `${attentionKind}:subagent:${shell.pendingSubagentRequest}`;
-  }
-  return `${attentionKind}:`;
+  return "input:subagent";
 }
 
 /**
@@ -178,11 +171,13 @@ function transitionThreadOscState(
 
   // First sighting establishes baseline without firing notifications (matching
   // ThreadNotificationCoordinator.logic.ts:95-99). Record inProgress for both active
-  // work and pending attention so answering a request and completing still notifies.
+  // work and pending attention so answering a request and completing still notifies,
+  // and record completedKey for any non-in-progress state so silenced/old completions
+  // never fire later without a new run.
   if (prev === undefined) {
     const baselineInProgress = isInProgressKind(status.kind) || nextAttentionKind !== null;
     const baselineCompletedKey =
-      status.kind === "done" && status.completedKey !== null ? status.completedKey : null;
+      !baselineInProgress && status.completedKey !== null ? status.completedKey : null;
     return {
       next: {
         inProgress: baselineInProgress,
@@ -219,6 +214,8 @@ function transitionThreadOscState(
         kind: "completed",
         message: `Turn completed: ${threadLabel}`,
       };
+    }
+    if (status.completedKey !== null) {
       nextLastNotifiedCompletedKey = status.completedKey;
     }
     nextInProgress = false;
@@ -231,54 +228,6 @@ function transitionThreadOscState(
       lastNotifiedCompletedKey: nextLastNotifiedCompletedKey,
     },
     notification,
-  };
-}
-
-/**
- * Pure per-thread OSC title & notification state transition for a single thread.
- */
-export function stepOscTracker(input: StepOscTrackerInput): StepOscTrackerResult {
-  const { state, thread, fallbackTitle, nowMs } = input;
-  if (!thread) {
-    return {
-      nextState: state,
-      title: formatThreadOscTitle(null, fallbackTitle, nowMs),
-      notification: null,
-      status: null,
-    };
-  }
-
-  const status = deriveThreadOscStatus(thread, nowMs);
-  const title = formatSurfacePaneTitle({
-    running: status.running,
-    approvalNeeded: status.approvalNeeded,
-    userInputNeeded: status.userInputNeeded,
-    doneUnread: status.doneUnread,
-    threadTitle: thread.title,
-    fallbackTitle,
-  });
-
-  const key = threadKey({ environmentId: thread.environmentId, threadId: thread.id });
-  const prev = state.byThreadKey.get(key);
-  const { next, notification } = transitionThreadOscState(prev, thread, status);
-
-  const unchanged =
-    prev !== undefined &&
-    prev.inProgress === next.inProgress &&
-    prev.attentionKey === next.attentionKey &&
-    prev.lastNotifiedCompletedKey === next.lastNotifiedCompletedKey;
-
-  if (unchanged) {
-    return { nextState: state, title, notification, status };
-  }
-
-  const nextMap = new Map(state.byThreadKey);
-  nextMap.set(key, next);
-  return {
-    nextState: { byThreadKey: nextMap },
-    title,
-    notification,
-    status,
   };
 }
 
@@ -316,9 +265,7 @@ export function stepOscTrackerBatch(input: StepOscTrackerBatchInput): StepOscTra
   if (pruneEnvironmentIds && seenKeys) {
     for (const key of state.byThreadKey.keys()) {
       if (seenKeys.has(key)) continue;
-      const sep = key.indexOf(":");
-      const envId = sep >= 0 ? key.slice(0, sep) : "";
-      if (pruneEnvironmentIds.has(envId)) {
+      if (pruneEnvironmentIds.has(parseThreadKey(key).environmentId)) {
         nextMap ??= new Map(state.byThreadKey);
         nextMap.delete(key);
       }

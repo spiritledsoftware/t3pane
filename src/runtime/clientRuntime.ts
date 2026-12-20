@@ -461,6 +461,10 @@ export async function createT3ClientRuntime(options: CreateT3RuntimeOptions = {}
     return out;
   }).pipe(Atom.withLabel("t3pane:all-connection-states"));
 
+  let previousShellSnapshotStatuses: ReadonlyMap<
+    EnvironmentId,
+    EnvironmentShellState["status"]
+  > = new Map();
   const allShellSnapshotStatusesAtom = Atom.make((get) => {
     const cat = get(catalog.catalogValueAtom);
     const out = new Map<EnvironmentId, EnvironmentShellState["status"]>();
@@ -468,6 +472,17 @@ export async function createT3ClientRuntime(options: CreateT3RuntimeOptions = {}
       if (!entry.enabled || entry.unsupportedReason !== undefined) continue;
       out.set(envId, get(shell.stateValueAtom(envId)).status);
     }
+    if (out.size === previousShellSnapshotStatuses.size) {
+      let same = true;
+      for (const [envId, status] of out) {
+        if (previousShellSnapshotStatuses.get(envId) !== status) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return previousShellSnapshotStatuses;
+    }
+    previousShellSnapshotStatuses = out;
     return out;
   }).pipe(Atom.withLabel("t3pane:all-shell-snapshot-statuses"));
 
