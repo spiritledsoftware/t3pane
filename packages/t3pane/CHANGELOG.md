@@ -1,5 +1,11 @@
 # t3pane
 
+## 0.4.0
+
+### Minor Changes
+
+- [#68](https://github.com/spiritledsoftware/t3pane/pull/68) [`be178d0`](https://github.com/spiritledsoftware/t3pane/commit/be178d0ddb4c07f83f4cd80b61d693948bce6d12) Thanks [@ian-pascoe](https://github.com/ian-pascoe)! - Add first-class Tern v1 (`stencil.so/tern`) pane provider with auto-detection, `--mux tern`, direct daemon protobuf IPC for atomic splits/ratios/focus/close, native Tern login shell splits, and the `mux.tern` keybinding context key.
+
 ## 0.3.0
 
 ### Minor Changes
