@@ -91,9 +91,13 @@ function isProviderUsableForProject(
     : true;
 }
 
+function isProviderSelectable(provider: ServerProvider): boolean {
+  return provider.installed !== false && isProviderAvailable(provider);
+}
+
 function isProviderHealthy(provider: ServerProvider): boolean {
   return (
-    isProviderAvailable(provider) &&
+    isProviderSelectable(provider) &&
     provider.status !== "error" &&
     provider.auth?.status !== "unauthenticated"
   );
@@ -287,7 +291,7 @@ export function resolveDefaultNewThreadModelSelection(
     );
     const provider =
       usableProviders.find(isProviderHealthy) ??
-      usableProviders.find((entry) => isProviderAvailable(entry) && entry.status !== "error") ??
+      usableProviders.find((entry) => isProviderSelectable(entry) && entry.status !== "error") ??
       usableProviders[0];
     const model = provider ? defaultModelForProvider(provider) : null;
     if (provider && model) {

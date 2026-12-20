@@ -236,7 +236,7 @@ describe("newThreadDefaults pure helpers", () => {
         CODEX,
         "codex",
         [{ slug: "gpt-5.4", name: "GPT-5.4", isDefault: true }],
-        { installed: false, auth: { status: "unauthenticated" } } as Partial<ServerProvider>,
+        { installed: false } as Partial<ServerProvider>,
       ),
       makeProvider(
         CLAUDE,
