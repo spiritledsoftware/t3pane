@@ -1,4 +1,5 @@
 import type { CliRenderer } from "@opentui/core";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import fs from "node:fs";
 import type net from "node:net";
 import os from "node:os";
@@ -492,6 +493,25 @@ export class SurfaceManager {
         return null;
       }
       if (kind === "thread") {
+        if (options?.params?.environmentId && options?.params?.threadId) {
+          const envId = EnvironmentId.make(options.params.environmentId);
+          const threadId = ThreadId.make(options.params.threadId);
+          const viaEnvironmentId = options.params.viaEnvironmentId
+            ? EnvironmentId.make(options.params.viaEnvironmentId)
+            : undefined;
+          this.appState.selectThread(
+            envId,
+            threadId,
+            true,
+            viaEnvironmentId === undefined,
+            viaEnvironmentId
+              ? {
+                  viaEnvironmentId,
+                  ...(options.params.linkedLabel ? { label: options.params.linkedLabel } : {}),
+                }
+              : undefined,
+          );
+        }
         this.appState.setSingleMainView("thread");
         this.appState.setFocusedRegion("main");
         return null;

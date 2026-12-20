@@ -187,6 +187,8 @@ function savePreferences(prefs: PersistedPreferences): void {
 export interface ActiveThreadSelection {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  readonly viaEnvironmentId?: EnvironmentId;
+  readonly linkedLabel?: string;
 }
 
 export interface LocalDraftThread {
@@ -558,25 +560,38 @@ export function createAppState() {
     threadId: ThreadId,
     recordHistory = true,
     recordRecent = true,
+    linked?: { readonly viaEnvironmentId: EnvironmentId; readonly label?: string },
   ) => {
     const prev = activeThread();
     const switched =
-      prev === null || prev.environmentId !== environmentId || prev.threadId !== threadId;
+      prev === null ||
+      prev.environmentId !== environmentId ||
+      prev.threadId !== threadId ||
+      prev.viaEnvironmentId !== linked?.viaEnvironmentId;
     batch(() => {
       closeDetailsPopover();
-      setActiveEnvironmentId(environmentId);
+      setActiveEnvironmentId(linked ? linked.viaEnvironmentId : environmentId);
       setActiveDraft(null);
-      setActiveThread({ environmentId, threadId });
+      setActiveThread({
+        environmentId,
+        threadId,
+        ...(linked
+          ? {
+              viaEnvironmentId: linked.viaEnvironmentId,
+              ...(linked.label ? { linkedLabel: linked.label } : {}),
+            }
+          : {}),
+      });
       setSingleMainView("thread");
       if (switched) {
         clearComposerModelSelection();
         setBaseBranchRaw(null);
         setWorkspaceModeExplicit(false);
       }
-      if (recordHistory) {
+      if (recordHistory && !linked) {
         pushHistory({ kind: "thread", environmentId, threadId });
       }
-      if (recordRecent) {
+      if (recordRecent && !linked) {
         recordRecentThread(environmentId, threadId);
       }
     });

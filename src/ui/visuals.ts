@@ -134,7 +134,7 @@ export function buildContextMeter(
   usedPercentage: number | null,
   barWidth = 5,
 ): ContextMeterModel | null {
-  if (!Number.isFinite(usedTokens) || usedTokens <= 0) return null;
+  if (!Number.isFinite(usedTokens) || usedTokens < 0) return null;
   const pct =
     usedPercentage !== null && Number.isFinite(usedPercentage)
       ? Math.max(0, Math.min(100, Math.round(usedPercentage)))

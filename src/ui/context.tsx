@@ -1,4 +1,5 @@
 import { useRenderer, useTerminalDimensions } from "@opentui/solid";
+import type { SupervisorConnectionState } from "@t3tools/client-runtime/connection";
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
@@ -164,6 +165,7 @@ export interface T3UiContextValue extends SurfaceManagerContext {
   readonly primaryEnvId: Accessor<EnvironmentId | null>;
   readonly activeServerConfig: Accessor<ServerConfig | null>;
   readonly serverConfigsByEnv: Accessor<ReadonlyMap<EnvironmentId, ServerConfig>>;
+  readonly connectionStatesByEnv: Accessor<ReadonlyMap<EnvironmentId, SupervisorConnectionState>>;
   readonly shellSnapshotsByEnv: Accessor<ReadonlyMap<EnvironmentId, OrchestrationV2ShellSnapshot>>;
   readonly activeShellSnapshot: Accessor<OrchestrationV2ShellSnapshot | null>;
   readonly allProjects: Accessor<ReadonlyArray<ScopedProject>>;
@@ -255,6 +257,14 @@ export const T3UiProvider: ParentComponent<{
   const serverConfigsByEnv = useDynamicAtom<ReadonlyMap<EnvironmentId, ServerConfig>>(
     runtime.registry,
     () => runtime.atoms.allServerConfigsAtom ?? null,
+    new Map(),
+  );
+
+  const connectionStatesByEnv = useDynamicAtom<
+    ReadonlyMap<EnvironmentId, SupervisorConnectionState>
+  >(
+    runtime.registry,
+    () => runtime.atoms.allConnectionStatesAtom ?? null,
     new Map(),
   );
 
@@ -1858,6 +1868,7 @@ export const T3UiProvider: ParentComponent<{
     primaryEnvId,
     activeServerConfig,
     serverConfigsByEnv,
+    connectionStatesByEnv,
     shellSnapshotsByEnv,
     activeShellSnapshot,
     allProjects,

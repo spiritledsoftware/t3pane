@@ -1,8 +1,78 @@
-import type { OrchestrationV2ThreadProjection, OrchestrationV2TurnItem } from "@t3tools/contracts";
+import { isActiveSubagentStatus } from "@t3tools/client-runtime/state/subagentRuntime";
+import {
+  normalizeSubagentStatus,
+  reconcileProjectedSubagentWithShell,
+  subagentThreadTarget,
+  type SubagentShellTimingSource,
+  type SubagentThreadTarget,
+} from "@t3tools/client-runtime/state/thread-subagents";
+import {
+  canForkFromRun,
+  canForkProjectedAssistantItem,
+} from "@t3tools/client-runtime/state/thread-workflows";
+import {
+  turnItemIsWithdrawnReply,
+  turnItemIsWorkspacePreparation,
+} from "@t3tools/client-runtime/state/turn-item-presentation";
+import {
+  isOrchestrationV2WorkActive,
+  orchestrationV2SubagentDisplayStatus,
+  type EnvironmentId,
+  type OrchestrationV2Subagent,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2TurnItem,
+  type OrchestrationV2TurnItemStatus,
+} from "@t3tools/contracts";
+import { questionAnswerEntries } from "@t3tools/shared/questionAnswers";
 import type { TuiIcons } from "../theme/icons.ts";
 import { truncateText } from "../context.tsx";
 
 export type ProjectedVisibleItem = OrchestrationV2ThreadProjection["visibleTurnItems"][number];
+
+/**
+ * Filter out internal projection items before grouping or rendering, matching
+ * T3 Code's `deriveTimelineEntriesFromVisibleTurnItems` in `session-logic.ts`
+ * (while preserving `checkpoint` items which `t3pane` renders inline).
+ */
+export function filterVisibleTimelineItems(
+  items: ReadonlyArray<ProjectedVisibleItem>,
+): ProjectedVisibleItem[] {
+  // An answer that started a later run stays a normal message at that run's position.
+  const foldedAnswerRunIdByMessageId = new Map<string, OrchestrationV2TurnItem["runId"]>(
+    items.flatMap(({ item }) =>
+      item.type === "user_input_request" && item.questionAnswer
+        ? [[`async-answer:${item.questionAnswer.requestId}`, item.runId] as const]
+        : [],
+    ),
+  );
+
+  const out: ProjectedVisibleItem[] = [];
+  for (const entry of items) {
+    const { item } = entry;
+    if (turnItemIsWorkspacePreparation(item) && !item.deferredWork) continue;
+    if (turnItemIsWithdrawnReply(item)) continue;
+    if (
+      item.type === "user_message" &&
+      item.inputIntent === "queued_turn" &&
+      item.status === "pending"
+    ) {
+      continue;
+    }
+    if (
+      item.type === "user_message" &&
+      typeof item.messageId === "string" &&
+      foldedAnswerRunIdByMessageId.has(item.messageId) &&
+      foldedAnswerRunIdByMessageId.get(item.messageId) === item.runId
+    ) {
+      continue;
+    }
+    if (item.type === "user_input_request" && !summarizeUserInputRequestItem(item).resolved) {
+      continue;
+    }
+    out.push(entry);
+  }
+  return out;
+}
 
 export type TimelineBlock =
   | { readonly kind: "item"; readonly key: string; readonly entry: ProjectedVisibleItem }
@@ -22,7 +92,11 @@ export const WORK_ITEM_TYPES = new Set<OrchestrationV2TurnItem["type"]>([
   "todo_list",
 ]);
 
-export function groupTimelineItems(items: ReadonlyArray<ProjectedVisibleItem>): TimelineBlock[] {
+export function groupTimelineItems(
+  items: ReadonlyArray<ProjectedVisibleItem>,
+  options?: { readonly prefiltered?: boolean },
+): TimelineBlock[] {
+  const visible = options?.prefiltered ? items : filterVisibleTimelineItems(items);
   const blocks: TimelineBlock[] = [];
   let workBuf: ProjectedVisibleItem[] = [];
 
@@ -36,7 +110,7 @@ export function groupTimelineItems(items: ReadonlyArray<ProjectedVisibleItem>): 
     workBuf = [];
   };
 
-  for (const entry of items) {
+  for (const entry of visible) {
     if (WORK_ITEM_TYPES.has(entry.item.type)) {
       workBuf.push(entry);
     } else {
@@ -48,6 +122,31 @@ export function groupTimelineItems(items: ReadonlyArray<ProjectedVisibleItem>): 
   return blocks;
 }
 
+export function isWorkGroupActive(items: ReadonlyArray<ProjectedVisibleItem>): boolean {
+  return items.some((entry) => isOrchestrationV2WorkActive(entry.item.status));
+}
+
+export function summarizeWorkGroupStatus(
+  items: ReadonlyArray<ProjectedVisibleItem>,
+  icons: TuiIcons,
+): { readonly icon: string; readonly tone: "info" | "error" | "muted" } {
+  if (isWorkGroupActive(items)) {
+    return { icon: icons.running, tone: "info" };
+  }
+  if (items.some((entry) => entry.item.status === "failed")) {
+    return { icon: icons.error, tone: "error" };
+  }
+  if (
+    items.some((entry) => entry.item.status === "cancelled" || entry.item.status === "interrupted")
+  ) {
+    return { icon: icons.stop, tone: "muted" };
+  }
+  if (items.every((entry) => entry.item.status === "idle")) {
+    return { icon: icons.idle, tone: "muted" };
+  }
+  return { icon: icons.done, tone: "muted" };
+}
+
 export interface WorkItemSummary {
   readonly icon: string;
   readonly title: string;
@@ -57,24 +156,42 @@ export interface WorkItemSummary {
   readonly isFailed: boolean;
 }
 
+function resolveWorkItemIcon(
+  status: OrchestrationV2TurnItem["status"],
+  icons: TuiIcons,
+  completedIcon: string,
+  spinnerFrame?: string,
+  activeIcon = icons.running,
+): string {
+  if (isOrchestrationV2WorkActive(status)) {
+    return spinnerFrame ?? activeIcon;
+  }
+  if (status === "failed") return icons.error;
+  if (status === "cancelled" || status === "interrupted") return icons.stop;
+  if (status === "idle") return icons.idle;
+  return completedIcon;
+}
+
 export function summarizeWorkItem(
   item: OrchestrationV2TurnItem,
   icons: TuiIcons,
   spinnerFrame?: string,
 ): WorkItemSummary {
-  const isRunning = item.status === "running" || item.status === "pending";
+  const isRunning = isOrchestrationV2WorkActive(item.status);
   const isFailed = item.status === "failed";
-  const stateIcon = isRunning
-    ? (spinnerFrame ?? icons.running)
-    : isFailed
-      ? icons.error
-      : icons.done;
+  const stateIcon = resolveWorkItemIcon(item.status, icons, icons.done, spinnerFrame);
 
   switch (item.type) {
     case "reasoning": {
       const snippet = item.text ? truncateText(item.text.replace(/\s+/g, " ").trim(), 84) : "";
       return {
-        icon: isRunning ? (spinnerFrame ?? icons.toolReasoning) : icons.toolReasoning,
+        icon: resolveWorkItemIcon(
+          item.status,
+          icons,
+          icons.toolReasoning,
+          spinnerFrame,
+          icons.toolReasoning,
+        ),
         title: snippet ? `Thought · ${snippet}` : "Thinking",
         isRunning,
         isFailed,
@@ -98,7 +215,13 @@ export function summarizeWorkItem(
       const delta = adds || dels ? ` (+${adds} -${dels})` : "";
       const firstPath = item.changes?.[0]?.path ?? item.fileName;
       return {
-        icon: isRunning ? (spinnerFrame ?? icons.toolFileEdit) : icons.toolFileEdit,
+        icon: resolveWorkItemIcon(
+          item.status,
+          icons,
+          icons.toolFileEdit,
+          spinnerFrame,
+          icons.toolFileEdit,
+        ),
         title: `Edit ${truncateText(item.fileName || firstPath || "file", 56)}${delta}`,
         detail:
           (item.changes ?? []).length > 1
@@ -154,7 +277,13 @@ export function summarizeWorkItem(
       const total = item.steps?.length ?? 0;
       const done = (item.steps ?? []).filter((s) => s.status === "completed").length;
       return {
-        icon: icons.toolTodo,
+        icon: resolveWorkItemIcon(
+          item.status,
+          icons,
+          icons.toolTodo,
+          spinnerFrame,
+          icons.toolTodo,
+        ),
         title: `Checklist ${done}/${total}`,
         isRunning,
         isFailed,
@@ -163,6 +292,257 @@ export function summarizeWorkItem(
     default:
       return { icon: stateIcon, title: item.type, isRunning, isFailed };
   }
+}
+
+export interface NotificationSummary {
+  readonly icon: string;
+  readonly tone: "info" | "success" | "error" | "muted";
+  readonly summary: string;
+  readonly detail?: string;
+}
+
+export function summarizeNotificationItem(
+  item: Extract<OrchestrationV2TurnItem, { readonly type: "notification" }>,
+  icons: TuiIcons,
+): NotificationSummary {
+  const detail = item.detail?.trim() || undefined;
+  switch (item.outcome) {
+    case "completed":
+      return { icon: icons.done, tone: "success", summary: item.summary, detail };
+    case "failed":
+      return { icon: icons.error, tone: "error", summary: item.summary, detail };
+    case "cancelled":
+      return { icon: icons.stop, tone: "muted", summary: item.summary, detail };
+    default:
+      return { icon: icons.info, tone: "info", summary: item.summary, detail };
+  }
+}
+
+export interface UserInputQuestionAnswerEntry {
+  readonly header?: string;
+  readonly question: string;
+  readonly answer: string | null;
+}
+
+export interface UserInputRequestSummary {
+  readonly resolved: boolean;
+  readonly statusLabel: string;
+  readonly entries: ReadonlyArray<UserInputQuestionAnswerEntry>;
+}
+
+export function summarizeUserInputRequestItem(
+  item: Extract<OrchestrationV2TurnItem, { readonly type: "user_input_request" }>,
+): UserInputRequestSummary {
+  const hasAnswer = item.questionAnswer !== undefined;
+  const resolved = hasAnswer || !isOrchestrationV2WorkActive(item.status);
+  const questions = item.questions ?? [];
+  const entries: UserInputQuestionAnswerEntry[] = [];
+
+  if (item.questionAnswer) {
+    const questionById = new Map(questions.map((q) => [q.id, q] as const));
+    const parsedEntries = questionAnswerEntries(item.questionAnswer, questions);
+    const seenIds = new Set<string>();
+    for (const parsed of parsedEntries) {
+      seenIds.add(parsed.id);
+      const q = questionById.get(parsed.id);
+      const attachmentText =
+        parsed.attachments.length > 0
+          ? parsed.attachments.map((att) => att.name).join(", ")
+          : "";
+      const answerParts: string[] = [];
+      if (parsed.noneSelected) {
+        answerParts.push("None selected");
+      } else if (parsed.text) {
+        answerParts.push(parsed.text);
+      }
+      if (attachmentText) {
+        answerParts.push(`[${attachmentText}]`);
+      }
+      entries.push({
+        ...(q?.header ? { header: q.header } : {}),
+        question: parsed.question ?? parsed.id,
+        answer: answerParts.length > 0 ? answerParts.join(" ") : null,
+      });
+    }
+    for (const q of questions) {
+      if (seenIds.has(q.id)) continue;
+      entries.push({
+        ...(q.header ? { header: q.header } : {}),
+        question: q.question,
+        answer: null,
+      });
+    }
+  } else {
+    for (const q of questions) {
+      entries.push({
+        ...(q.header ? { header: q.header } : {}),
+        question: q.question,
+        answer: null,
+      });
+    }
+  }
+
+  const statusLabel = hasAnswer
+    ? "Answered"
+    : item.status === "cancelled"
+      ? "Dismissed"
+      : item.status === "interrupted"
+        ? "Interrupted"
+        : item.status === "failed"
+          ? "Failed"
+          : "Questions";
+
+  return { resolved, statusLabel, entries };
+}
+
+export function resolveSubagentEffectiveStatus(
+  item: Pick<Extract<OrchestrationV2TurnItem, { readonly type: "subagent" }>, "status">,
+  projectedSubagent: OrchestrationV2Subagent | null | undefined,
+  childShell: SubagentShellTimingSource | null | undefined,
+): OrchestrationV2TurnItemStatus {
+  if (projectedSubagent) {
+    const reconciled = reconcileProjectedSubagentWithShell(projectedSubagent, childShell ?? null);
+    return normalizeSubagentStatus(orchestrationV2SubagentDisplayStatus(reconciled));
+  }
+  return normalizeSubagentStatus(item.status);
+}
+
+export interface SubagentPresentation {
+  readonly status: OrchestrationV2TurnItemStatus;
+  readonly isActive: boolean;
+  readonly icon: string;
+  readonly tone: "info" | "success" | "error" | "warning" | "muted";
+}
+
+export function resolveSubagentPresentation(
+  status: string | null | undefined,
+  icons: TuiIcons,
+  spinnerFrame?: string,
+): SubagentPresentation {
+  const normalized = normalizeSubagentStatus(status);
+  if (isActiveSubagentStatus(normalized)) {
+    return {
+      status: normalized,
+      isActive: true,
+      icon: spinnerFrame ?? icons.running,
+      tone: "info",
+    };
+  }
+  switch (normalized) {
+    case "completed":
+      return { status: normalized, isActive: false, icon: icons.done, tone: "success" };
+    case "failed":
+      return { status: normalized, isActive: false, icon: icons.error, tone: "error" };
+    case "interrupted":
+      return { status: normalized, isActive: false, icon: icons.stop, tone: "warning" };
+    case "cancelled":
+      return { status: normalized, isActive: false, icon: icons.stop, tone: "muted" };
+    default:
+      return { status: normalized, isActive: false, icon: icons.idle, tone: "muted" };
+  }
+}
+
+export interface LinkedSubagentContext {
+  readonly viaEnvironmentId: EnvironmentId;
+  readonly label: string;
+}
+
+export function resolveSubagentOpenTarget(
+  subagent: Pick<OrchestrationV2Subagent, "childThreadId" | "remoteChild">,
+  projectedSubagent:
+    | Pick<OrchestrationV2Subagent, "childThreadId" | "remoteChild">
+    | null
+    | undefined,
+  environmentId: EnvironmentId,
+  ownConnection: (environmentId: EnvironmentId) => { readonly connected: boolean } | undefined,
+  isLinked: (environmentId: EnvironmentId) => boolean,
+  linkedContext?: LinkedSubagentContext | null,
+): SubagentThreadTarget | null {
+  const childThreadId = projectedSubagent?.childThreadId ?? subagent.childThreadId;
+  const remoteChild = projectedSubagent?.remoteChild ?? subagent.remoteChild;
+
+  if (linkedContext) {
+    if (childThreadId !== null) {
+      // A local child inside a linked read-only thread lives on `environmentId`,
+      // accessed either directly (if connected) or through `linkedContext.viaEnvironmentId`.
+      return subagentThreadTarget(
+        {
+          childThreadId: null,
+          remoteChild: {
+            environmentId,
+            threadId: childThreadId,
+            label: linkedContext.label,
+          },
+        },
+        linkedContext.viaEnvironmentId,
+        ownConnection,
+        (envId) => envId === environmentId || isLinked(envId),
+      );
+    }
+    return subagentThreadTarget(
+      { childThreadId: null, remoteChild },
+      linkedContext.viaEnvironmentId,
+      ownConnection,
+      isLinked,
+    );
+  }
+
+  return subagentThreadTarget(
+    { childThreadId, remoteChild },
+    environmentId,
+    ownConnection,
+    isLinked,
+  );
+}
+
+export type ForkGuardProjection = Pick<
+  OrchestrationV2ThreadProjection,
+  "runs" | "providerThreads" | "providerSessions"
+> & {
+  readonly thread: Pick<OrchestrationV2ThreadProjection["thread"], "id">;
+};
+
+export function canForkAssistantTimelineEntry(
+  entry: ProjectedVisibleItem,
+  projection: ForkGuardProjection | null | undefined,
+  sourceProjection?: ForkGuardProjection | null | undefined,
+): boolean {
+  const item = entry.item;
+  if (item.type !== "assistant_message" || item.runId === null) {
+    return false;
+  }
+
+  const targetProjection =
+    projection && projection.thread.id === entry.sourceThreadId
+      ? projection
+      : sourceProjection && sourceProjection.thread.id === entry.sourceThreadId
+        ? sourceProjection
+        : null;
+
+  let capabilities = undefined;
+  if (targetProjection) {
+    const run = targetProjection.runs.find((candidate) => candidate.id === item.runId);
+    if (run !== undefined && !canForkFromRun(run)) {
+      return false;
+    }
+    const providerThreadId = item.providerThreadId ?? run?.providerThreadId ?? null;
+    const providerThread =
+      providerThreadId === null
+        ? null
+        : (targetProjection.providerThreads.find((pt) => pt.id === providerThreadId) ?? null);
+    const session =
+      providerThread?.providerSessionId == null
+        ? null
+        : (targetProjection.providerSessions.find(
+            (s) => s.id === providerThread.providerSessionId,
+          ) ?? null);
+    capabilities = session?.capabilities;
+  }
+
+  return canForkProjectedAssistantItem({
+    projectedItem: entry,
+    capabilities,
+  });
 }
 
 /**
@@ -256,6 +636,18 @@ export function extractBlockYankText(block: TimelineBlock): { label: string; tex
   if (item.type === "subagent") {
     const body = item.result || item.prompt || "";
     return body ? { label: "Yanked subagent output", text: body } : null;
+  }
+  if (item.type === "notification") {
+    const text = item.detail ? `${item.summary}\n${item.detail}` : item.summary;
+    return text ? { label: "Yanked notification", text } : null;
+  }
+  if (item.type === "user_input_request") {
+    const summary = summarizeUserInputRequestItem(item);
+    const lines = summary.entries.map((e) =>
+      e.answer ? `Q: ${e.question}\nA: ${e.answer}` : `Q: ${e.question}`,
+    );
+    const joined = lines.join("\n\n");
+    return joined ? { label: "Yanked Q&A", text: joined } : null;
   }
   return null;
 }

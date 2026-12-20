@@ -9,12 +9,14 @@ import {
   keptProviderTurns,
   latestProviderTurnTokenUsage,
 } from "@t3tools/client-runtime/state/context-window";
+import { isActiveSubagentStatus } from "@t3tools/client-runtime/state/subagentRuntime";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { PendingUserInputDraftAnswer } from "@t3tools/client-runtime/state/pending-user-input";
 import type { ThreadPendingApproval } from "@t3tools/client-runtime/state/thread-requests";
 import {
   EnvironmentId,
   ThreadId,
+  isOrchestrationV2WorkActive,
   type OrchestrationV2ThreadProjection,
   type ProviderApprovalDecision,
   type ScopedThreadRef,
@@ -83,13 +85,22 @@ import {
   type ComposerTriggerItem,
   type ComposerTriggerKind,
 } from "../thread/composerTriggers.ts";
+import { useSubagentReachability } from "../thread/subagentReachability.ts";
 import {
+  canForkAssistantTimelineEntry,
   computeComposerLines,
   extractBlockFileRef,
   extractBlockYankText,
+  filterVisibleTimelineItems,
   findNextBlockIndex,
   groupTimelineItems,
+  isWorkGroupActive,
+  resolveSubagentEffectiveStatus,
+  resolveSubagentPresentation,
+  summarizeNotificationItem,
+  summarizeUserInputRequestItem,
   summarizeWorkGroupDigest,
+  summarizeWorkGroupStatus,
   summarizeWorkItem,
   type TimelineBlock,
 } from "../thread/timeline.ts";
@@ -101,11 +112,15 @@ function StreamingAssistantMarkdown(props: {
   readonly itemId: string;
   readonly fallbackText: string;
   readonly findQuery: string | null;
+  readonly liveStream: boolean;
 }) {
   const ui = useT3Ui();
   const liveText = useDynamicAtom<string | null>(
     ui.runtime.registry,
-    () => ui.runtime.atoms.threadDetails.assistantMessageTextAtom(props.threadRef, props.itemId),
+    () =>
+      props.liveStream
+        ? ui.runtime.atoms.threadDetails.assistantMessageTextAtom(props.threadRef, props.itemId)
+        : null,
     null,
   );
   const content = () => liveText() ?? props.fallbackText;
@@ -116,7 +131,7 @@ function StreamingAssistantMarkdown(props: {
         content={content()}
         syntaxStyle={ui.syntaxStyle()}
         conceal={false}
-        streaming={true}
+        streaming={props.liveStream}
       />
     </box>
   );
@@ -126,11 +141,15 @@ function StreamingReasoningTrace(props: {
   readonly threadRef: ScopedThreadRef;
   readonly itemId: string;
   readonly fallbackText: string;
+  readonly liveStream: boolean;
 }) {
   const ui = useT3Ui();
   const liveText = useDynamicAtom<string | null>(
     ui.runtime.registry,
-    () => ui.runtime.atoms.threadDetails.reasoningTextAtom(props.threadRef, props.itemId),
+    () =>
+      props.liveStream
+        ? ui.runtime.atoms.threadDetails.reasoningTextAtom(props.threadRef, props.itemId)
+        : null,
     null,
   );
   const text = () => (liveText() ?? props.fallbackText).trim();
@@ -195,10 +214,33 @@ export function ThreadSurface(props: {
     },
   );
 
-  // Sync thread opens and visit watermarks while this surface views a thread
+  const hasPinnedSurfaceThread = () =>
+    Boolean(ui.surface.params?.environmentId && ui.surface.params?.threadId);
+
+  const linkedViaEnvId = createMemo<EnvironmentId | null>(() => {
+    if (props.boundThread) return null;
+    if (hasPinnedSurfaceThread()) {
+      return ui.surface.params?.viaEnvironmentId
+        ? EnvironmentId.make(ui.surface.params.viaEnvironmentId)
+        : null;
+    }
+    return ui.appState.activeThread()?.viaEnvironmentId ?? null;
+  });
+
+  const linkedLabel = createMemo<string | null>(() => {
+    if (props.boundThread) return null;
+    if (hasPinnedSurfaceThread()) {
+      return ui.surface.params?.linkedLabel ?? null;
+    }
+    return ui.appState.activeThread()?.linkedLabel ?? null;
+  });
+
+  const isLinkedReadOnly = createMemo(() => linkedViaEnvId() !== null);
+
+  // Sync thread opens and visit watermarks while this surface views a direct thread
   createEffect(() => {
     const ref = threadRef();
-    if (!ref) return;
+    if (!ref || isLinkedReadOnly()) return;
     const tracker = getTuiThreadVisitTracker(ui.runtime);
     if (!tracker) return;
     const unmount = ui.runtime.registry.mount(tracker(ref));
@@ -207,7 +249,7 @@ export function ThreadSurface(props: {
 
   const scopedShell = createMemo(() => {
     const ref = threadRef();
-    if (!ref) return null;
+    if (!ref || isLinkedReadOnly()) return null;
     return (
       ui
         .allThreads()
@@ -215,30 +257,61 @@ export function ThreadSurface(props: {
     );
   });
 
-  // Subscribe to thread detail projection & fine-grained streaming atoms
+  // Subscribe to thread detail projection & fine-grained streaming atoms (direct or peer-linked)
   const threadDetail = useDynamicAtom(
     ui.runtime.registry,
     () => {
       const ref = threadRef();
-      return ref ? ui.runtime.atoms.threadDetails.threadAtom(ref) : null;
+      return ref && !isLinkedReadOnly() ? ui.runtime.atoms.threadDetails.threadAtom(ref) : null;
     },
     null,
   );
 
-  const visibleItems = useDynamicAtom<OrchestrationV2ThreadProjection["visibleTurnItems"]>(
+  const linkedThreadViewRes = useDynamicAtom(
     ui.runtime.registry,
     () => {
       const ref = threadRef();
-      return ref ? ui.runtime.atoms.threadDetails.isolatedTimelineVisibleTurnItemsAtom(ref) : null;
+      const via = linkedViaEnvId();
+      if (!ref || !via || !ui.runtime.atoms.peerLinks?.threadView) return null;
+      return ui.runtime.atoms.peerLinks.threadView({
+        environmentId: via,
+        input: { environmentId: ref.environmentId, threadId: ref.threadId },
+      });
+    },
+    AsyncResult.initial(),
+  );
+
+  const linkedProjection = createMemo(() => {
+    const res = linkedThreadViewRes();
+    return res._tag === "Success" ? res.value.thread.projection : null;
+  });
+
+  const effectiveProjection = createMemo(() =>
+    isLinkedReadOnly() ? linkedProjection() : (threadDetail()?.projection ?? null),
+  );
+
+  const directVisibleItems = useDynamicAtom<OrchestrationV2ThreadProjection["visibleTurnItems"]>(
+    ui.runtime.registry,
+    () => {
+      const ref = threadRef();
+      return ref && !isLinkedReadOnly()
+        ? ui.runtime.atoms.threadDetails.isolatedTimelineVisibleTurnItemsAtom(ref)
+        : null;
     },
     [],
+  );
+
+  const visibleItems = createMemo<OrchestrationV2ThreadProjection["visibleTurnItems"]>(() =>
+    isLinkedReadOnly() ? (linkedProjection()?.visibleTurnItems ?? []) : directVisibleItems(),
   );
 
   const pendingRequests = useDynamicAtom(
     ui.runtime.registry,
     () => {
       const ref = threadRef();
-      return ref ? ui.runtime.atoms.threadDetails.pendingRequestsAtom(ref) : null;
+      return ref && !isLinkedReadOnly()
+        ? ui.runtime.atoms.threadDetails.pendingRequestsAtom(ref)
+        : null;
     },
     null,
   );
@@ -247,7 +320,9 @@ export function ThreadSurface(props: {
     ui.runtime.registry,
     () => {
       const ref = threadRef();
-      return ref ? ui.runtime.atoms.threadDetails.queueWorkflowAtom(ref) : null;
+      return ref && !isLinkedReadOnly()
+        ? ui.runtime.atoms.threadDetails.queueWorkflowAtom(ref)
+        : null;
     },
     null,
   );
@@ -256,7 +331,9 @@ export function ThreadSurface(props: {
     ui.runtime.registry,
     () => {
       const ref = threadRef();
-      return ref ? ui.runtime.atoms.threadDetails.checkpointSummariesAtom(ref) : null;
+      return ref && !isLinkedReadOnly()
+        ? ui.runtime.atoms.threadDetails.checkpointSummariesAtom(ref)
+        : null;
     },
     [],
   );
@@ -278,11 +355,17 @@ export function ThreadSurface(props: {
   const inFlightUserInputIds = new Set<string>();
 
   const pendingApprovals = createMemo(() =>
-    sortPendingApprovals(pendingRequests()?.approvals ?? []),
+    isLinkedReadOnly() ? [] : sortPendingApprovals(pendingRequests()?.approvals ?? []),
   );
   const pendingUserInputs = createMemo(() =>
-    sortPendingUserInputs(pendingRequests()?.userInputs ?? []),
+    isLinkedReadOnly() ? [] : sortPendingUserInputs(pendingRequests()?.userInputs ?? []),
   );
+
+  createEffect(() => {
+    if (isLinkedReadOnly()) {
+      setComposerFocused(false);
+    }
+  });
   const activePendingApproval = createMemo(() => pendingApprovals()[0] ?? null);
   const activePendingUserInput = createMemo(() => pendingUserInputs()[0] ?? null);
 
@@ -384,7 +467,7 @@ export function ThreadSurface(props: {
     ui.runtime.registry,
     () => {
       const envId = activeEnvId();
-      if (!envId || !ui.runtime.atoms.server?.configValueAtom) return null;
+      if (!envId || isLinkedReadOnly() || !ui.runtime.atoms.server?.configValueAtom) return null;
       return ui.runtime.atoms.server.configValueAtom(envId);
     },
     null,
@@ -474,7 +557,7 @@ export function ThreadSurface(props: {
 
   // Live context window meter (Claude Code / OpenCode / Codex CLI style)
   const contextMeter = createMemo(() => {
-    const proj = threadDetail()?.projection;
+    const proj = effectiveProjection();
     if (!proj) return null;
     const activeProviderThread =
       proj.providerThreads.find((pt) => pt.id === proj.thread.activeProviderThreadId) ?? null;
@@ -595,8 +678,47 @@ export function ThreadSurface(props: {
     }
   });
 
+  const subagentsById = createMemo(
+    () => new Map((effectiveProjection()?.subagents ?? []).map((s) => [s.id, s] as const)),
+  );
+
+  const subagentReachability = useSubagentReachability({
+    threadEnvironmentId: () => threadRef()?.environmentId ?? null,
+    linkedContext: () => {
+      const via = linkedViaEnvId();
+      const ref = threadRef();
+      return via && ref ? { viaEnvironmentId: via, label: linkedLabel() ?? ref.environmentId } : null;
+    },
+    remoteEnvIds: () => {
+      const wanted = new Set<EnvironmentId>();
+      for (const s of subagentsById().values()) {
+        if (s.remoteChild) wanted.add(s.remoteChild.environmentId);
+      }
+      for (const { item } of visibleItems()) {
+        if (item.type === "subagent" && item.remoteChild) {
+          wanted.add(item.remoteChild.environmentId);
+        }
+      }
+      return [...wanted];
+    },
+  });
+
+  const resolveSubagentShell = (
+    item: Extract<
+      OrchestrationV2ThreadProjection["visibleTurnItems"][number]["item"],
+      { readonly type: "subagent" }
+    >,
+  ) => subagentReachability.resolveChildShell(item, subagentsById().get(item.subagentId));
+
+  const resolveSubagentTarget = (
+    item: Extract<
+      OrchestrationV2ThreadProjection["visibleTurnItems"][number]["item"],
+      { readonly type: "subagent" }
+    >,
+  ) => subagentReachability.resolveOpenTarget(item, subagentsById().get(item.subagentId));
+
   const timelineBlocks = createMemo(() => {
-    const items = visibleItems();
+    const items = filterVisibleTimelineItems(visibleItems());
     const q = ui.appState.threadFindQuery()?.trim().toLowerCase();
     const filtered = q
       ? items.filter(({ item }) => {
@@ -609,10 +731,24 @@ export function ThreadSurface(props: {
           if (item.type === "command_execution") {
             return (item.input ?? "").toLowerCase().includes(q);
           }
+          if (item.type === "notification") {
+            return (
+              item.summary.toLowerCase().includes(q) ||
+              (item.detail ?? "").toLowerCase().includes(q)
+            );
+          }
+          if (item.type === "user_input_request") {
+            const summary = summarizeUserInputRequestItem(item);
+            return summary.entries.some(
+              (entry) =>
+                entry.question.toLowerCase().includes(q) ||
+                (entry.answer ?? "").toLowerCase().includes(q),
+            );
+          }
           return false;
         })
       : items;
-    return groupTimelineItems(filtered);
+    return groupTimelineItems(filtered, { prefiltered: true });
   });
 
   // Clamp block cursor cleanly when timeline grows/changes
@@ -933,7 +1069,7 @@ export function ThreadSurface(props: {
     queue?: boolean;
     background?: boolean;
   }): Promise<boolean> => {
-    if (submitInFlight) return false;
+    if (submitInFlight || isLinkedReadOnly()) return false;
     const text = textareaRef ? textareaRef.plainText : composerText();
     if (!text.trim()) return false;
     const key = draftKey();
@@ -992,7 +1128,7 @@ export function ThreadSurface(props: {
     decision: ProviderApprovalDecision,
   ): Promise<boolean> => {
     const ref = threadRef();
-    if (!ref) return false;
+    if (!ref || isLinkedReadOnly()) return false;
     return executeApprovalResponse({
       approval,
       decision,
@@ -1013,7 +1149,7 @@ export function ThreadSurface(props: {
   const handleSubmitUserInput = async (): Promise<boolean> => {
     const ref = threadRef();
     const req = activePendingUserInput();
-    if (!ref || !req) return false;
+    if (!ref || !req || isLinkedReadOnly()) return false;
     const scopeKeyAtCall = activeUserInputScopeKey();
     return executeUserInputSubmission({
       request: req,
@@ -1042,7 +1178,7 @@ export function ThreadSurface(props: {
   const handleDismissUserInput = async (): Promise<boolean> => {
     const ref = threadRef();
     const req = activePendingUserInput();
-    if (!ref || !req) return false;
+    if (!ref || !req || isLinkedReadOnly()) return false;
     const scopeKeyAtCall = activeUserInputScopeKey();
     return executeUserInputDismissal({
       request: req,
@@ -1085,7 +1221,30 @@ export function ThreadSurface(props: {
     return b !== null && isThreadStatusSpinning(b.kind);
   });
 
-  const spinner = useSpinnerFrame(() => isRunning() || isHeaderSpinning());
+  const hasActiveTimelineWork = createMemo(() => {
+    for (const block of timelineBlocks()) {
+      if (block.kind === "work-group") {
+        if (isWorkGroupActive(block.items)) return true;
+        continue;
+      }
+      const item = block.entry.item;
+      if (item.type === "assistant_message" && isOrchestrationV2WorkActive(item.status)) {
+        return true;
+      }
+      if (item.type === "subagent") {
+        const projected = subagentsById().get(item.subagentId);
+        const effectiveStatus = resolveSubagentEffectiveStatus(
+          item,
+          projected,
+          resolveSubagentShell(item),
+        );
+        if (isActiveSubagentStatus(effectiveStatus)) return true;
+      }
+    }
+    return false;
+  });
+
+  const spinner = useSpinnerFrame(() => isRunning() || isHeaderSpinning() || hasActiveTimelineWork());
   const nowClock = useElapsedClock(isRunning);
 
   const elapsedLabel = createMemo(() => {
@@ -1169,14 +1328,10 @@ export function ThreadSurface(props: {
       });
       return;
     }
-    if (item.type === "subagent" && item.childThreadId) {
-      const ref = threadRef();
-      if (!ref) return;
-      void ui.surfaceManager.openSurface("thread", {
-        id: `subagent-${item.childThreadId}`,
-        params: { environmentId: ref.environmentId, threadId: item.childThreadId },
-        title: `Subagent (${item.driver})`,
-      });
+    if (item.type === "subagent") {
+      const target = resolveSubagentTarget(item);
+      if (!target) return;
+      subagentReachability.openSubagentTarget(target, item.driver);
     }
   };
 
@@ -1192,7 +1347,7 @@ export function ThreadSurface(props: {
     }
 
     // Ctrl+G in composer opens current draft in $VISUAL / $EDITOR
-    if (key.ctrl && !key.option && !key.shift && key.name === "g") {
+    if (!isLinkedReadOnly() && key.ctrl && !key.option && !key.shift && key.name === "g") {
       key.preventDefault();
       const curText = textareaRef ? textareaRef.plainText : composerText();
       const keyForDraft = draftKey();
@@ -1439,7 +1594,9 @@ export function ThreadSurface(props: {
       // Return to INSERT mode
       if (!key.ctrl && !key.option && (key.name === "i" || key.name === "a")) {
         key.preventDefault();
-        setComposerFocused(true);
+        if (!isLinkedReadOnly()) {
+          setComposerFocused(true);
+        }
         return;
       }
 
@@ -1499,6 +1656,7 @@ export function ThreadSurface(props: {
       }
       if (!key.ctrl && !key.option && key.name === "r" && focusedBlock) {
         key.preventDefault();
+        if (isLinkedReadOnly()) return;
         if (focusedBlock.kind === "item") {
           const it = focusedBlock.entry.item;
           const raw =
@@ -1517,6 +1675,7 @@ export function ThreadSurface(props: {
       }
       if (!key.ctrl && !key.option && key.name === "u") {
         key.preventDefault();
+        if (isLinkedReadOnly()) return;
         const ref = threadRef();
         if (
           focusedBlock?.kind === "item" &&
@@ -1557,10 +1716,10 @@ export function ThreadSurface(props: {
           if (
             focusedBlock?.kind === "item" &&
             focusedBlock.entry.item.type === "subagent" &&
-            focusedBlock.entry.item.childThreadId
+            resolveSubagentTarget(focusedBlock.entry.item)
           ) {
             toggleBlockFold(focusedBlock);
-          } else {
+          } else if (!isLinkedReadOnly()) {
             setComposerFocused(true);
           }
         }
@@ -1570,9 +1729,13 @@ export function ThreadSurface(props: {
   });
 
   const headerProjectTitle = () =>
-    scopedShell()?.project?.title ?? ui.activeProject()?.project.title ?? "T3 Code";
+    isLinkedReadOnly()
+      ? (linkedLabel() ?? "Linked")
+      : (scopedShell()?.project?.title ?? ui.activeProject()?.project.title ?? "T3 Code");
   const headerThreadTitle = () =>
-    scopedShell()?.thread.title ?? (ui.appState.activeDraft() ? "New thread" : "Select a thread");
+    isLinkedReadOnly()
+      ? (linkedProjection()?.thread.title ?? "Linked thread")
+      : (scopedShell()?.thread.title ?? (ui.appState.activeDraft() ? "New thread" : "Select a thread"));
   const branchBadge = () => {
     const sh = scopedShell();
     if (sh) return sh.thread.branch ?? null;
@@ -1893,10 +2056,20 @@ export function ThreadSurface(props: {
               when={timelineBlocks().length > 0}
               fallback={
                 <box paddingTop={1}>
-                  <text fg={c().textMuted}>
-                    {threadDetail()
-                      ? "Empty thread — write a prompt below to begin."
-                      : "Loading transcript…"}
+                  <text
+                    fg={
+                      isLinkedReadOnly() && linkedThreadViewRes()._tag === "Failure"
+                        ? c().error
+                        : c().textMuted
+                    }
+                  >
+                    {isLinkedReadOnly() && linkedThreadViewRes()._tag === "Failure"
+                      ? "Unable to load linked thread — check peer connection."
+                      : effectiveProjection()
+                        ? isLinkedReadOnly()
+                          ? "Empty linked thread."
+                          : "Empty thread — write a prompt below to begin."
+                        : "Loading transcript…"}
                   </text>
                 </box>
               }
@@ -1908,10 +2081,10 @@ export function ThreadSurface(props: {
 
                   // 0. Compact 1-Line Collapsible Work Group
                   if (block.kind === "work-group") {
-                    const isActiveWork = () =>
-                      block.items.some(
-                        (e) => e.item.status === "running" || e.item.status === "pending",
-                      );
+                    const isActiveWork = createMemo(() => isWorkGroupActive(block.items));
+                    const groupStatus = createMemo(() =>
+                      summarizeWorkGroupStatus(block.items, ui.icons()),
+                    );
                     const expanded = () =>
                       expandedWorkGroups().has(block.key) || isActiveWork();
                     const firstTime = DateTime.toEpochMillis(block.items[0]!.item.updatedAt);
@@ -1928,7 +2101,9 @@ export function ThreadSurface(props: {
                             ? c().accent
                             : isActiveWork()
                               ? ui.theme().semantic.info
-                              : c().border
+                              : groupStatus().tone === "error"
+                                ? c().error
+                                : c().border
                         }
                         bg={isBlockSelected() ? c().surfaceRaised : undefined}
                         onMouseDown={() => {
@@ -1946,10 +2121,16 @@ export function ThreadSurface(props: {
                             when={isActiveWork()}
                             fallback={
                               <text
-                                fg={isBlockSelected() ? c().text : c().textMuted}
+                                fg={
+                                  isBlockSelected()
+                                    ? c().text
+                                    : groupStatus().tone === "error"
+                                      ? c().error
+                                      : c().textMuted
+                                }
                                 wrapMode="none"
                               >
-                                {`${expanded() ? ui.icons().chevronDown : ui.icons().chevronRight} ${ui.icons().done} ${block.items.length} step${block.items.length === 1 ? "" : "s"} (${formatDuration(dur)})${digest() ? ` · ${digest()}` : ""}`}
+                                {`${expanded() ? ui.icons().chevronDown : ui.icons().chevronRight} ${groupStatus().icon} ${block.items.length} step${block.items.length === 1 ? "" : "s"} (${formatDuration(dur)})${digest() ? ` · ${digest()}` : ""}`}
                               </text>
                             }
                           >
@@ -2057,6 +2238,7 @@ export function ThreadSurface(props: {
                                               ? workEntry.item.text
                                               : ""
                                           }
+                                          liveStream={!isLinkedReadOnly()}
                                         />
                                       </box>
                                     </Show>
@@ -2230,7 +2412,7 @@ export function ThreadSurface(props: {
                         <box flexDirection="row" justifyContent="space-between" width="100%">
                           <text fg={c().textMuted}>
                             <strong>T3</strong>
-                            {item.status === "running" ? ` ${spinner()}` : ""}
+                            {isOrchestrationV2WorkActive(item.status) ? ` ${spinner()}` : ""}
                           </text>
                           <box flexDirection="row" gap={2}>
                             <Show when={isBlockSelected()}>
@@ -2242,21 +2424,37 @@ export function ThreadSurface(props: {
                                   if (y) ui.copyToClipboard(y.text, y.label);
                                 }}
                               />
-                              <QuietAction
-                                label="reply"
-                                keyHint="r"
-                                onPress={() => {
-                                  ui.appState.setReplyQuote(
-                                    truncateText(item.text.replace(/\s+/g, " "), 120),
-                                  );
-                                  setComposerFocused(true);
-                                }}
-                              />
-                              <Show when={item.runId}>
+                              <Show when={!isLinkedReadOnly()}>
+                                <QuietAction
+                                  label="reply"
+                                  keyHint="r"
+                                  onPress={() => {
+                                    ui.appState.setReplyQuote(
+                                      truncateText(item.text.replace(/\s+/g, " "), 120),
+                                    );
+                                    setComposerFocused(true);
+                                  }}
+                                />
+                              </Show>
+                              <Show
+                                when={
+                                  !isLinkedReadOnly() &&
+                                  canForkAssistantTimelineEntry(block.entry, effectiveProjection())
+                                }
+                              >
                                 <QuietAction
                                   label="fork"
                                   onPress={() => {
-                                    if (!item.runId) return;
+                                    if (
+                                      isLinkedReadOnly() ||
+                                      !canForkAssistantTimelineEntry(
+                                        block.entry,
+                                        effectiveProjection(),
+                                      ) ||
+                                      !item.runId
+                                    ) {
+                                      return;
+                                    }
                                     const newId = ThreadId.make(crypto.randomUUID());
                                     void runAtomCommand(
                                       ui.runtime.registry,
@@ -2264,7 +2462,7 @@ export function ThreadSurface(props: {
                                       {
                                         environmentId: ref.environmentId,
                                         input: {
-                                          sourceThreadId: ref.threadId,
+                                          sourceThreadId: block.entry.sourceThreadId,
                                           targetThreadId: newId,
                                           runId: item.runId,
                                         },
@@ -2287,6 +2485,7 @@ export function ThreadSurface(props: {
                           itemId={item.id}
                           fallbackText={item.text}
                           findQuery={ui.appState.threadFindQuery()}
+                          liveStream={!isLinkedReadOnly()}
                         />
                       </box>
                     );
@@ -2335,21 +2534,27 @@ export function ThreadSurface(props: {
 
                   // 4. Subagent / Delegated Child Thread — clean left rail
                   if (item.type === "subagent") {
-                    const sIcon =
-                      item.status === "completed"
-                        ? ui.icons().done
-                        : item.status === "failed"
-                          ? ui.icons().error
-                          : spinner();
-                    const sColor =
-                      item.status === "completed"
-                        ? ui.theme().semantic.success
-                        : item.status === "failed"
-                          ? c().error
-                          : ui.theme().semantic.info;
+                    const subagentTarget = createMemo(() => resolveSubagentTarget(item));
+                    const effectiveRemoteChild = createMemo(
+                      () => subagentsById().get(item.subagentId)?.remoteChild ?? item.remoteChild,
+                    );
+                    const subagentPres = createMemo(() => {
+                      const projected = subagentsById().get(item.subagentId);
+                      const effectiveStatus = resolveSubagentEffectiveStatus(
+                        item,
+                        projected,
+                        resolveSubagentShell(item),
+                      );
+                      return resolveSubagentPresentation(
+                        effectiveStatus,
+                        ui.icons(),
+                        isActiveSubagentStatus(effectiveStatus) ? spinner() : undefined,
+                      );
+                    });
+                    const subagentColor = () => toneColor(ui.theme(), subagentPres().tone);
                     return (
                       <RailBlock
-                        railColor={isBlockSelected() ? c().accent : sColor}
+                        railColor={isBlockSelected() ? c().accent : subagentColor()}
                         bg={c().surfaceRaised}
                         onMouseDown={() => {
                           setBlockCursor(idx());
@@ -2357,17 +2562,21 @@ export function ThreadSurface(props: {
                         }}
                       >
                         <box flexDirection="row" justifyContent="space-between" width="100%">
-                          <text fg={sColor}>
-                            <strong>{`${sIcon} Subagent (${item.driver}) · ${item.status}`}</strong>
+                          <text fg={subagentColor()}>
+                            <strong>
+                              {`${subagentPres().icon} Subagent (${item.driver}) · ${subagentPres().status}${effectiveRemoteChild() ? ` · ${effectiveRemoteChild()!.label}` : ""}`}
+                            </strong>
                           </text>
-                          <Show when={item.childThreadId}>
-                            <QuietAction
-                              label="open split"
-                              keyHint="Enter"
-                              color={c().accent}
-                              bold={true}
-                              onPress={() => toggleBlockFold(block)}
-                            />
+                          <Show when={subagentTarget()}>
+                            {(target) => (
+                              <QuietAction
+                                label={target().linked ? `open (${target().linked!.label})` : "open split"}
+                                keyHint="Enter"
+                                color={c().accent}
+                                bold={true}
+                                onPress={() => toggleBlockFold(block)}
+                              />
+                            )}
                           </Show>
                         </box>
                         <Show when={item.prompt}>
@@ -2401,34 +2610,37 @@ export function ThreadSurface(props: {
                         <text fg={isBlockSelected() ? c().accent : c().textMuted}>
                           {`── ${ui.icons().checkpoint} checkpoint · ${fileCount} file${fileCount === 1 ? "" : "s"}`}
                         </text>
-                        <QuietAction
-                          label="revert"
-                          keyHint="u"
-                          color={c().warning}
-                          onPress={() => {
-                            void ui.surfaceManager.openOverlay({
-                              kind: "confirm",
-                              title: "Revert Checkpoint",
-                              message: `Revert workspace back to checkpoint ${item.checkpointId}?`,
-                              confirmLabel: "Revert",
-                              onConfirm: () => {
-                                void runAtomCommand(
-                                  ui.runtime.registry,
-                                  ui.runtime.atoms.threadCommands.revertCheckpoint,
-                                  {
-                                    environmentId: ref.environmentId,
-                                    input: {
-                                      threadId: ref.threadId,
-                                      checkpointId: item.checkpointId,
-                                      scopeId: item.scopeId,
+                        <Show when={!isLinkedReadOnly()}>
+                          <QuietAction
+                            label="revert"
+                            keyHint="u"
+                            color={c().warning}
+                            onPress={() => {
+                              if (isLinkedReadOnly()) return;
+                              void ui.surfaceManager.openOverlay({
+                                kind: "confirm",
+                                title: "Revert Checkpoint",
+                                message: `Revert workspace back to checkpoint ${item.checkpointId}?`,
+                                confirmLabel: "Revert",
+                                onConfirm: () => {
+                                  void runAtomCommand(
+                                    ui.runtime.registry,
+                                    ui.runtime.atoms.threadCommands.revertCheckpoint,
+                                    {
+                                      environmentId: ref.environmentId,
+                                      input: {
+                                        threadId: ref.threadId,
+                                        checkpointId: item.checkpointId,
+                                        scopeId: item.scopeId,
+                                      },
                                     },
-                                  },
-                                );
-                                ui.appState.pushToast("Reverted checkpoint", "success");
-                              },
-                            });
-                          }}
-                        />
+                                  );
+                                  ui.appState.pushToast("Reverted checkpoint", "success");
+                                },
+                              });
+                            }}
+                          />
+                        </Show>
                       </box>
                     );
                   }
@@ -2542,6 +2754,75 @@ export function ThreadSurface(props: {
 
                   if (item.type === "system_notice") {
                     return <text fg={c().textMuted}>{`${ui.icons().info} ${item.message}`}</text>;
+                  }
+
+                  if (item.type === "notification") {
+                    const summary = createMemo(() => summarizeNotificationItem(item, ui.icons()));
+                    const notifColor = () => toneColor(ui.theme(), summary().tone);
+                    return (
+                      <RailBlock
+                        railColor={isBlockSelected() ? c().accent : notifColor()}
+                        bg={summary().tone === "error" ? c().errorSurface : c().surfaceRaised}
+                        onMouseDown={() => {
+                          setBlockCursor(idx());
+                          setComposerFocused(false);
+                        }}
+                      >
+                        <box flexDirection="row" justifyContent="space-between" width="100%">
+                          <text fg={notifColor()} flexShrink={1}>
+                            <strong>{`${summary().icon} ${summary().summary}`}</strong>
+                          </text>
+                          <text fg={c().textMuted} flexShrink={0}>
+                            {formatRelativeTime(item.updatedAt)}
+                          </text>
+                        </box>
+                        <Show when={summary().detail}>
+                          <text fg={c().textMuted}>
+                            {truncateText(summary().detail!.replace(/\s+/g, " "), 220)}
+                          </text>
+                        </Show>
+                      </RailBlock>
+                    );
+                  }
+
+                  if (item.type === "user_input_request") {
+                    const summary = createMemo(() => summarizeUserInputRequestItem(item));
+                    const qaColor = () =>
+                      item.questionAnswer ? ui.theme().semantic.indigo : c().textMuted;
+                    return (
+                      <RailBlock
+                        railColor={isBlockSelected() ? c().accent : qaColor()}
+                        bg={c().surfaceRaised}
+                        onMouseDown={() => {
+                          setBlockCursor(idx());
+                          setComposerFocused(false);
+                        }}
+                      >
+                        <box flexDirection="row" justifyContent="space-between" width="100%">
+                          <text fg={qaColor()}>
+                            <strong>{`${ui.icons().question} ${summary().statusLabel}`}</strong>
+                          </text>
+                          <text fg={c().textMuted}>{formatRelativeTime(item.updatedAt)}</text>
+                        </box>
+                        <For each={summary().entries}>
+                          {(qa) => (
+                            <box flexDirection="column" gap={0}>
+                              <text fg={c().textMuted}>
+                                {truncateText(
+                                  qa.header ? `${qa.header}: ${qa.question}` : qa.question,
+                                  Math.max(24, paneWidth() - 10),
+                                )}
+                              </text>
+                              <Show when={qa.answer}>
+                                <text fg={c().text}>
+                                  {`${ui.icons().done} ${truncateText(qa.answer!, Math.max(24, paneWidth() - 12))}`}
+                                </text>
+                              </Show>
+                            </box>
+                          )}
+                        </For>
+                      </RailBlock>
+                    );
                   }
 
                   return null;
@@ -2927,73 +3208,94 @@ export function ThreadSurface(props: {
       </Show>
 
       {/* Borderless Auto-Growing Composer Dock (1–8 lines, hairline top + left rail) */}
-      <box
-        flexDirection="column"
-        flexShrink={0}
-        width="100%"
-        border={["top"]}
-        borderColor={composerFocused() && isFocused() ? c().accent : c().border}
-        backgroundColor={c().surface}
-        paddingLeft={1}
-        paddingRight={1}
-        onMouseDown={() => {
-          ui.appState.closeDetailsPopover();
-          setComposerFocused(true);
-        }}
+      <Show
+        when={!isLinkedReadOnly()}
+        fallback={
+          <box
+            flexDirection="row"
+            justifyContent="space-between"
+            flexShrink={0}
+            width="100%"
+            border={["top"]}
+            borderColor={c().border}
+            backgroundColor={c().surface}
+            paddingLeft={1}
+            paddingRight={1}
+          >
+            <text fg={c().textMuted} wrapMode="none">
+              {`${ui.icons().link} Read-only linked thread${linkedLabel() ? ` (${linkedLabel()})` : ""} · j/k navigate · y yank`}
+            </text>
+          </box>
+        }
       >
         <box
-          flexDirection="row"
+          flexDirection="column"
+          flexShrink={0}
           width="100%"
-          border={["left"]}
+          border={["top"]}
           borderColor={composerFocused() && isFocused() ? c().accent : c().border}
+          backgroundColor={c().surface}
           paddingLeft={1}
+          paddingRight={1}
+          onMouseDown={() => {
+            ui.appState.closeDetailsPopover();
+            setComposerFocused(true);
+          }}
         >
-          <textarea
-            ref={(el) => {
-              textareaRef = el;
-            }}
-            focused={
-              composerFocused() &&
-              isFocused() &&
-              ui.appState.overlay().kind === "none" &&
-              !showDetailsPopover()
-            }
-            initialValue={composerText()}
-            placeholder={
-              isRunning()
-                ? "Queue follow-up or Ctrl+Enter to steer…"
-                : composerFocused()
-                  ? "Ask anything… (@ files, $ skills, / cmds, Ctrl+G $EDITOR, Esc normal)"
-                  : "Press i to compose · j/k navigate · Space leader · ? keymap"
-            }
-            height={composerLines()}
+          <box
+            flexDirection="row"
             width="100%"
-            keyBindings={composerKeyBindings()}
-            textColor={c().text}
-            backgroundColor={c().surface}
-            onContentChange={() => {
-              if (suppressProgrammaticContentChange) return;
-              const val = textareaRef?.plainText ?? "";
-              if (val !== composerText()) {
-                setHistoryCursor(null);
-                refreshProviderWorkspaceSnapshot();
-                setTriggerMenuArmed(true);
+            border={["left"]}
+            borderColor={composerFocused() && isFocused() ? c().accent : c().border}
+            paddingLeft={1}
+          >
+            <textarea
+              ref={(el) => {
+                textareaRef = el;
+              }}
+              focused={
+                composerFocused() &&
+                isFocused() &&
+                ui.appState.overlay().kind === "none" &&
+                !showDetailsPopover()
               }
-              setComposerText(val);
-              setComposerCursorIndex(readComposerCursorIndex(val));
-              ui.appState.setDraftText(draftKey(), val);
-            }}
-            onCursorChange={() => {
-              if (suppressProgrammaticContentChange) return;
-              const val = textareaRef?.plainText ?? composerText();
-              setComposerCursorIndex(readComposerCursorIndex(val));
-            }}
-            onSubmit={() => {
-              void handleSubmitPrompt();
-            }}
-          />
+              initialValue={composerText()}
+              placeholder={
+                isRunning()
+                  ? "Queue follow-up or Ctrl+Enter to steer…"
+                  : composerFocused()
+                    ? "Ask anything… (@ files, $ skills, / cmds, Ctrl+G $EDITOR, Esc normal)"
+                    : "Press i to compose · j/k navigate · Space leader · ? keymap"
+              }
+              height={composerLines()}
+              width="100%"
+              keyBindings={composerKeyBindings()}
+              textColor={c().text}
+              backgroundColor={c().surface}
+              onContentChange={() => {
+                if (suppressProgrammaticContentChange) return;
+                const val = textareaRef?.plainText ?? "";
+                if (val !== composerText()) {
+                  setHistoryCursor(null);
+                  refreshProviderWorkspaceSnapshot();
+                  setTriggerMenuArmed(true);
+                }
+                setComposerText(val);
+                setComposerCursorIndex(readComposerCursorIndex(val));
+                ui.appState.setDraftText(draftKey(), val);
+              }}
+              onCursorChange={() => {
+                if (suppressProgrammaticContentChange) return;
+                const val = textareaRef?.plainText ?? composerText();
+                setComposerCursorIndex(readComposerCursorIndex(val));
+              }}
+              onSubmit={() => {
+                void handleSubmitPrompt();
+              }}
+            />
+          </box>
         </box>
-      </box>
+      </Show>
 
       {/* Unified 1-Line Powerline / Neovim-Style Statusline */}
       <box
@@ -3011,7 +3313,9 @@ export function ThreadSurface(props: {
           <box
             backgroundColor={modePillBg()}
             flexShrink={0}
-            onMouseDown={() => setComposerFocused((f) => !f)}
+            onMouseDown={() => {
+              if (!isLinkedReadOnly()) setComposerFocused((f) => !f);
+            }}
           >
             <text fg={modePillFg()} wrapMode="none">
               <strong>{modePillLabel()}</strong>

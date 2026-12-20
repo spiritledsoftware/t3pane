@@ -14,6 +14,7 @@ import {
   PrimaryConnectionTarget,
   Wakeups,
   type PlatformConnectionRegistration,
+  type SupervisorConnectionState,
 } from "@t3tools/client-runtime/connection";
 import { fetchRemoteEnvironmentDescriptor } from "@t3tools/client-runtime/environment";
 import { createProviderWorkspaceSnapshotRefreshAtomFamily } from "@t3tools/client-runtime/providerSkills";
@@ -80,7 +81,7 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as Socket from "effect/socket/Socket";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 
 import {
   discoverPrimaryServer,
@@ -447,6 +448,19 @@ export async function createT3ClientRuntime(options: CreateT3RuntimeOptions = {}
     return out;
   }).pipe(Atom.withLabel("t3pane:all-server-configs"));
 
+  const allConnectionStatesAtom = Atom.make((get) => {
+    const cat = get(catalog.catalogValueAtom);
+    const out = new Map<EnvironmentId, SupervisorConnectionState>();
+    for (const [envId, entry] of cat.entries) {
+      if (!entry.enabled || entry.unsupportedReason !== undefined) continue;
+      const res = get(catalog.stateAtom(envId));
+      if (AsyncResult.isSuccess(res)) {
+        out.set(envId, res.value);
+      }
+    }
+    return out;
+  }).pipe(Atom.withLabel("t3pane:all-connection-states"));
+
   return {
     discovered,
     hasAuth: Boolean(initialToken),
@@ -457,6 +471,7 @@ export async function createT3ClientRuntime(options: CreateT3RuntimeOptions = {}
       pairRemoteEnvironment,
       allShellSnapshotsAtom,
       allServerConfigsAtom,
+      allConnectionStatesAtom,
       session,
       server,
       providerWorkspaceSnapshotRefresh,

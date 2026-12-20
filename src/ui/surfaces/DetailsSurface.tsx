@@ -12,6 +12,11 @@ import {
   useT3Ui,
 } from "../context.tsx";
 import { QuietAction, ToastStack } from "../components/Primitives.tsx";
+import { useSubagentReachability } from "../thread/subagentReachability.ts";
+import {
+  resolveSubagentEffectiveStatus,
+  resolveSubagentPresentation,
+} from "../thread/timeline.ts";
 
 export interface DetailsPopoverGeometry {
   readonly width: number;
@@ -390,30 +395,45 @@ export function DetailsSurface(props: {
 
           {/* 5. Subagents / Delegated Children */}
           <Show when={(subagents()?.subagents.length ?? 0) > 0}>
-            <box flexDirection="column" border={["bottom"]} borderColor={c().sidebarBorder} paddingBottom={1}>
-              <text fg={c().sidebarMutedForeground}>
-                <strong>SUBAGENTS</strong>
-              </text>
-              <For each={(subagents()?.subagents ?? []).slice(0, 8)}>
-                {(sub) => (
-                  <text
-                    fg={sub.childThreadId ? c().accent : c().textMuted}
-                    onMouseDown={() => {
-                      const e = envId();
-                      if (!e || !sub.childThreadId) return;
-                      dismiss();
-                      void ui.surfaceManager.openSurface("thread", {
-                        id: `subagent-${sub.childThreadId}`,
-                        params: { environmentId: e, threadId: sub.childThreadId },
-                        title: `Subagent (${sub.driver})`,
-                      });
-                    }}
-                  >
-                    {`${ui.icons().subagent} ${sub.driver} (${sub.status})`}
+            {(() => {
+              const reachability = useSubagentReachability({
+                threadEnvironmentId: envId,
+                remoteEnvIds: () =>
+                  (subagents()?.subagents ?? [])
+                    .map((s) => s.remoteChild?.environmentId)
+                    .filter((id): id is EnvironmentId => id !== undefined),
+              });
+              return (
+                <box flexDirection="column" border={["bottom"]} borderColor={c().sidebarBorder} paddingBottom={1}>
+                  <text fg={c().sidebarMutedForeground}>
+                    <strong>SUBAGENTS</strong>
                   </text>
-                )}
-              </For>
-            </box>
+                  <For each={(subagents()?.subagents ?? []).slice(0, 8)}>
+                    {(sub) => {
+                      const target = createMemo(() => reachability.resolveOpenTarget(sub));
+                      const pres = createMemo(() => {
+                        const childShell = reachability.resolveChildShell(sub);
+                        const effectiveStatus = resolveSubagentEffectiveStatus(sub, sub, childShell);
+                        return resolveSubagentPresentation(effectiveStatus, ui.icons());
+                      });
+                      return (
+                        <text
+                          fg={target() ? toneColor(ui.theme(), pres().tone) : c().textMuted}
+                          onMouseDown={() => {
+                            const t = target();
+                            if (!t) return;
+                            dismiss();
+                            reachability.openSubagentTarget(t, sub.driver);
+                          }}
+                        >
+                          {`${pres().icon} ${sub.driver} (${pres().status})${sub.remoteChild ? ` · ${sub.remoteChild.label}` : ""}`}
+                        </text>
+                      );
+                    }}
+                  </For>
+                </box>
+              );
+            })()}
           </Show>
 
           {/* 6. Usage Limits */}
