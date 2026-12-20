@@ -1,12 +1,13 @@
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
+import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import type { EnvironmentId, OrchestrationProjectShell, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { For, Show, createEffect, createMemo, createSignal, untrack } from "solid-js";
 import {
   formatDuration,
   formatRelativeTime,
-  resolveThreadStatusBadge,
   toneColor,
   truncateText,
   useSurfaceKeyContext,
@@ -14,6 +15,16 @@ import {
   type ScopedThread,
 } from "../context.tsx";
 import { ToastStack, useElapsedClock, useSpinnerFrame } from "../components/Primitives.tsx";
+import {
+  buildThreadStatusContext,
+  isThreadActivelySpinning,
+  isThreadActiveTriage,
+  isThreadSettled,
+  isThreadStatusSpinning,
+  presentThreadForStatus,
+  resolveThreadStatusBadge,
+  shouldShowSidebarStatusLabel,
+} from "../../state/threadStatus.ts";
 import { filterListedThreads, resolveListedAncestorRef } from "../../state/threadVisibility.ts";
 
 type SidebarRow =
@@ -71,11 +82,16 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     },
   );
 
+  const threadStatusContext = createMemo(() => buildThreadStatusContext(ui.allThreads()));
+
   const filteredThreads = createMemo<ReadonlyArray<ScopedThread>>(() => {
     const query = ui.appState.sidebarSearch().trim().toLowerCase();
     const projectFilter = ui.appState.selectedProjectId();
     const envFilter = ui.appState.selectedEnvFilter();
     const triage = triageFilter();
+    const statusCtx = threadStatusContext();
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
 
     return filterListedThreads(ui.allThreads(), {
       environmentId: envFilter,
@@ -83,23 +99,21 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     })
       .filter((entry) => {
         if (triage === "inbox") {
-          const settled = Boolean(
-            entry.thread.settledAt || entry.thread.settledOverride === "settled",
-          );
-          const snoozed = Boolean(
-            entry.thread.snoozedUntil && DateTime.toEpochMillis(entry.thread.snoozedUntil) > Date.now(),
+          const settled = isThreadSettled(entry.thread);
+          const snoozed = effectiveSnoozed(
+            presentThreadForStatus(entry.thread, {
+              environmentId: entry.environmentId,
+              context: statusCtx,
+            }),
+            { now: nowIso },
           );
           if (settled || snoozed) return false;
         } else if (triage === "active") {
-          const running = Boolean(
-            entry.thread.activeRunId ||
-              entry.thread.status === "running" ||
-              entry.thread.status === "starting" ||
-              entry.thread.status === "preparing" ||
-              entry.thread.pendingRuntimeRequest ||
-              entry.thread.hasActionableProposedPlan,
-          );
-          if (!running) return false;
+          const presented = presentThreadForStatus(entry.thread, {
+            environmentId: entry.environmentId,
+            context: statusCtx,
+          });
+          if (!isThreadActiveTriage(presented, nowMs)) return false;
         }
         if (query) {
           const title = entry.thread.title.toLowerCase();
@@ -118,15 +132,15 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
       .sort((a, b) => DateTime.toEpochMillis(b.thread.updatedAt) - DateTime.toEpochMillis(a.thread.updatedAt));
   });
 
-  const anyRunningThread = createMemo(() =>
-    filteredThreads().some(
-      (t) =>
-        Boolean(t.thread.activeRunId) ||
-        t.thread.status === "running" ||
-        t.thread.status === "starting" ||
-        t.thread.status === "preparing",
-    ),
-  );
+  const anyRunningThread = createMemo(() => {
+    const statusCtx = threadStatusContext();
+    return filteredThreads().some((t) =>
+      isThreadActivelySpinning(t.thread, {
+        environmentId: t.environmentId,
+        context: statusCtx,
+      }),
+    );
+  });
   const spinner = useSpinnerFrame(anyRunningThread);
   const nowClock = useElapsedClock(anyRunningThread);
 
@@ -147,17 +161,8 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
       });
     }
 
-    const isWorking = (t: ScopedThread) =>
-      Boolean(
-        t.thread.activeRunId ||
-          t.thread.status === "running" ||
-          t.thread.status === "starting" ||
-          t.thread.status === "preparing",
-      );
-    const isSnoozed = (t: ScopedThread) =>
-      Boolean(t.thread.snoozedUntil && DateTime.toEpochMillis(t.thread.snoozedUntil) > Date.now());
-    const isSettled = (t: ScopedThread) =>
-      Boolean(t.thread.settledAt || t.thread.settledOverride === "settled");
+    const nowIso = new Date().toISOString();
+    const statusCtx = threadStatusContext();
 
     if (prefs.boringSidebar) {
       // Boring mode: group all threads directly under collapsible Project Folders (scoped by env)
@@ -227,14 +232,16 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     const settled: ScopedThread[] = [];
 
     for (const item of list) {
-      if (item.thread.pinnedAt) {
-        pinned.push(item);
-      } else if (isWorking(item)) {
-        working.push(item);
-      } else if (isSnoozed(item)) {
+      const presented = presentThreadForStatus(item.thread, {
+        environmentId: item.environmentId,
+        context: statusCtx,
+      });
+      if (effectiveSnoozed(presented, { now: nowIso })) {
         snoozed.push(item);
-      } else if (isSettled(item)) {
+      } else if (isThreadSettled(item.thread)) {
         settled.push(item);
+      } else if (item.thread.pinnedAt) {
+        pinned.push(item);
       } else if (item.thread.group) {
         const gid = item.thread.group.id;
         let g = grouped.get(gid);
@@ -243,6 +250,8 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
           grouped.set(gid, g);
         }
         g.items.push(item);
+      } else if (isThreadWorking(presented)) {
+        working.push(item);
       } else {
         activeUngrouped.push(item);
       }
@@ -970,14 +979,14 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
                   sel.threadId === item.thread.id
                 );
               };
-              const isThreadRunning = () =>
-                Boolean(
-                  item.thread.activeRunId ||
-                    item.thread.status === "running" ||
-                    item.thread.status === "starting" ||
-                    item.thread.status === "preparing",
-                );
-              const badge = createMemo(() => resolveThreadStatusBadge(item.thread, ui.icons()));
+              const badge = createMemo(() =>
+                resolveThreadStatusBadge(item.thread, ui.icons(), {
+                  environmentId: item.environmentId,
+                  context: threadStatusContext(),
+                }),
+              );
+              const isThreadSpinning = () => isThreadStatusSpinning(badge().kind);
+              const showStatusLabel = () => shouldShowSidebarStatusLabel(badge());
               const prCount = () =>
                 item.thread.pullRequests?.length ??
                 (item.thread.linkedPullRequest || item.thread.branchPullRequest ? 1 : 0);
@@ -986,7 +995,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
                 item.thread.branchPullRequest?.number ??
                 item.thread.pullRequests?.[0]?.number;
               const relTime = () => {
-                if (isThreadRunning() && item.thread.activityRunStartedAt) {
+                if (isThreadSpinning() && item.thread.activityRunStartedAt) {
                   return formatDuration(
                     Math.max(0, nowClock() - DateTime.toEpochMillis(item.thread.activityRunStartedAt)),
                   );
@@ -1019,7 +1028,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
                   <box flexDirection="row" justifyContent="space-between" width="100%" height={1}>
                     <box flexDirection="row" gap={1} flexShrink={1} overflow="hidden">
                       <text fg={toneColor(ui.theme(), badge().tone)} flexShrink={0} wrapMode="none">
-                        {isThreadRunning() ? spinner() : badge().icon}
+                        {isThreadSpinning() ? spinner() : badge().icon}
                       </text>
                       <Show
                         when={isRenaming()}
@@ -1068,7 +1077,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
                   </box>
 
                   {/* Line 2: Project · Status label · PR badge · Worktree · Jump hint (hidden on ultra-narrow panes) */}
-                  <Show when={!narrow() || badge().urgent || isThreadRunning()}>
+                  <Show when={!narrow() || showStatusLabel()}>
                     <box flexDirection="row" justifyContent="space-between" width="100%" height={1}>
                       <box flexDirection="row" gap={1} flexShrink={1} overflow="hidden">
                         <text fg={c().sidebarMutedForeground} wrapMode="none">
@@ -1079,13 +1088,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
                             Math.max(8, width() - (narrow() ? 6 : 15)),
                           )}
                         </text>
-                        <Show
-                          when={
-                            badge().urgent ||
-                            badge().label === "Working" ||
-                            badge().label === "Goal"
-                          }
-                        >
+                        <Show when={showStatusLabel()}>
                           <text
                             fg={toneColor(ui.theme(), badge().tone)}
                             flexShrink={0}

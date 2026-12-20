@@ -59,12 +59,18 @@ import {
 } from "../state/newThreadDefaults.ts";
 import { filterListedThreads, stepListedThread } from "../state/threadVisibility.ts";
 import {
+  resolveThreadStatusBadge,
+  type ThreadStatusBadge,
+} from "../state/threadStatus.ts";
+import {
   buildSyntaxStyleForRenderer,
   resolveTuiTheme,
   type ResolvedTuiTheme,
 } from "./theme/palette.ts";
-import { getFileIcon, getIcons, UNICODE_ICONS, type TuiIcons } from "./theme/icons.ts";
+import { getFileIcon, getIcons, type TuiIcons } from "./theme/icons.ts";
 import type { ColorInput, KeyEvent, SyntaxStyle } from "@opentui/core";
+
+export { resolveThreadStatusBadge, type ThreadStatusBadge };
 
 export interface ScopedProject {
   readonly environmentId: EnvironmentId;
@@ -77,63 +83,6 @@ export interface ScopedThread {
   readonly environmentLabel: string;
   readonly thread: OrchestrationV2ThreadShell;
   readonly project: OrchestrationProjectShell | null;
-}
-
-export interface ThreadStatusBadge {
-  readonly icon: string;
-  readonly label: string;
-  readonly tone: "info" | "warning" | "indigo" | "error" | "success" | "guest" | "muted";
-  readonly urgent: boolean;
-}
-
-export function resolveThreadStatusBadge(
-  thread: OrchestrationV2ThreadShell,
-  icons: TuiIcons = UNICODE_ICONS,
-): ThreadStatusBadge {
-  if (thread.pendingRuntimeRequest) {
-    if (thread.pendingRuntimeRequest.kind === "user_input") {
-      return { icon: icons.question, label: "Input", tone: "indigo", urgent: true };
-    }
-    return { icon: icons.warning, label: "Approval", tone: "warning", urgent: true };
-  }
-  if ((thread.pendingGuestMessageCount ?? 0) > 0) {
-    return { icon: icons.guest, label: "Request", tone: "guest", urgent: true };
-  }
-  if (thread.status === "failed" || thread.lastError) {
-    if (thread.usageLimitResetAt) {
-      return { icon: icons.warning, label: "Limited", tone: "warning", urgent: true };
-    }
-    return { icon: icons.error, label: "Failed", tone: "error", urgent: true };
-  }
-  if (thread.activeRunId || thread.status === "running" || thread.status === "starting" || thread.status === "preparing") {
-    const label = thread.goal ? "Goal" : thread.status === "preparing" ? "Setting up" : "Working";
-    return { icon: thread.goal ? icons.goal : icons.running, label, tone: "info", urgent: false };
-  }
-  if (thread.status === "waiting" || thread.blockedOnThreadWait) {
-    return { icon: icons.queued, label: "Waiting", tone: "muted", urgent: false };
-  }
-  if (thread.snoozedUntil) {
-    const wakeMs = DateTime.toEpochMillis(thread.snoozedUntil);
-    if (wakeMs > Date.now()) {
-      return { icon: icons.snoozed, label: "Snoozed", tone: "muted", urgent: false };
-    }
-    return { icon: icons.schedule, label: "Woke", tone: "info", urgent: true };
-  }
-  if (thread.settledAt || thread.settledOverride === "settled") {
-    return { icon: icons.done, label: "Settled", tone: "muted", urgent: false };
-  }
-  if (thread.hasActionableProposedPlan) {
-    return { icon: icons.plan, label: "Needs you", tone: "indigo", urgent: true };
-  }
-  // Check unread completion
-  const lastVisitMs = thread.lastVisitedAt ? DateTime.toEpochMillis(thread.lastVisitedAt) : 0;
-  const completedMs = thread.latestRunCompletedAt
-    ? DateTime.toEpochMillis(thread.latestRunCompletedAt)
-    : 0;
-  if (completedMs > lastVisitMs && completedMs > 0) {
-    return { icon: icons.done, label: "Done", tone: "success", urgent: false };
-  }
-  return { icon: icons.idle, label: "Idle", tone: "muted", urgent: false };
 }
 
 export function formatRelativeTime(input: DateTime.Utc | string | number | null | undefined): string {
