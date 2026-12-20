@@ -16,6 +16,7 @@ function EnvironmentRow(props: {
   readonly envId: import("@t3tools/contracts").EnvironmentId;
   readonly label: string;
   readonly enabled: boolean;
+  readonly unsupportedReason?: string | undefined;
   readonly pinned: boolean;
   readonly isPrimary: boolean;
   readonly active: boolean;
@@ -29,6 +30,7 @@ function EnvironmentRow(props: {
     return deriveEnvironmentConnectionStatus(
       AsyncResult.isSuccess(res) ? res.value : null,
       props.enabled,
+      props.unsupportedReason,
     );
   });
 
@@ -365,6 +367,7 @@ export function ConnectionsSurface(props: {
                   envId={row.id}
                   label={row.entry.target.label}
                   enabled={row.entry.enabled}
+                  unsupportedReason={row.entry.unsupportedReason}
                   pinned={row.entry.pinned === true}
                   isPrimary={envId() === row.id}
                   active={selectedIdx() === idx()}

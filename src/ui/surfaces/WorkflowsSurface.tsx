@@ -55,7 +55,7 @@ export function WorkflowsSurface(props: {
       setViewMode("all");
       setSelectedIdx(0);
     } else if (key.name === "2") {
-      setViewMode("queue");
+      setViewMode("needs-you");
       setSelectedIdx(0);
     } else if (key.name === "return") {
       const node = selectedNode();
@@ -77,7 +77,7 @@ export function WorkflowsSurface(props: {
           <TabStrip
             items={[
               { id: "all" as const, label: "All", keyHint: "1" },
-              { id: "queue" as const, label: "Needs You", keyHint: "2" },
+              { id: "needs-you" as const, label: "Needs You", keyHint: "2" },
             ]}
             active={viewMode()}
             onSelect={(id) => {

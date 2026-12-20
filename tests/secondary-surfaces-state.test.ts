@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import {
+  AVAILABLE_CONNECTION_STATE,
   ConnectionBlockedError,
   ConnectionTransientError,
   type SupervisorConnectionState,
@@ -27,7 +28,7 @@ import {
   deriveWorkflowRunFeed,
   formatPullRequestMergeMethod,
   nextPullRequestMergeMethod,
-  resolveServerSettingFallbacks,
+  resolveServerSettings,
   resolveWorkflowLinkedThread,
   sliceVisibleArchivedThreads,
 } from "../src/state/secondarySurfaces.ts";
@@ -138,7 +139,7 @@ describe("Workflows state adapter", () => {
     expect(allNodes[0]!.children.map((c) => c.run.runId)).toEqual(["child-skipped"]);
   });
 
-  test("Needs You (queue) includes only runs where needsPerson holds and excludes routine waiting runs", () => {
+  test("Needs You includes only runs where needsPerson holds and excludes routine waiting runs", () => {
     const waitingSleep = makeRun({
       runId: "wait-sleep",
       status: "waiting",
@@ -179,7 +180,7 @@ describe("Workflows state adapter", () => {
       questions: [makeQuestion({ runId: "asked-run", name: "approve" })],
     };
 
-    const queueNodes = deriveWorkflowRunFeed(snapshot, "queue");
+    const queueNodes = deriveWorkflowRunFeed(snapshot, "needs-you");
     expect(queueNodes.map((n) => n.run.runId)).toEqual([
       "paused-run",
       "asked-run",
@@ -364,8 +365,45 @@ describe("Connections state adapter", () => {
       icon: "idle",
     });
 
+    // entry.unsupportedReason short-circuits to muted "unsupported" ahead of !enabled
+    // even when the supervisor disconnected and reset phase to "available"
+    const availableAfterDisconnect = makeConnectionState({ phase: "available" });
+    expect(
+      deriveEnvironmentConnectionStatus(availableAfterDisconnect, true, "Protocol too old"),
+    ).toEqual({
+      label: "unsupported",
+      tone: "muted",
+      icon: "idle",
+    });
+    expect(
+      deriveEnvironmentConnectionStatus(availableAfterDisconnect, false, "Protocol too old"),
+    ).toEqual({
+      label: "unsupported",
+      tone: "muted",
+      icon: "idle",
+    });
+
+    // AVAILABLE_CONNECTION_STATE sentinel maps to "connecting" when enabled, "Off" when disabled
+    expect(deriveEnvironmentConnectionStatus(AVAILABLE_CONNECTION_STATE, true)).toEqual({
+      label: "connecting",
+      tone: "warning",
+      icon: "running",
+    });
+    expect(deriveEnvironmentConnectionStatus(AVAILABLE_CONNECTION_STATE, false)).toEqual({
+      label: "Off",
+      tone: "muted",
+      icon: "idle",
+    });
+    expect(
+      deriveEnvironmentConnectionStatus(AVAILABLE_CONNECTION_STATE, true, "Incompatible server"),
+    ).toEqual({
+      label: "unsupported",
+      tone: "muted",
+      icon: "idle",
+    });
+
     // Backoff maps to reconnecting, and approval-pending maps to awaiting approval
-    expect(deriveEnvironmentConnectionStatus(makeConnectionState({ phase: "backoff" }), true)).toMatchObject({
+    expect(deriveEnvironmentConnectionStatus(makeConnectionState({ phase: "backoff" }), true)).toEqual({
       label: "reconnecting",
       tone: "warning",
       icon: "running",
@@ -381,11 +419,10 @@ describe("Connections state adapter", () => {
         }),
         true,
       ),
-    ).toMatchObject({
+    ).toEqual({
       label: "awaiting approval",
       tone: "indigo",
       icon: "question",
-      awaitingApproval: true,
     });
 
     // Blocked (non-unsupported) maps to error
@@ -481,7 +518,7 @@ describe("Connections state adapter", () => {
 
 describe("Settings state adapter", () => {
   test("ServerSettings fallbacks match DEFAULT_SERVER_SETTINGS", () => {
-    const resolved = resolveServerSettingFallbacks(null);
+    const resolved = resolveServerSettings(null);
     expect(resolved.backgroundCompactionEnabled).toBe(false);
     expect(resolved.threadGroupsEnabled).toBe(false);
     expect(resolved.sidebarAutoSettleKeepPullRequests).toBe(false);
@@ -500,6 +537,12 @@ describe("Settings state adapter", () => {
     expect(resolved.reviewGuidesEnabled).toBe(DEFAULT_SERVER_SETTINGS.reviewGuidesEnabled);
     expect(resolved.mcpGatewayEnabled).toBe(DEFAULT_SERVER_SETTINGS.mcpGatewayEnabled);
     expect(resolved.pullRequestMergeMethod).toBe(DEFAULT_SERVER_SETTINGS.pullRequestMergeMethod);
+
+    // Partial/sparse settings preserve provided overrides and fall back to defaults
+    const partial = resolveServerSettings({ reviewGuidesEnabled: true });
+    expect(partial.reviewGuidesEnabled).toBe(true);
+    expect(partial.mcpGatewayEnabled).toBe(false);
+    expect(partial.pullRequestMergeMethod).toBeNull();
   });
 
   test("cycles pullRequestMergeMethod cleanly including null", () => {
@@ -518,7 +561,6 @@ describe("Settings state adapter", () => {
     expect(
       deriveProviderStatusPresentation(makeProvider({ enabled: false, status: "ready" })),
     ).toEqual({
-      key: "disabled",
       label: "disabled",
       tone: "muted",
       icon: "idle",
@@ -536,7 +578,6 @@ describe("Settings state adapter", () => {
         }),
       ),
     ).toEqual({
-      key: "neutral",
       label: "Sign-in not checked",
       tone: "muted",
       icon: "idle",
@@ -553,7 +594,6 @@ describe("Settings state adapter", () => {
         }),
       ),
     ).toEqual({
-      key: "neutral",
       label: "Sign-in not checked",
       tone: "muted",
       icon: "idle",
@@ -571,7 +611,6 @@ describe("Settings state adapter", () => {
         }),
       ),
     ).toEqual({
-      key: "warning",
       label: "warning",
       tone: "warning",
       icon: "warning",
@@ -579,13 +618,11 @@ describe("Settings state adapter", () => {
 
     // Ready & error states
     expect(deriveProviderStatusPresentation(makeProvider({ status: "ready" }))).toEqual({
-      key: "ready",
       label: "ready",
       tone: "success",
       icon: "done",
     });
     expect(deriveProviderStatusPresentation(makeProvider({ status: "error" }))).toEqual({
-      key: "error",
       label: "error",
       tone: "error",
       icon: "error",

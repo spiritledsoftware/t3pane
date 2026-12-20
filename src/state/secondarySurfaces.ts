@@ -1,9 +1,10 @@
 import {
+  AVAILABLE_CONNECTION_STATE,
   presentConnectionState,
-  type EnvironmentConnectionPhase,
+  type EnvironmentConnectionPresentation,
   type SupervisorConnectionState,
 } from "@t3tools/client-runtime/connection";
-import { peerLinkHealth, type PeerLinkHealth } from "@t3tools/client-runtime/state/peerLinks";
+import { peerLinkHealth } from "@t3tools/client-runtime/state/peerLinks";
 import {
   groupWorkflowRuns,
   listedWorkflowRuns,
@@ -31,7 +32,7 @@ export type SurfaceStatusIcon = "done" | "running" | "warning" | "error" | "ques
 // Workflows surface state
 // ---------------------------------------------------------------------------
 
-export type WorkflowsViewMode = "all" | "queue";
+export type WorkflowsViewMode = "all" | "needs-you";
 
 export interface WorkflowNodePresentation {
   readonly word: string;
@@ -47,19 +48,18 @@ export interface WorkflowLinkedThreadTarget {
 /**
  * Derives the visible workflow run nodes for the Workflows surface using
  * T3 Code's `listedWorkflowRuns`, `groupWorkflowRuns`, and `workflowRunLists`.
- * Top-level `skipped` runs are hidden by default (`showSkipped = false`), and
- * the `"queue"` ("Needs You") tab includes only runs where `needsPerson` holds.
+ * Top-level `skipped` runs are hidden by default, and `"needs-you"` includes
+ * only runs where `needsPerson` holds.
  */
 export function deriveWorkflowRunFeed(
   snapshot: WorkflowRunsSnapshot | null,
   viewMode: WorkflowsViewMode,
-  showSkipped = false,
 ): ReadonlyArray<WorkflowRunNode> {
   if (!snapshot) return [];
-  const { runs } = listedWorkflowRuns(snapshot.runs, showSkipped);
+  const { runs } = listedWorkflowRuns(snapshot.runs, false);
   const groups = groupWorkflowRuns(snapshot.workflows, runs, snapshot.questions);
   const lists = workflowRunLists(groups);
-  return viewMode === "queue" ? lists["needs-you"] : lists.all;
+  return lists[viewMode];
 }
 
 function mapWorkflowTone(tone: WorkflowRunTone): {
@@ -135,131 +135,50 @@ export function resolveWorkflowLinkedThread(
 // ---------------------------------------------------------------------------
 
 export interface EnvironmentConnectionStatusPresentation {
-  readonly phase: EnvironmentConnectionPhase;
   readonly label: string;
   readonly tone: SurfaceSemanticTone;
   readonly icon: SurfaceStatusIcon;
-  readonly awaitingApproval: boolean;
-  readonly error: string | null;
 }
 
 export function deriveEnvironmentConnectionStatus(
   state: SupervisorConnectionState | null,
   enabled: boolean,
+  unsupportedReason?: string,
 ): EnvironmentConnectionStatusPresentation {
-  if (state === null) {
-    if (!enabled) {
-      return {
-        phase: "offline",
-        label: "Off",
-        tone: "muted",
-        icon: "idle",
-        awaitingApproval: false,
-        error: null,
-      };
-    }
-    return {
-      phase: "connecting",
-      label: "connecting",
-      tone: "warning",
-      icon: "running",
-      awaitingApproval: false,
-      error: null,
-    };
-  }
-
-  const presentation = presentConnectionState(state);
+  const presentation: EnvironmentConnectionPresentation =
+    unsupportedReason !== undefined
+      ? { phase: "unsupported", error: unsupportedReason, traceId: null }
+      : (state === null || state === AVAILABLE_CONNECTION_STATE) && enabled
+        ? { phase: "connecting", error: null, traceId: null }
+        : state === null
+          ? { phase: "offline", error: null, traceId: null }
+          : presentConnectionState(state);
 
   if (!enabled && presentation.phase !== "unsupported") {
-    return {
-      phase: presentation.phase,
-      label: "Off",
-      tone: "muted",
-      icon: "idle",
-      awaitingApproval: false,
-      error: null,
-    };
+    return { label: "Off", tone: "muted", icon: "idle" };
   }
 
   switch (presentation.phase) {
     case "connected":
-      return {
-        phase: "connected",
-        label: "connected",
-        tone: "success",
-        icon: "done",
-        awaitingApproval: false,
-        error: null,
-      };
+      return { label: "connected", tone: "success", icon: "done" };
     case "unsupported":
-      return {
-        phase: "unsupported",
-        label: "unsupported",
-        tone: "muted",
-        icon: "idle",
-        awaitingApproval: false,
-        error: presentation.error,
-      };
+      return { label: "unsupported", tone: "muted", icon: "idle" };
     case "error":
-      return {
-        phase: "error",
-        label: "error",
-        tone: "error",
-        icon: "error",
-        awaitingApproval: false,
-        error: presentation.error,
-      };
+      return { label: "error", tone: "error", icon: "error" };
     case "reconnecting":
-      if (presentation.awaitingApproval) {
-        return {
-          phase: "reconnecting",
-          label: "awaiting approval",
-          tone: "indigo",
-          icon: "question",
-          awaitingApproval: true,
-          error: presentation.error,
-        };
-      }
-      return {
-        phase: "reconnecting",
-        label: "reconnecting",
-        tone: "warning",
-        icon: "running",
-        awaitingApproval: false,
-        error: presentation.error,
-      };
+      return presentation.awaitingApproval
+        ? { label: "awaiting approval", tone: "indigo", icon: "question" }
+        : { label: "reconnecting", tone: "warning", icon: "running" };
     case "connecting":
-      return {
-        phase: "connecting",
-        label: "connecting",
-        tone: "warning",
-        icon: "running",
-        awaitingApproval: false,
-        error: presentation.error,
-      };
+      return { label: "connecting", tone: "warning", icon: "running" };
     case "available":
-      return {
-        phase: "available",
-        label: "available",
-        tone: "muted",
-        icon: "idle",
-        awaitingApproval: false,
-        error: null,
-      };
+      return { label: "available", tone: "muted", icon: "idle" };
     case "offline":
-      return {
-        phase: "offline",
-        label: "offline",
-        tone: "muted",
-        icon: "idle",
-        awaitingApproval: false,
-        error: null,
-      };
+      return { label: "offline", tone: "muted", icon: "idle" };
   }
 }
 
 export interface PeerLinkStatusPresentation {
-  readonly health: PeerLinkHealth;
   readonly label: string;
   readonly tone: SurfaceSemanticTone;
   readonly icon: SurfaceStatusIcon;
@@ -273,47 +192,17 @@ export function derivePeerLinkPresentation(
   const health = peerLinkHealth(peer, now);
   switch (health.kind) {
     case "expired":
-      return {
-        health,
-        label: "expired",
-        tone: "error",
-        icon: "error",
-        detail: null,
-      };
+      return { label: "expired", tone: "error", icon: "error", detail: null };
     case "unreachable":
-      return {
-        health,
-        label: "unreachable",
-        tone: "error",
-        icon: "error",
-        detail: health.detail,
-      };
+      return { label: "unreachable", tone: "error", icon: "error", detail: health.detail };
     case "failing":
-      return {
-        health,
-        label: "failing",
-        tone: "error",
-        icon: "error",
-        detail: health.detail,
-      };
+      return { label: "failing", tone: "error", icon: "error", detail: health.detail };
     case "reachable":
       if (health.expiresInDays !== null) {
         const days = Math.max(1, health.expiresInDays);
-        return {
-          health,
-          label: `expires in ${days}d`,
-          tone: "warning",
-          icon: "warning",
-          detail: null,
-        };
+        return { label: `expires in ${days}d`, tone: "warning", icon: "warning", detail: null };
       }
-      return {
-        health,
-        label: "reachable",
-        tone: "success",
-        icon: "done",
-        detail: null,
-      };
+      return { label: "reachable", tone: "success", icon: "done", detail: null };
   }
 }
 
@@ -331,37 +220,10 @@ export const PULL_REQUEST_MERGE_METHOD_CYCLE: ReadonlyArray<PullRequestMergeMeth
 
 export const MAX_VISIBLE_ARCHIVED_THREADS = 60;
 
-export function resolveServerSettingFallbacks(settings: ServerSettings | null) {
-  return {
-    defaultAutoPull: settings?.defaultAutoPull ?? DEFAULT_SERVER_SETTINGS.defaultAutoPull,
-    workflowsEnabled: settings?.workflowsEnabled ?? DEFAULT_SERVER_SETTINGS.workflowsEnabled,
-    guestSharingEnabled:
-      settings?.guestSharingEnabled ?? DEFAULT_SERVER_SETTINGS.guestSharingEnabled,
-    promptSuggestionsEnabled:
-      settings?.promptSuggestionsEnabled ?? DEFAULT_SERVER_SETTINGS.promptSuggestionsEnabled,
-    backgroundCompactionEnabled:
-      settings?.backgroundCompactionEnabled ?? DEFAULT_SERVER_SETTINGS.backgroundCompactionEnabled,
-    threadGroupsEnabled:
-      settings?.threadGroupsEnabled ?? DEFAULT_SERVER_SETTINGS.threadGroupsEnabled,
-    sidebarAutoSettleKeepPullRequests:
-      settings?.sidebarAutoSettleKeepPullRequests ??
-      DEFAULT_SERVER_SETTINGS.sidebarAutoSettleKeepPullRequests,
-    sidebarAutoSettleOnMerge:
-      settings?.sidebarAutoSettleOnMerge ?? DEFAULT_SERVER_SETTINGS.sidebarAutoSettleOnMerge,
-    autoResumeLimitedThreads:
-      settings?.autoResumeLimitedThreads ?? DEFAULT_SERVER_SETTINGS.autoResumeLimitedThreads,
-    pullRequestMergeMethod:
-      settings?.pullRequestMergeMethod ?? DEFAULT_SERVER_SETTINGS.pullRequestMergeMethod,
-    reviewGuidesEnabled:
-      settings?.reviewGuidesEnabled ?? DEFAULT_SERVER_SETTINGS.reviewGuidesEnabled,
-    removeAgentCreditsOnMerge:
-      settings?.removeAgentCreditsOnMerge ?? DEFAULT_SERVER_SETTINGS.removeAgentCreditsOnMerge,
-    newWorktreesStartFromOrigin:
-      settings?.newWorktreesStartFromOrigin ?? DEFAULT_SERVER_SETTINGS.newWorktreesStartFromOrigin,
-    worktreeSubmodules:
-      settings?.worktreeSubmodules ?? DEFAULT_SERVER_SETTINGS.worktreeSubmodules,
-    mcpGatewayEnabled: settings?.mcpGatewayEnabled ?? DEFAULT_SERVER_SETTINGS.mcpGatewayEnabled,
-  };
+export function resolveServerSettings(
+  settings: Partial<ServerSettings> | null,
+): ServerSettings {
+  return settings === null ? DEFAULT_SERVER_SETTINGS : { ...DEFAULT_SERVER_SETTINGS, ...settings };
 }
 
 export function nextPullRequestMergeMethod(
@@ -377,10 +239,7 @@ export function formatPullRequestMergeMethod(method: PullRequestMergeMethod | nu
   return method ?? "auto";
 }
 
-export type ProviderStatusKey = "disabled" | "neutral" | "ready" | "warning" | "error";
-
 export interface ProviderStatusPresentation {
-  readonly key: ProviderStatusKey;
   readonly label: string;
   readonly tone: SurfaceSemanticTone;
   readonly icon: SurfaceStatusIcon;
@@ -402,43 +261,18 @@ export function deriveProviderStatusPresentation(
   provider: ServerProvider,
 ): ProviderStatusPresentation {
   if (!provider.enabled || provider.status === "disabled") {
-    return {
-      key: "disabled",
-      label: "disabled",
-      tone: "muted",
-      icon: "idle",
-    };
+    return { label: "disabled", tone: "muted", icon: "idle" };
   }
   if (isAntigravitySignInUnchecked(provider)) {
-    return {
-      key: "neutral",
-      label: "Sign-in not checked",
-      tone: "muted",
-      icon: "idle",
-    };
+    return { label: "Sign-in not checked", tone: "muted", icon: "idle" };
   }
   if (provider.status === "ready") {
-    return {
-      key: "ready",
-      label: "ready",
-      tone: "success",
-      icon: "done",
-    };
+    return { label: "ready", tone: "success", icon: "done" };
   }
   if (provider.status === "error") {
-    return {
-      key: "error",
-      label: "error",
-      tone: "error",
-      icon: "error",
-    };
+    return { label: "error", tone: "error", icon: "error" };
   }
-  return {
-    key: "warning",
-    label: "warning",
-    tone: "warning",
-    icon: "warning",
-  };
+  return { label: "warning", tone: "warning", icon: "warning" };
 }
 
 export function sliceVisibleArchivedThreads<T>(threads: ReadonlyArray<T>): ReadonlyArray<T> {

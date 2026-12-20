@@ -43,7 +43,7 @@ import {
   deriveProviderStatusPresentation,
   formatPullRequestMergeMethod,
   nextPullRequestMergeMethod,
-  resolveServerSettingFallbacks,
+  resolveServerSettings,
   sliceVisibleArchivedThreads,
 } from "../../state/secondarySurfaces.ts";
 import { formatRelativeTime, toneColor, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
@@ -273,7 +273,7 @@ export function SettingsSurface(props: {
   const prefs = () => ui.appState.preferences();
   const serverSettings = () => ui.activeServerConfig()?.settings ?? null;
   const resolvedServerSettings = createMemo(() =>
-    resolveServerSettingFallbacks(serverSettings()),
+    resolveServerSettings(serverSettings()),
   );
 
   createEffect(() => {
