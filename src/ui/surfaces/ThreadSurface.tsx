@@ -10,6 +10,7 @@ import {
   latestProviderTurnTokenUsage,
 } from "@t3tools/client-runtime/state/context-window";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type { PendingUserInputDraftAnswer } from "@t3tools/client-runtime/state/pending-user-input";
 import type { ThreadPendingApproval } from "@t3tools/client-runtime/state/thread-requests";
 import {
   EnvironmentId,
@@ -39,6 +40,24 @@ import {
   resolveEffectiveWorkspaceMode,
   type WorkspaceMode,
 } from "../../state/newThreadDefaults.ts";
+import {
+  APPROVAL_NOT_LIVE_MESSAGE,
+  USER_INPUT_NOT_RESUMABLE_MESSAGE,
+  canDismissUserInput,
+  canRespondToUserInput,
+  createInitialUserInputDrafts,
+  executeApprovalResponse,
+  executeUserInputDismissal,
+  executeUserInputSubmission,
+  hasLivePendingApproval,
+  isApprovalLive,
+  isUserInputOptionSelected,
+  resolvePendingApprovalsBeforePrompt,
+  sortPendingApprovals,
+  sortPendingUserInputs,
+  toggleUserInputOption,
+  userInputRequestScopeKey,
+} from "../../state/threadRequests.ts";
 import {
   DiffStatPips,
   HighlightedText,
@@ -235,7 +254,30 @@ export function ThreadSurface(props: {
   const [expandedWorkGroups, setExpandedWorkGroups] = createSignal<ReadonlySet<string>>(new Set());
   const [expandedPlans, setExpandedPlans] = createSignal<ReadonlySet<string>>(new Set());
   const [userInputStep, setUserInputStep] = createSignal(0);
-  const [userInputAnswers, setUserInputAnswers] = createSignal<Record<string, string | string[]>>({});
+  const [userInputDrafts, setUserInputDrafts] = createSignal<
+    Record<string, PendingUserInputDraftAnswer>
+  >({});
+  const inFlightApprovalIds = new Set<string>();
+  const inFlightUserInputIds = new Set<string>();
+
+  const pendingApprovals = createMemo(() =>
+    sortPendingApprovals(pendingRequests()?.approvals ?? []),
+  );
+  const pendingUserInputs = createMemo(() =>
+    sortPendingUserInputs(pendingRequests()?.userInputs ?? []),
+  );
+  const activePendingApproval = createMemo(() => pendingApprovals()[0] ?? null);
+  const activePendingUserInput = createMemo(() => pendingUserInputs()[0] ?? null);
+
+  const activeUserInputScopeKey = createMemo(() =>
+    userInputRequestScopeKey(threadRef(), activePendingUserInput()?.requestId),
+  );
+  createEffect(
+    on(activeUserInputScopeKey, () => {
+      setUserInputStep(0);
+      setUserInputDrafts(createInitialUserInputDrafts(untrack(activePendingUserInput)));
+    }),
+  );
   const [triggerIndex, setTriggerIndex] = createSignal(0);
   const [triggerMenuArmed, setTriggerMenuArmed] = createSignal(false);
   const [dismissedTriggerKey, setDismissedTriggerKey] = createSignal<string | null>(null);
@@ -850,6 +892,24 @@ export function ThreadSurface(props: {
     applyComposerText(nextText, nextCursor);
   };
 
+  const clearComposerAfterSend = (key: string) => {
+    setHistoryCursor(null);
+    setHistoryDraftBackup("");
+    setTriggerMenuArmed(false);
+    setComposerText("");
+    setComposerCursorIndex(0);
+    setDismissedTriggerKey(null);
+    ui.appState.setDraftText(key, "");
+    if (textareaRef) {
+      suppressProgrammaticContentChange = true;
+      try {
+        textareaRef.clear();
+      } finally {
+        suppressProgrammaticContentChange = false;
+      }
+    }
+  };
+
   let submitInFlight = false;
   const handleSubmitPrompt = async (opts?: {
     steer?: boolean;
@@ -860,30 +920,49 @@ export function ThreadSurface(props: {
     const text = textareaRef ? textareaRef.plainText : composerText();
     if (!text.trim()) return false;
     const key = draftKey();
+    const ref = threadRef();
     submitInFlight = true;
     try {
+      let shouldSteerAfterDecline = false;
+      if (ref && !isPinnedToDifferentThread()) {
+        const redirectRes = await resolvePendingApprovalsBeforePrompt(
+          pendingApprovals(),
+          text,
+          (requestId, decision, feedback) =>
+            runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.respondToApproval, {
+              environmentId: ref.environmentId,
+              input: {
+                threadId: ref.threadId,
+                requestId,
+                decision,
+                ...(feedback === undefined ? {} : { feedback }),
+              },
+            }),
+        );
+        if (redirectRes.outcome === "failed") {
+          if (!redirectRes.interrupted) {
+            ui.appState.pushToast(
+              `Failed to decline pending approval: ${redirectRes.errorMessage}`,
+              "error",
+            );
+          }
+          return false;
+        }
+        if (redirectRes.outcome === "feedback_sent") {
+          clearComposerAfterSend(key);
+          ui.appState.pushToast("Sent approval feedback", "info");
+          return true;
+        }
+        shouldSteerAfterDecline = redirectRes.shouldSteer;
+      }
       const ok = await ui.sendPrompt({
         text,
-        steer: opts?.steer,
+        steer: shouldSteerAfterDecline ? (opts?.queue ? opts?.steer : true) : opts?.steer,
         queue: opts?.queue,
         background: opts?.background,
       });
       if (ok) {
-        setHistoryCursor(null);
-        setHistoryDraftBackup("");
-        setTriggerMenuArmed(false);
-        setComposerText("");
-        setComposerCursorIndex(0);
-        setDismissedTriggerKey(null);
-        ui.appState.setDraftText(key, "");
-        if (textareaRef) {
-          suppressProgrammaticContentChange = true;
-          try {
-            textareaRef.clear();
-          } finally {
-            suppressProgrammaticContentChange = false;
-          }
-        }
+        clearComposerAfterSend(key);
       }
       return ok;
     } finally {
@@ -894,54 +973,79 @@ export function ThreadSurface(props: {
   const handleApproval = async (
     approval: ThreadPendingApproval,
     decision: ProviderApprovalDecision,
-  ) => {
+  ): Promise<boolean> => {
     const ref = threadRef();
-    if (!ref) return;
-    await runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.respondToApproval, {
-      environmentId: ref.environmentId,
-      input: {
-        threadId: ref.threadId,
-        requestId: approval.requestId,
-        decision,
-      },
+    if (!ref) return false;
+    return executeApprovalResponse({
+      approval,
+      decision,
+      inFlightIds: inFlightApprovalIds,
+      execute: () =>
+        runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.respondToApproval, {
+          environmentId: ref.environmentId,
+          input: {
+            threadId: ref.threadId,
+            requestId: approval.requestId,
+            decision,
+          },
+        }),
+      pushToast: ui.appState.pushToast,
     });
-    ui.appState.pushToast(
-      `Approval: ${decision}`,
-      decision === "decline" || decision === "cancel" ? "warning" : "success",
-    );
   };
 
-  const handleSubmitUserInput = async () => {
+  const handleSubmitUserInput = async (): Promise<boolean> => {
     const ref = threadRef();
-    const req = pendingRequests()?.userInputs[0];
-    if (!ref || !req) return;
-    await runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.respondToUserInput, {
-      environmentId: ref.environmentId,
-      input: {
-        threadId: ref.threadId,
-        requestId: req.requestId,
-        answers: userInputAnswers(),
+    const req = activePendingUserInput();
+    if (!ref || !req) return false;
+    const scopeKeyAtCall = activeUserInputScopeKey();
+    return executeUserInputSubmission({
+      request: req,
+      drafts: userInputDrafts(),
+      scopeKeyAtCall,
+      getCurrentScopeKey: activeUserInputScopeKey,
+      inFlightIds: inFlightUserInputIds,
+      execute: (answers) =>
+        runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.respondToUserInput, {
+          environmentId: ref.environmentId,
+          input: {
+            threadId: ref.threadId,
+            requestId: req.requestId,
+            answers,
+          },
+        }),
+      onIncomplete: (index) => setUserInputStep(index),
+      onReset: () => {
+        setUserInputDrafts({});
+        setUserInputStep(0);
       },
+      pushToast: ui.appState.pushToast,
     });
-    setUserInputAnswers({});
-    setUserInputStep(0);
-    ui.appState.pushToast("Response submitted", "success");
   };
 
-  const handleDismissUserInput = async () => {
+  const handleDismissUserInput = async (): Promise<boolean> => {
     const ref = threadRef();
-    const req = pendingRequests()?.userInputs[0];
-    if (!ref || !req) return;
-    await runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.dismissUserInput, {
-      environmentId: ref.environmentId,
-      input: {
-        threadId: ref.threadId,
-        requestId: req.requestId,
+    const req = activePendingUserInput();
+    if (!ref || !req) return false;
+    const scopeKeyAtCall = activeUserInputScopeKey();
+    return executeUserInputDismissal({
+      request: req,
+      scopeKeyAtCall,
+      getCurrentScopeKey: activeUserInputScopeKey,
+      inFlightIds: inFlightUserInputIds,
+      execute: () =>
+        runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.dismissUserInput, {
+          environmentId: ref.environmentId,
+          input: {
+            threadId: ref.threadId,
+            requestId: req.requestId,
+          },
+        }),
+      onReset: () => {
+        setUserInputDrafts({});
+        setUserInputStep(0);
       },
+      pushToast: ui.appState.pushToast,
     });
-    setUserInputAnswers({});
-    setUserInputStep(0);
-    ui.appState.pushToast("Question dismissed", "info");
   };
 
   const isRunning = () => {
@@ -1083,8 +1187,12 @@ export function ThreadSurface(props: {
     }
 
     // Pending approvals single-key shortcuts when in NORMAL mode or composer empty
-    const firstApproval = pendingRequests()?.approvals[0];
-    if (firstApproval && (!composerFocused() || composerText().trim().length === 0)) {
+    const firstApproval = activePendingApproval();
+    if (
+      firstApproval &&
+      isApprovalLive(firstApproval) &&
+      (!composerFocused() || composerText().trim().length === 0)
+    ) {
       if (key.name === "y" && !key.ctrl && !key.option) {
         key.preventDefault();
         void handleApproval(firstApproval, "accept");
@@ -1108,23 +1216,18 @@ export function ThreadSurface(props: {
     }
 
     // Pending user input (`ask_question`) 1..9 quick option selection
-    const firstUserInput = pendingRequests()?.userInputs[0];
-    if (firstUserInput && (!composerFocused() || (key.option && /^[1-9]$/.test(key.name)))) {
+    const firstUserInput = activePendingUserInput();
+    if (
+      firstUserInput &&
+      canRespondToUserInput(firstUserInput) &&
+      (!composerFocused() || (key.option && /^[1-9]$/.test(key.name)))
+    ) {
       const q = firstUserInput.questions[userInputStep()];
       if (q && /^[1-9]$/.test(key.name)) {
         const opt = q.options[Number(key.name) - 1];
         if (opt) {
           key.preventDefault();
-          setUserInputAnswers((prev) => {
-            if (q.multiSelect) {
-              const cur = Array.isArray(prev[q.id]) ? (prev[q.id] as string[]) : [];
-              const next = cur.includes(opt.label)
-                ? cur.filter((x) => x !== opt.label)
-                : [...cur, opt.label];
-              return { ...prev, [q.id]: next };
-            }
-            return { ...prev, [q.id]: opt.label };
-          });
+          setUserInputDrafts((prev) => toggleUserInputOption(q, prev, opt));
           if (!q.multiSelect && userInputStep() + 1 < firstUserInput.questions.length) {
             setUserInputStep((s) => s + 1);
           }
@@ -1492,7 +1595,7 @@ export function ThreadSurface(props: {
         ],
   );
 
-  const hasPendingApproval = () => (pendingRequests()?.approvals.length ?? 0) > 0;
+  const hasPendingApproval = () => hasLivePendingApproval(pendingApprovals());
   const modePillLabel = () => {
     if (hasPendingApproval()) return " APPROVE ";
     if (composerFocused()) return " INSERT ";
@@ -2476,140 +2579,155 @@ export function ThreadSurface(props: {
       </box>
 
       {/* Interactive Interrupt Dock 1: Pending Approvals (left warning rail) */}
-      <Show when={(pendingRequests()?.approvals.length ?? 0) > 0}>
-        <For each={pendingRequests()!.approvals.slice(0, 1)}>
-          {(approval) => (
-            <box paddingLeft={1} paddingRight={1} flexShrink={0}>
-              <RailBlock railColor={c().warning} bg={c().warningSurface}>
-                <text fg={c().warning}>
-                  <strong>{`${ui.icons().warning} Approval Required · ${approval.requestKind}`}</strong>
-                </text>
-                <Show when={approval.detail}>
-                  <text fg={c().text}>{truncateText(approval.detail!, 200)}</text>
-                </Show>
-                <Show when={approval.reason}>
-                  <text fg={c().textMuted}>{truncateText(approval.reason!, 160)}</text>
-                </Show>
+      <Show when={activePendingApproval()}>
+        {(approval) => (
+          <box paddingLeft={1} paddingRight={1} flexShrink={0}>
+            <RailBlock railColor={c().warning} bg={c().warningSurface}>
+              <text fg={c().warning}>
+                <strong>{`${ui.icons().warning} Approval Required · ${approval().requestKind}`}</strong>
+              </text>
+              <Show when={approval().detail}>
+                <text fg={c().text}>{truncateText(approval().detail!, 200)}</text>
+              </Show>
+              <Show when={approval().reason}>
+                <text fg={c().textMuted}>{truncateText(approval().reason!, 160)}</text>
+              </Show>
+              <Show
+                when={isApprovalLive(approval())}
+                fallback={<text fg={c().textMuted}>{APPROVAL_NOT_LIVE_MESSAGE}</text>}
+              >
                 <box flexDirection="row" gap={3}>
                   <QuietAction
                     keyHint="y"
                     label="Approve"
                     color={ui.theme().semantic.success}
                     bold={true}
-                    onPress={() => void handleApproval(approval, "accept")}
+                    onPress={() => void handleApproval(approval(), "accept")}
                   />
                   <QuietAction
                     keyHint="a"
                     label="Allow Session"
                     color={ui.theme().semantic.info}
-                    onPress={() => void handleApproval(approval, "acceptForSession")}
+                    onPress={() => void handleApproval(approval(), "acceptForSession")}
                   />
                   <QuietAction
                     keyHint="n"
                     label="Decline"
                     color={c().error}
-                    onPress={() => void handleApproval(approval, "decline")}
+                    onPress={() => void handleApproval(approval(), "decline")}
                   />
                   <QuietAction
                     keyHint="c"
                     label="Cancel"
-                    onPress={() => void handleApproval(approval, "cancel")}
+                    onPress={() => void handleApproval(approval(), "cancel")}
                   />
                 </box>
-              </RailBlock>
-            </box>
-          )}
-        </For>
+              </Show>
+            </RailBlock>
+          </box>
+        )}
       </Show>
 
       {/* Interactive Interrupt Dock 2: Pending User Input (`ask_question`) */}
-      <Show when={(pendingRequests()?.userInputs.length ?? 0) > 0}>
-        {(() => {
-          const req = () => pendingRequests()!.userInputs[0]!;
+      <Show when={activePendingUserInput()}>
+        {(req) => {
           const q = () => req().questions[userInputStep()] ?? req().questions[0];
+          const resumable = () => canRespondToUserInput(req());
           return (
             <Show when={q()}>
-              {(question) => (
-                <box paddingLeft={1} paddingRight={1} flexShrink={0}>
-                  <RailBlock railColor={ui.theme().semantic.indigo} bg={c().surfaceOverlay}>
-                    <box flexDirection="row" justifyContent="space-between" width="100%">
-                      <text fg={ui.theme().semantic.indigo}>
-                        <strong>
-                          {`${ui.icons().question} Question ${userInputStep() + 1}/${req().questions.length} · ${question().header}`}
-                        </strong>
-                      </text>
-                      <QuietAction label="dismiss" onPress={() => void handleDismissUserInput()} />
-                    </box>
-                    <text fg={c().text}>{question().question}</text>
-                    <For each={question().options}>
-                      {(opt, idx) => {
-                        const ans = () => userInputAnswers()[question().id];
-                        const chosen = () =>
-                          Array.isArray(ans())
-                            ? (ans() as string[]).includes(opt.label)
-                            : ans() === opt.label;
-                        return (
-                          <box
-                            flexDirection="row"
-                            gap={1}
-                            onMouseDown={() => {
-                              setUserInputAnswers((prev) => {
-                                if (question().multiSelect) {
-                                  const cur = Array.isArray(prev[question().id])
-                                    ? (prev[question().id] as string[])
-                                    : [];
-                                  return {
-                                    ...prev,
-                                    [question().id]: cur.includes(opt.label)
-                                      ? cur.filter((x) => x !== opt.label)
-                                      : [...cur, opt.label],
-                                  };
-                                }
-                                return { ...prev, [question().id]: opt.label };
-                              });
-                            }}
-                          >
-                            <text fg={chosen() ? c().accent : c().textMuted}>
-                              {`${idx() + 1} ${chosen() ? "●" : "○"} ${opt.label}`}
-                            </text>
-                            <Show when={opt.description}>
-                              <text fg={c().textMuted}>
-                                {`— ${truncateText(opt.description, 60)}`}
-                              </text>
-                            </Show>
-                          </box>
-                        );
-                      }}
-                    </For>
-                    <box flexDirection="row" justifyContent="space-between" width="100%">
-                      <box flexDirection="row" gap={2}>
-                        <Show when={userInputStep() > 0}>
+              {(question) => {
+                const draft = () => userInputDrafts()[question().id];
+                return (
+                  <box paddingLeft={1} paddingRight={1} flexShrink={0}>
+                    <RailBlock railColor={ui.theme().semantic.indigo} bg={c().surfaceOverlay}>
+                      <box flexDirection="row" justifyContent="space-between" width="100%">
+                        <text fg={ui.theme().semantic.indigo}>
+                          <strong>
+                            {`${ui.icons().question} Question ${userInputStep() + 1}/${req().questions.length} · ${question().header}`}
+                          </strong>
+                        </text>
+                        <Show when={canDismissUserInput(req())}>
                           <QuietAction
-                            label="← prev"
-                            onPress={() => setUserInputStep((s) => Math.max(0, s - 1))}
-                          />
-                        </Show>
-                        <Show when={userInputStep() + 1 < req().questions.length}>
-                          <QuietAction
-                            label="next →"
-                            color={c().accent}
-                            onPress={() => setUserInputStep((s) => s + 1)}
+                            label="dismiss"
+                            onPress={() => void handleDismissUserInput()}
                           />
                         </Show>
                       </box>
-                      <QuietAction
-                        label="submit"
-                        color={ui.theme().semantic.success}
-                        bold={true}
-                        onPress={() => void handleSubmitUserInput()}
-                      />
-                    </box>
-                  </RailBlock>
-                </box>
-              )}
+                      <text fg={c().text}>{question().question}</text>
+                      <Show when={draft()?.customAnswer}>
+                        <text fg={c().textMuted}>
+                          {`Default: ${truncateText(draft()!.customAnswer!, 80)}`}
+                        </text>
+                      </Show>
+                      <For each={question().options}>
+                        {(opt, idx) => {
+                          const chosen = () =>
+                            isUserInputOptionSelected(question(), draft(), opt);
+                          return (
+                            <box
+                              flexDirection="row"
+                              gap={1}
+                              onMouseDown={() => {
+                                if (!resumable()) {
+                                  ui.appState.pushToast(USER_INPUT_NOT_RESUMABLE_MESSAGE, "warning");
+                                  return;
+                                }
+                                setUserInputDrafts((prev) =>
+                                  toggleUserInputOption(question(), prev, opt),
+                                );
+                              }}
+                            >
+                              <text fg={chosen() ? c().accent : c().textMuted}>
+                                {`${idx() + 1} ${chosen() ? "●" : "○"} ${opt.label}`}
+                              </text>
+                              <Show when={opt.description}>
+                                <text fg={c().textMuted}>
+                                  {`— ${truncateText(opt.description, 60)}`}
+                                </text>
+                              </Show>
+                            </box>
+                          );
+                        }}
+                      </For>
+                      <Show
+                        when={resumable()}
+                        fallback={
+                          <text fg={c().warning}>
+                            {`${ui.icons().warning} ${USER_INPUT_NOT_RESUMABLE_MESSAGE}`}
+                          </text>
+                        }
+                      >
+                        <box flexDirection="row" justifyContent="space-between" width="100%">
+                          <box flexDirection="row" gap={2}>
+                            <Show when={userInputStep() > 0}>
+                              <QuietAction
+                                label="← prev"
+                                onPress={() => setUserInputStep((s) => Math.max(0, s - 1))}
+                              />
+                            </Show>
+                            <Show when={userInputStep() + 1 < req().questions.length}>
+                              <QuietAction
+                                label="next →"
+                                color={c().accent}
+                                onPress={() => setUserInputStep((s) => s + 1)}
+                              />
+                            </Show>
+                          </box>
+                          <QuietAction
+                            label="submit"
+                            color={ui.theme().semantic.success}
+                            bold={true}
+                            onPress={() => void handleSubmitUserInput()}
+                          />
+                        </box>
+                      </Show>
+                    </RailBlock>
+                  </box>
+                );
+              }}
             </Show>
           );
-        })()}
+        }}
       </Show>
 
       {/* Queued Runs Bar */}
