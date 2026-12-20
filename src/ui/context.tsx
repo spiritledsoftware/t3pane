@@ -1,8 +1,13 @@
 import { useRenderer, useTerminalDimensions } from "@opentui/solid";
 import type { SupervisorConnectionState } from "@t3tools/client-runtime/connection";
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import {
+  atomCommandFailureMessage,
+  isAtomCommandInterrupted,
+  runAtomCommand,
+} from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentShellState } from "@t3tools/client-runtime/state/shell";
 import {
   CommandId,
@@ -14,7 +19,9 @@ import {
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadShell,
   type ProjectId,
+  type ProviderInteractionMode,
   type RuntimeMode,
+  type ScopedThreadRef,
   type ServerConfig,
 } from "@t3tools/contracts";
 import type { ThemeDefinition } from "@t3tools/shared/themePalettes";
@@ -83,6 +90,18 @@ import {
   type ThreadStatusBadge,
   type ThreadStatusContext,
 } from "../state/threadStatus.ts";
+import {
+  canThreadSteerActiveRun,
+  executePromoteOrResumeQueuedRun,
+  executeRevertCheckpoint,
+  executeStopThreadTurn,
+  isThreadExecutionRunning,
+  presentRunStop,
+  resolvePinnedSurfaceThreadRef,
+  resolveThreadComposerDispatchMode,
+  resolveUndoCheckpointEligibility,
+  type BackgroundWorkStopRequest,
+} from "../state/threadExecution.ts";
 import { resolveToggleReadAction } from "../state/threadVisits.ts";
 import { isSelectedFileStaleForCwd } from "../state/workspaceSurfaces.ts";
 import {
@@ -210,7 +229,13 @@ export interface T3UiContextValue extends SurfaceManagerContext {
     projectId: ProjectId | null,
     options?: DraftThreadOptions,
   ) => void;
-  readonly dispatchCommand: (command: TuiCommandId) => Promise<void>;
+  readonly dispatchCommand: (
+    command: TuiCommandId,
+    options?: { readonly targetThread?: ScopedThreadRef | null },
+  ) => Promise<void>;
+  readonly presentThread: (scoped: ScopedThread) => EnvironmentThreadShell;
+  readonly backgroundWorkStopRequest: Accessor<BackgroundWorkStopRequest | null>;
+  readonly registerBoundThread: (getRef: Accessor<ScopedThreadRef | null>) => () => void;
   readonly copyToClipboard: (text: string, label?: string) => void;
   readonly openExternalUrl: (url: string) => void;
   readonly openFileInEditor: (filePath: string, line?: number) => Promise<void>;
@@ -224,6 +249,9 @@ export interface T3UiContextValue extends SurfaceManagerContext {
     readonly steer?: boolean;
     readonly queue?: boolean;
     readonly background?: boolean;
+    readonly targetThread?: ScopedThreadRef | null;
+    readonly runtimeMode?: RuntimeMode;
+    readonly interactionMode?: ProviderInteractionMode;
   }) => Promise<boolean>;
   readonly pendingChords: Accessor<ReadonlyArray<string>>;
   readonly clearPendingChords: () => void;
@@ -755,11 +783,75 @@ export const T3UiProvider: ParentComponent<{
     });
   };
 
+  const [backgroundWorkStopRequest, setBackgroundWorkStopRequest] =
+    createSignal<BackgroundWorkStopRequest | null>(null);
+
+  const [registeredBoundThread, setRegisteredBoundThread] =
+    createSignal<Accessor<ScopedThreadRef | null> | null>(null);
+  const registerBoundThread = (getRef: Accessor<ScopedThreadRef | null>): (() => void) => {
+    setRegisteredBoundThread(() => getRef);
+    return () => {
+      setRegisteredBoundThread((cur) => (cur === getRef ? null : cur));
+    };
+  };
+
+  const pinnedSurfaceThreadRef = createMemo<ScopedThreadRef | null>(() =>
+    resolvePinnedSurfaceThreadRef({
+      boundThread: registeredBoundThread()?.() ?? null,
+      surfaceKind: props.surface.kind,
+      surfaceParams: props.surface.params,
+    }),
+  );
+
+  const findScopedThread = (ref: ScopedThreadRef): ScopedThread | null =>
+    allThreads().find(
+      (t) => t.environmentId === ref.environmentId && t.thread.id === ref.threadId,
+    ) ?? null;
+
+  const paneThreadShell = createMemo<ScopedThread | null>(() => {
+    const pinned = pinnedSurfaceThreadRef();
+    if (pinned) return findScopedThread(pinned);
+    return activeThreadShell();
+  });
+
+  const presentThread = (scoped: ScopedThread): EnvironmentThreadShell =>
+    presentThreadForStatus(scoped.thread, {
+      environmentId: scoped.environmentId,
+      context: threadStatusContext(),
+    });
+
+  const resolveCommandTargetThread = (
+    explicitRef?: ScopedThreadRef | null,
+  ): {
+    readonly thread: ScopedThread | null;
+    readonly isPinned: boolean;
+    readonly isReadOnly: boolean;
+  } => {
+    const pinnedRef = explicitRef ?? pinnedSurfaceThreadRef();
+    if (pinnedRef) {
+      const isReadOnly = !explicitRef && Boolean(props.surface.params?.viaEnvironmentId);
+      return {
+        thread: isReadOnly ? null : findScopedThread(pinnedRef),
+        isPinned: true,
+        isReadOnly,
+      };
+    }
+    const isReadOnly = Boolean(appState.activeThread()?.viaEnvironmentId);
+    return {
+      thread: isReadOnly ? null : activeThreadShell(),
+      isPinned: false,
+      isReadOnly,
+    };
+  };
+
   const sendPrompt = async (options: {
     readonly text: string;
     readonly steer?: boolean;
     readonly queue?: boolean;
     readonly background?: boolean;
+    readonly targetThread?: ScopedThreadRef | null;
+    readonly runtimeMode?: RuntimeMode;
+    readonly interactionMode?: ProviderInteractionMode;
   }): Promise<boolean> => {
     const trimmed = options.text.trim();
     if (!trimmed) return false;
@@ -833,8 +925,22 @@ export const T3UiProvider: ParentComponent<{
       return true;
     }
 
-    const active = activeThreadShell();
-    const draft = appState.activeDraft();
+    const explicitTarget = options.targetThread;
+    const pinnedRef = explicitTarget ?? pinnedSurfaceThreadRef();
+    const isPinnedTarget = pinnedRef !== null;
+    if (
+      (isPinnedTarget && !explicitTarget && Boolean(props.surface.params?.viaEnvironmentId)) ||
+      (!isPinnedTarget && Boolean(appState.activeThread()?.viaEnvironmentId))
+    ) {
+      appState.pushToast("Linked thread is read-only", "info");
+      return false;
+    }
+    const active = isPinnedTarget ? findScopedThread(pinnedRef) : activeThreadShell();
+    if (isPinnedTarget && !active) {
+      appState.pushToast("Pinned thread is unavailable", "error");
+      return false;
+    }
+    const draft = isPinnedTarget ? null : appState.activeDraft();
     const messageId = MessageId.make(crypto.randomUUID());
     const quotePrefix = appState.replyQuote() ? `> ${appState.replyQuote()}\n\n` : "";
     const attachSuffix =
@@ -844,22 +950,44 @@ export const T3UiProvider: ParentComponent<{
     const fullText = `${quotePrefix}${trimmed}${attachSuffix}`;
 
     if (active) {
+      const globalActive = activeThreadShell();
+      const pinnedDifferent =
+        isPinnedTarget &&
+        (globalActive === null ||
+          globalActive.environmentId !== active.environmentId ||
+          globalActive.thread.id !== active.thread.id);
       const modelSelection = resolveEffectiveModelSelection({
         config: resolveConfigForEnv(active.environmentId),
         project: active.project,
         existingSelection: active.thread.modelSelection,
-        pickedProvider: appState.selectedProvider(),
-        pickedModel: appState.selectedModel(),
-        pickedEffort: appState.selectedEffort(),
+        pickedProvider: pinnedDifferent ? null : appState.selectedProvider(),
+        pickedModel: pinnedDifferent ? null : appState.selectedModel(),
+        pickedEffort: pinnedDifferent ? null : appState.selectedEffort(),
       });
-      const running = Boolean(active.thread.activeRunId || active.thread.status === "running");
-      const dispatchMode = options.steer
-        ? "steer"
-        : options.queue
-          ? "queue"
-          : running
-            ? appState.preferences().followUpBehavior
-            : "auto";
+      const presented = presentThread(active);
+      const detailProjection = runtime.atoms.threadDetails?.threadAtom
+        ? (runtime.registry.get(
+            runtime.atoms.threadDetails.threadAtom({
+              environmentId: active.environmentId,
+              threadId: active.thread.id,
+            }),
+          )?.projection ?? null)
+        : null;
+      const running = isThreadExecutionRunning(presented, detailProjection);
+      const canSteer = canThreadSteerActiveRun(detailProjection, presented);
+      const dispatchMode = resolveThreadComposerDispatchMode({
+        running,
+        canSteer,
+        followUpBehavior: appState.preferences().followUpBehavior,
+        steer: options.steer,
+        queue: options.queue,
+      });
+      const runtimeMode =
+        options.runtimeMode ??
+        (pinnedDifferent ? active.thread.runtimeMode : appState.runtimeMode());
+      const interactionMode =
+        options.interactionMode ??
+        (pinnedDifferent ? active.thread.interactionMode : appState.interactionMode());
       const res = await runAtomCommand(runtime.registry, runtime.atoms.threadCommands.startTurn, {
         environmentId: active.environmentId,
         input: {
@@ -872,13 +1000,15 @@ export const T3UiProvider: ParentComponent<{
             attachments: [],
           },
           modelSelection,
-          runtimeMode: appState.runtimeMode(),
-          interactionMode: appState.interactionMode(),
+          runtimeMode,
+          interactionMode,
           dispatchMode,
         },
       });
       if (res._tag === "Failure") {
-        appState.pushToast(`Send failed: ${String(res.cause)}`, "error");
+        if (!isAtomCommandInterrupted(res)) {
+          appState.pushToast(`Send failed: ${atomCommandFailureMessage(res)}`, "error");
+        }
         return false;
       }
       appState.pushPromptHistory(trimmed);
@@ -1013,10 +1143,9 @@ export const T3UiProvider: ParentComponent<{
     const overlayKind = appState.overlay().kind;
     const isStandaloneDetails = props.surface.kind === "details";
     const overlayOpen = overlayKind !== "none" || isStandaloneDetails;
-    const activeThread = activeThreadShell();
-    const turnRunning = Boolean(
-      activeThread?.thread.activeRunId || activeThread?.thread.status === "running",
-    );
+    const paneThread = paneThreadShell();
+    const presentedPaneThread = paneThread ? presentThread(paneThread) : null;
+    const turnRunning = isThreadExecutionRunning(presentedPaneThread);
     const rightPanelOpen = surfaceManager.hasOpenRightPanel();
     const terminalOpen = surfaceManager.hasOpenSurfaceKind("terminal");
     const previewOpen = surfaceManager.hasOpenSurfaceKind("preview");
@@ -1032,7 +1161,7 @@ export const T3UiProvider: ParentComponent<{
       terminalOpen,
       previewOpen,
       turnRunning,
-      draftThreadRoute: appState.activeDraft() !== null && activeThread === null,
+      draftThreadRoute: appState.activeDraft() !== null && paneThread === null,
       usagePageOpen:
         props.surface.kind === "usage" ||
         (!surfaceManager.isNativeSplitMode &&
@@ -1200,7 +1329,10 @@ export const T3UiProvider: ParentComponent<{
     appState.pushToast(`Effort: ${next}`, "info");
   };
 
-  const dispatchCommand = async (command: TuiCommandId): Promise<void> => {
+  const dispatchCommand = async (
+    command: TuiCommandId,
+    options?: { readonly targetThread?: ScopedThreadRef | null },
+  ): Promise<void> => {
     const meta = getCommandMetadata(command);
     if (meta.desktopOnlyReason) {
       appState.pushToast(meta.desktopOnlyReason, "info");
@@ -1545,15 +1677,37 @@ export const T3UiProvider: ParentComponent<{
           "auto",
           "full-access",
         ];
-        const cur = appState.runtimeMode();
+        const { thread: t, isPinned, isReadOnly } = resolveCommandTargetThread(
+          options?.targetThread,
+        );
+        if (isReadOnly) return;
+        const globalActive = activeThreadShell();
+        const pinnedDifferent =
+          isPinned &&
+          t !== null &&
+          (globalActive === null ||
+            globalActive.environmentId !== t.environmentId ||
+            globalActive.thread.id !== t.thread.id);
+        const cur = pinnedDifferent ? t.thread.runtimeMode : appState.runtimeMode();
         const next = order[(order.indexOf(cur) + 1) % order.length]!;
-        appState.setRuntimeMode(next);
-        const t = activeThreadShell();
         if (t) {
-          void runAtomCommand(runtime.registry, runtime.atoms.threadCommands.setRuntimeMode, {
-            environmentId: t.environmentId,
-            input: { threadId: t.thread.id, runtimeMode: next },
-          });
+          const res = await runAtomCommand(
+            runtime.registry,
+            runtime.atoms.threadCommands.setRuntimeMode,
+            {
+              environmentId: t.environmentId,
+              input: { threadId: t.thread.id, runtimeMode: next },
+            },
+          );
+          if (res._tag === "Failure") {
+            if (!isAtomCommandInterrupted(res)) {
+              appState.pushToast(`Mode switch failed: ${atomCommandFailureMessage(res)}`, "error");
+            }
+            return;
+          }
+        }
+        if (!pinnedDifferent) {
+          appState.setRuntimeMode(next);
         }
         appState.pushToast(`Mode: ${next}`, "info");
         return;
@@ -1665,29 +1819,38 @@ export const T3UiProvider: ParentComponent<{
         appState.stepRecentThread(-1);
         return;
       case "thread.steerQueuedMessage": {
-        const t = activeThreadShell();
-        if (!t) return;
-        const wf = runtime.registry.get(
-          runtime.atoms.threadDetails.queueWorkflowAtom({
-            environmentId: t.environmentId,
-            threadId: t.thread.id,
-          }),
-        );
-        const activeRun = wf?.activeRun;
-        const queued = wf?.queuedRuns[0];
-        if (!activeRun || !queued) {
-          appState.pushToast("No queued follow-up message to steer", "info");
-          return;
-        }
-        await runAtomCommand(runtime.registry, runtime.atoms.threadCommands.promoteQueuedRun, {
-          environmentId: t.environmentId,
-          input: {
-            threadId: t.thread.id,
-            queuedRunId: queued.run.id,
-            targetRunId: activeRun.id,
-          },
+        const { thread: t, isReadOnly } = resolveCommandTargetThread(options?.targetThread);
+        if (!t || isReadOnly) return;
+        const wf = runtime.atoms.threadDetails?.queueWorkflowAtom
+          ? runtime.registry.get(
+              runtime.atoms.threadDetails.queueWorkflowAtom({
+                environmentId: t.environmentId,
+                threadId: t.thread.id,
+              }),
+            )
+          : null;
+        await executePromoteOrResumeQueuedRun({
+          workflow: wf,
+          queued: wf?.queuedRuns[0],
+          promote: (queuedRunId, targetRunId) =>
+            runAtomCommand(runtime.registry, runtime.atoms.threadCommands.promoteQueuedRun, {
+              environmentId: t.environmentId,
+              input: {
+                threadId: t.thread.id,
+                queuedRunId,
+                targetRunId,
+              },
+            }),
+          resume: (runId) =>
+            runAtomCommand(runtime.registry, runtime.atoms.threadCommands.resumeThreadQueue, {
+              environmentId: t.environmentId,
+              input: {
+                threadId: t.thread.id,
+                runId,
+              },
+            }),
+          pushToast: appState.pushToast,
         });
-        appState.pushToast("Steering queued follow-up now", "info");
         return;
       }
       case "thread.editQueuedMessage":
@@ -1837,43 +2000,75 @@ export const T3UiProvider: ParentComponent<{
         return;
       }
       case "thread.stop": {
-        const t = activeThreadShell();
-        if (!t) return;
-        await runAtomCommand(runtime.registry, runtime.atoms.threadCommands.interruptTurn, {
-          environmentId: t.environmentId,
-          input: { threadId: t.thread.id },
+        const { thread: t, isReadOnly } = resolveCommandTargetThread(options?.targetThread);
+        if (!t || isReadOnly) return;
+        const ref = { environmentId: t.environmentId, threadId: t.thread.id };
+        const presented = presentThread(t);
+        const detailProjection = runtime.atoms.threadDetails?.threadAtom
+          ? (runtime.registry.get(runtime.atoms.threadDetails.threadAtom(ref))?.projection ?? null)
+          : null;
+        const runStop = runtime.atoms.threadDetails?.runStopAtom
+          ? runtime.registry.get(runtime.atoms.threadDetails.runStopAtom(ref))
+          : detailProjection
+            ? presentRunStop(detailProjection)
+            : null;
+        const stopRes = await executeStopThreadTurn({
+          runStop,
+          backgroundStopRequest: backgroundWorkStopRequest(),
+          threadKey: threadKey(ref),
+          pendingBackgroundTasks: presented.pendingBackgroundTasks,
+          hasActiveRun: presented.runtime?.activeRunId != null,
+          nowMs: Date.now(),
+          interrupt: () =>
+            runAtomCommand(runtime.registry, runtime.atoms.threadCommands.interruptTurn, {
+              environmentId: t.environmentId,
+              input: { threadId: t.thread.id },
+            }),
+          pushToast: appState.pushToast,
         });
-        appState.pushToast("Interrupt requested", "warning");
+        if (stopRes.ok) {
+          setBackgroundWorkStopRequest(stopRes.backgroundStopRequest);
+        }
         return;
       }
       case "thread.undo": {
-        const t = activeThreadShell();
-        if (!t) return;
-        const checkpoints = runtime.registry.get(
-          runtime.atoms.threadDetails.checkpointSummariesAtom({
-            environmentId: t.environmentId,
-            threadId: t.thread.id,
-          }),
-        );
-        const latest = checkpoints[checkpoints.length - 1];
-        if (!latest) {
-          appState.pushToast("No checkpoint available to revert", "warning");
+        const { thread: t, isReadOnly } = resolveCommandTargetThread(options?.targetThread);
+        if (!t || isReadOnly) return;
+        const ref = { environmentId: t.environmentId, threadId: t.thread.id };
+        const checkpoints = runtime.atoms.threadDetails?.checkpointSummariesAtom
+          ? runtime.registry.get(runtime.atoms.threadDetails.checkpointSummariesAtom(ref))
+          : [];
+        const detailProjection = runtime.atoms.threadDetails?.threadAtom
+          ? (runtime.registry.get(runtime.atoms.threadDetails.threadAtom(ref))?.projection ?? null)
+          : null;
+        const presented = presentThread(t);
+        const eligibility = resolveUndoCheckpointEligibility({
+          projection: detailProjection,
+          checkpointSummaries: checkpoints,
+          isRunning: isThreadExecutionRunning(presented, detailProjection),
+        });
+        if (!eligibility.eligible) {
+          appState.pushToast(eligibility.reason, "warning");
           return;
         }
         await surfaceManager.openOverlay({
           kind: "confirm",
           title: "Revert Checkpoint",
-          message: `Revert workspace changes back to turn ${latest.checkpointTurnCount}?`,
+          message: eligibility.confirmMessage,
           confirmLabel: "Revert",
           onConfirm: () => {
-            void runAtomCommand(runtime.registry, runtime.atoms.threadCommands.revertCheckpoint, {
-              environmentId: t.environmentId,
-              input: {
-                threadId: t.thread.id,
-                turnCount: Math.max(0, latest.checkpointTurnCount - 1),
-              },
+            void executeRevertCheckpoint({
+              eligibility,
+              revert: (params) =>
+                runAtomCommand(runtime.registry, runtime.atoms.threadCommands.revertCheckpoint, {
+                  environmentId: t.environmentId,
+                  input: {
+                    threadId: t.thread.id,
+                    ...params,
+                  },
+                }),
+              pushToast: appState.pushToast,
             });
-            appState.pushToast("Checkpoint reverted", "success");
           },
         });
         return;
@@ -2055,6 +2250,9 @@ export const T3UiProvider: ParentComponent<{
     resolvedModelSelection,
     startNewDraftForProject,
     dispatchCommand,
+    presentThread,
+    backgroundWorkStopRequest,
+    registerBoundThread,
     copyToClipboard,
     openExternalUrl,
     openFileInEditor,

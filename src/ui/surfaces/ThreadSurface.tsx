@@ -9,6 +9,7 @@ import {
   keptProviderTurns,
   latestProviderTurnTokenUsage,
 } from "@t3tools/client-runtime/state/context-window";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { isActiveSubagentStatus } from "@t3tools/client-runtime/state/subagentRuntime";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { PendingUserInputDraftAnswer } from "@t3tools/client-runtime/state/pending-user-input";
@@ -40,6 +41,23 @@ import {
   isThreadStatusConnectionPhase,
   isThreadStatusSpinning,
 } from "../../state/threadStatus.ts";
+import {
+  canThreadSteerActiveRun,
+  deriveQueuedFollowUpBarState,
+  deriveStopIndicator,
+  executeCancelQueuedRun,
+  executeEditQueuedRun,
+  executePromoteOrResumeQueuedRun,
+  executeResumeHeldQueue,
+  executeRevertCheckpoint,
+  executeToggleInteractionMode,
+  isPinnedThreadPane,
+  isThreadExecutionLiveRunning,
+  isThreadExecutionRunning,
+  presentRunStop,
+  resolveTimelineCheckpointEligibility,
+  shouldSyncGlobalThreadModes,
+} from "../../state/threadExecution.ts";
 import { getTuiThreadVisitTracker } from "../../state/threadVisits.ts";
 import {
   extractSelectionEffortLabel,
@@ -221,6 +239,21 @@ export function ThreadSurface(props: {
   const hasPinnedSurfaceThread = () =>
     Boolean(ui.surface.params?.environmentId && ui.surface.params?.threadId);
 
+  const isPinnedPane = createMemo(() =>
+    isPinnedThreadPane({
+      boundThread: props.boundThread,
+      surfaceKind: ui.surface.kind,
+      surfaceParams: ui.surface.params,
+    }),
+  );
+
+  // Register explicit props.boundThread so global provider commands & turnRunning target it
+  createEffect(() => {
+    if (!props.boundThread) return;
+    const unregister = ui.registerBoundThread(() => props.boundThread ?? null);
+    onCleanup(unregister);
+  });
+
   const linkedViaEnvId = createMemo<EnvironmentId | null>(() => {
     if (props.boundThread) return null;
     if (hasPinnedSurfaceThread()) {
@@ -324,12 +357,32 @@ export function ThreadSurface(props: {
     ui.runtime.registry,
     () => {
       const ref = threadRef();
-      return ref && !isLinkedReadOnly()
+      return ref && !isLinkedReadOnly() && ui.runtime.atoms.threadDetails?.queueWorkflowAtom
         ? ui.runtime.atoms.threadDetails.queueWorkflowAtom(ref)
         : null;
     },
     null,
   );
+
+  const runStopState = useDynamicAtom(
+    ui.runtime.registry,
+    () => {
+      const ref = threadRef();
+      return ref && !isLinkedReadOnly() && ui.runtime.atoms.threadDetails?.runStopAtom
+        ? ui.runtime.atoms.threadDetails.runStopAtom(ref)
+        : null;
+    },
+    null,
+  );
+
+  const effectiveRunStop = createMemo(() => {
+    const direct = runStopState();
+    if (direct) return direct;
+    const proj = effectiveProjection();
+    return proj ? presentRunStop(proj) : null;
+  });
+
+  const queuedBar = createMemo(() => deriveQueuedFollowUpBarState(queueWorkflow()));
 
   const checkpoints = useDynamicAtom(
     ui.runtime.registry,
@@ -673,14 +726,58 @@ export function ThreadSurface(props: {
     }
   });
 
-  // Sync runtimeMode/interactionMode from selected thread
+  const syncsGlobalModes = () =>
+    shouldSyncGlobalThreadModes({
+      isPinnedPane: isPinnedPane(),
+      isPinnedToDifferentThread: isPinnedToDifferentThread(),
+    });
+
+  const effectiveRuntimeMode = createMemo(() => {
+    const sh = scopedShell();
+    if (sh && !syncsGlobalModes()) {
+      return sh.thread.runtimeMode;
+    }
+    return ui.appState.runtimeMode();
+  });
+
+  const effectiveInteractionMode = createMemo(() => {
+    const sh = scopedShell();
+    if (sh && !syncsGlobalModes()) {
+      return sh.thread.interactionMode;
+    }
+    return ui.appState.interactionMode();
+  });
+
+  // Sync runtimeMode/interactionMode from selected thread (only when not pinned to another thread)
   createEffect(() => {
     const sh = scopedShell();
-    if (sh) {
+    if (sh && syncsGlobalModes()) {
       ui.appState.setRuntimeMode(sh.thread.runtimeMode);
       ui.appState.setInteractionMode(sh.thread.interactionMode);
     }
   });
+
+  const togglePlanMode = async () => {
+    if (isLinkedReadOnly()) return;
+    const ref = threadRef();
+    const syncGlobal = syncsGlobalModes();
+    await executeToggleInteractionMode({
+      current: effectiveInteractionMode(),
+      persistToThread: ref
+        ? (next) =>
+            runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.setInteractionMode, {
+              environmentId: ref.environmentId,
+              input: { threadId: ref.threadId, interactionMode: next },
+            })
+        : undefined,
+      onApplied: (next) => {
+        if (syncGlobal) {
+          ui.appState.setInteractionMode(next);
+        }
+      },
+      pushToast: ui.appState.pushToast,
+    });
+  };
 
   const subagentsById = createMemo(
     () => new Map((effectiveProjection()?.subagents ?? []).map((s) => [s.id, s] as const)),
@@ -808,6 +905,7 @@ export function ThreadSurface(props: {
     composerMenuOpen: isFocused() && !showDetailsPopover() && composerFocused() && activeTrigger() !== null,
     normalMode: !showDetailsPopover() && !composerFocused(),
     insertMode: !showDetailsPopover() && composerFocused(),
+    turnRunning: isRunning(),
   }));
 
   // React to global thread/composer commands dispatched via `appState.threadCommand` (surface-scoped)
@@ -889,21 +987,27 @@ export function ThreadSurface(props: {
         });
         return;
       case "editQueuedMessage": {
+        if (isLinkedReadOnly()) return;
         const ref = threadRef();
         const wf = queueWorkflow();
         const queued = wf?.queuedRuns[wf.queuedRuns.length - 1];
-        if (!ref || !queued) {
+        if (!ref) {
           ui.appState.pushToast("No queued follow-up message to edit", "info");
           return;
         }
-        const text = queued.message?.text ?? "";
-        applyComposerText(text);
-        setComposerFocused(true);
-        void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.cancelQueuedRun, {
-          environmentId: ref.environmentId,
-          input: { threadId: ref.threadId, runId: queued.run.id },
+        void executeEditQueuedRun({
+          queued,
+          cancel: (runId) =>
+            runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.cancelQueuedRun, {
+              environmentId: ref.environmentId,
+              input: { threadId: ref.threadId, runId },
+            }),
+          onLoaded: (text) => {
+            applyComposerText(text);
+            setComposerFocused(true);
+          },
+          pushToast: ui.appState.pushToast,
         });
-        ui.appState.pushToast("Loaded queued follow-up into composer", "info");
         return;
       }
     }
@@ -1081,7 +1185,7 @@ export function ThreadSurface(props: {
     submitInFlight = true;
     try {
       let shouldSteerAfterDecline = false;
-      if (ref && !isPinnedToDifferentThread()) {
+      if (ref && !isLinkedReadOnly()) {
         const redirectRes = await resolvePendingApprovalsBeforePrompt(
           pendingApprovals(),
           text,
@@ -1117,6 +1221,9 @@ export function ThreadSurface(props: {
         steer: shouldSteerAfterDecline ? (opts?.queue ? opts?.steer : true) : opts?.steer,
         queue: opts?.queue,
         background: opts?.background,
+        targetThread: isPinnedPane() ? ref : undefined,
+        runtimeMode: effectiveRuntimeMode(),
+        interactionMode: effectiveInteractionMode(),
       });
       if (ok) {
         clearComposerAfterSend(key);
@@ -1205,15 +1312,12 @@ export function ThreadSurface(props: {
     });
   };
 
-  const isRunning = () => {
+  const presentedThread = createMemo(() => {
     const sh = scopedShell();
-    return Boolean(
-      sh?.thread.activeRunId ||
-        sh?.thread.status === "running" ||
-        sh?.thread.status === "starting" ||
-        sh?.thread.status === "preparing",
-    );
-  };
+    return sh ? ui.presentThread(sh) : null;
+  });
+
+  const isRunning = () => isThreadExecutionRunning(presentedThread(), effectiveProjection());
 
   const statusBadge = createMemo(() => {
     const sh = scopedShell();
@@ -1230,7 +1334,16 @@ export function ThreadSurface(props: {
     return b !== null && isThreadStatusConnectionPhase(b.kind);
   });
 
-  const isLiveRunning = () => isRunning() && !isDisconnected();
+  const isLiveRunning = () =>
+    isThreadExecutionLiveRunning({
+      presented: presentedThread(),
+      projection: effectiveProjection(),
+      nowMs: ui.snoozeWakeClock(),
+    });
+
+  const canSteer = createMemo(() =>
+    canThreadSteerActiveRun(effectiveProjection(), presentedThread()),
+  );
 
   const hasActiveTimelineWork = createMemo(() => {
     for (const block of timelineBlocks()) {
@@ -1258,7 +1371,60 @@ export function ThreadSurface(props: {
   const spinner = useSpinnerFrame(
     () => !isDisconnected() && (isRunning() || isHeaderSpinning() || hasActiveTimelineWork()),
   );
-  const nowClock = useElapsedClock(isLiveRunning);
+  const hasPendingBgStop = () => {
+    const req = ui.backgroundWorkStopRequest();
+    const ref = threadRef();
+    return req !== null && ref !== null && req.threadKey === threadKey(ref);
+  };
+  const nowClock = useElapsedClock(() => isLiveRunning() || hasPendingBgStop());
+
+  const stopIndicator = createMemo(() => {
+    const ref = threadRef();
+    return deriveStopIndicator({
+      runStop: effectiveRunStop(),
+      backgroundStopRequest: ui.backgroundWorkStopRequest(),
+      threadKey: ref ? threadKey(ref) : null,
+      pendingBackgroundTasks: presentedThread()?.pendingBackgroundTasks ?? [],
+      nowMs: nowClock(),
+      isLiveRunning: isLiveRunning(),
+    });
+  });
+
+  const confirmTimelineCheckpointRevert = (checkpointId: string, scopeId?: string) => {
+    if (isLinkedReadOnly()) return;
+    const ref = threadRef();
+    if (!ref) return;
+    const eligibility = resolveTimelineCheckpointEligibility({
+      projection: effectiveProjection(),
+      checkpointId,
+      scopeId,
+      isRunning: isRunning(),
+    });
+    if (!eligibility.eligible) {
+      ui.appState.pushToast(eligibility.reason, "warning");
+      return;
+    }
+    void ui.surfaceManager.openOverlay({
+      kind: "confirm",
+      title: "Revert Checkpoint",
+      message: eligibility.confirmMessage,
+      confirmLabel: "Revert",
+      onConfirm: () => {
+        void executeRevertCheckpoint({
+          eligibility,
+          revert: (params) =>
+            runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.revertCheckpoint, {
+              environmentId: ref.environmentId,
+              input: {
+                threadId: ref.threadId,
+                ...params,
+              },
+            }),
+          pushToast: ui.appState.pushToast,
+        });
+      },
+    });
+  };
 
   const elapsedLabel = createMemo(() => {
     if (!isLiveRunning()) return "";
@@ -1544,8 +1710,10 @@ export function ThreadSurface(props: {
       if (composerFocused()) {
         setComposerFocused(false);
         setBlockCursor(Math.max(0, timelineBlocks().length - 1));
-      } else if (isRunning()) {
-        void ui.dispatchCommand("thread.stop");
+      } else if (isRunning() || stopIndicator().canStop) {
+        void ui.dispatchCommand("thread.stop", {
+          targetThread: isPinnedPane() ? threadRef() : undefined,
+        });
       }
       return;
     }
@@ -1689,36 +1857,16 @@ export function ThreadSurface(props: {
       if (!key.ctrl && !key.option && key.name === "u") {
         key.preventDefault();
         if (isLinkedReadOnly()) return;
-        const ref = threadRef();
         if (
           focusedBlock?.kind === "item" &&
-          focusedBlock.entry.item.type === "checkpoint" &&
-          ref
+          focusedBlock.entry.item.type === "checkpoint"
         ) {
           const cp = focusedBlock.entry.item;
-          void ui.surfaceManager.openOverlay({
-            kind: "confirm",
-            title: "Revert Checkpoint",
-            message: `Revert workspace back to checkpoint ${cp.checkpointId}?`,
-            confirmLabel: "Revert",
-            onConfirm: () => {
-              void runAtomCommand(
-                ui.runtime.registry,
-                ui.runtime.atoms.threadCommands.revertCheckpoint,
-                {
-                  environmentId: ref.environmentId,
-                  input: {
-                    threadId: ref.threadId,
-                    checkpointId: cp.checkpointId,
-                    scopeId: cp.scopeId,
-                  },
-                },
-              );
-              ui.appState.pushToast("Reverted checkpoint", "success");
-            },
-          });
+          confirmTimelineCheckpointRevert(cp.checkpointId, cp.scopeId);
         } else {
-          void ui.dispatchCommand("thread.undo");
+          void ui.dispatchCommand("thread.undo", {
+            targetThread: isPinnedPane() ? threadRef() : undefined,
+          });
         }
         return;
       }
@@ -2609,6 +2757,13 @@ export function ThreadSurface(props: {
                   // 5. Checkpoint Hairline Divider
                   if (item.type === "checkpoint") {
                     const fileCount = item.filesTotal?.count ?? item.files.length;
+                    const cpEligibility = createMemo(() =>
+                      resolveTimelineCheckpointEligibility({
+                        projection: effectiveProjection(),
+                        checkpointId: item.checkpointId,
+                        scopeId: item.scopeId,
+                      }),
+                    );
                     return (
                       <box
                         flexDirection="row"
@@ -2623,34 +2778,13 @@ export function ThreadSurface(props: {
                         <text fg={isBlockSelected() ? c().accent : c().textMuted}>
                           {`── ${ui.icons().checkpoint} checkpoint · ${fileCount} file${fileCount === 1 ? "" : "s"}`}
                         </text>
-                        <Show when={!isLinkedReadOnly()}>
+                        <Show when={!isLinkedReadOnly() && cpEligibility().eligible}>
                           <QuietAction
                             label="revert"
                             keyHint="u"
                             color={c().warning}
                             onPress={() => {
-                              if (isLinkedReadOnly()) return;
-                              void ui.surfaceManager.openOverlay({
-                                kind: "confirm",
-                                title: "Revert Checkpoint",
-                                message: `Revert workspace back to checkpoint ${item.checkpointId}?`,
-                                confirmLabel: "Revert",
-                                onConfirm: () => {
-                                  void runAtomCommand(
-                                    ui.runtime.registry,
-                                    ui.runtime.atoms.threadCommands.revertCheckpoint,
-                                    {
-                                      environmentId: ref.environmentId,
-                                      input: {
-                                        threadId: ref.threadId,
-                                        checkpointId: item.checkpointId,
-                                        scopeId: item.scopeId,
-                                      },
-                                    },
-                                  );
-                                  ui.appState.pushToast("Reverted checkpoint", "success");
-                                },
-                              });
+                              confirmTimelineCheckpointRevert(item.checkpointId, item.scopeId);
                             }}
                           />
                         </Show>
@@ -3048,58 +3182,112 @@ export function ThreadSurface(props: {
       </Show>
 
       {/* Queued Runs Bar */}
-      <Show when={(queueWorkflow()?.queuedRuns.length ?? 0) > 0}>
+      <Show when={!isLinkedReadOnly() && queuedBar().totalCount > 0}>
         <box
           flexDirection="column"
           flexShrink={0}
           paddingLeft={1}
           paddingRight={1}
           border={["top"]}
-          borderColor={c().border}
+          borderColor={queuedBar().isHeld ? c().warning : c().border}
           backgroundColor={c().surfaceRaised}
         >
-          <For each={queueWorkflow()!.queuedRuns.slice(0, 3)}>
-            {(queued) => (
+          <Show when={queuedBar().isHeld}>
+            <box flexDirection="row" justifyContent="space-between" width="100%">
+              <text fg={c().warning}>
+                {`${ui.icons().warning} Queue held (${queuedBar().totalCount})`}
+              </text>
+              <Show when={queuedBar().canSendNow}>
+                <QuietAction
+                  label="resume"
+                  color={c().accent}
+                  onPress={() => {
+                    const ref = threadRef();
+                    if (!ref) return;
+                    void executeResumeHeldQueue({
+                      resume: () =>
+                        runAtomCommand(
+                          ui.runtime.registry,
+                          ui.runtime.atoms.threadCommands.resumeThreadQueue,
+                          {
+                            environmentId: ref.environmentId,
+                            input: { threadId: ref.threadId },
+                          },
+                        ),
+                      pushToast: ui.appState.pushToast,
+                    });
+                  }}
+                />
+              </Show>
+            </box>
+          </Show>
+          <For each={queuedBar().items}>
+            {(entry) => (
               <box flexDirection="row" justifyContent="space-between" width="100%">
                 <text fg={c().textMuted}>
-                  {`${ui.icons().queued} Queued · ${truncateText(queued.message?.text ?? "message", Math.max(20, paneWidth() - 26))}`}
+                  {`${ui.icons().queued} Queued · ${truncateText(entry.text, Math.max(20, paneWidth() - 26))}`}
                 </text>
                 <box flexDirection="row" gap={2}>
-                  <QuietAction
-                    label="steer"
-                    color={c().accent}
-                    onPress={() => {
-                      const ref = threadRef();
-                      const activeRun = queueWorkflow()?.activeRun;
-                      if (!ref || !activeRun) return;
-                      void runAtomCommand(
-                        ui.runtime.registry,
-                        ui.runtime.atoms.threadCommands.promoteQueuedRun,
-                        {
-                          environmentId: ref.environmentId,
-                          input: {
-                            threadId: ref.threadId,
-                            queuedRunId: queued.run.id,
-                            targetRunId: activeRun.id,
-                          },
-                        },
-                      );
-                    }}
-                  />
+                  <Show when={entry.promotionAction.kind !== "blocked"}>
+                    <QuietAction
+                      label={
+                        entry.promotionAction.kind !== "blocked"
+                          ? entry.promotionAction.label
+                          : "steer"
+                      }
+                      color={c().accent}
+                      onPress={() => {
+                        const ref = threadRef();
+                        if (!ref) return;
+                        void executePromoteOrResumeQueuedRun({
+                          workflow: queueWorkflow(),
+                          queued: entry.queued,
+                          promote: (queuedRunId, targetRunId) =>
+                            runAtomCommand(
+                              ui.runtime.registry,
+                              ui.runtime.atoms.threadCommands.promoteQueuedRun,
+                              {
+                                environmentId: ref.environmentId,
+                                input: {
+                                  threadId: ref.threadId,
+                                  queuedRunId,
+                                  targetRunId,
+                                },
+                              },
+                            ),
+                          resume: (runId) =>
+                            runAtomCommand(
+                              ui.runtime.registry,
+                              ui.runtime.atoms.threadCommands.resumeThreadQueue,
+                              {
+                                environmentId: ref.environmentId,
+                                input: { threadId: ref.threadId, runId },
+                              },
+                            ),
+                          pushToast: ui.appState.pushToast,
+                        });
+                      }}
+                    />
+                  </Show>
                   <QuietAction
                     label={ui.icons().close}
                     color={c().error}
                     onPress={() => {
                       const ref = threadRef();
                       if (!ref) return;
-                      void runAtomCommand(
-                        ui.runtime.registry,
-                        ui.runtime.atoms.threadCommands.cancelQueuedRun,
-                        {
-                          environmentId: ref.environmentId,
-                          input: { threadId: ref.threadId, runId: queued.run.id },
-                        },
-                      );
+                      void executeCancelQueuedRun({
+                        runId: entry.queued.run.id,
+                        cancel: (runId) =>
+                          runAtomCommand(
+                            ui.runtime.registry,
+                            ui.runtime.atoms.threadCommands.cancelQueuedRun,
+                            {
+                              environmentId: ref.environmentId,
+                              input: { threadId: ref.threadId, runId },
+                            },
+                          ),
+                        pushToast: ui.appState.pushToast,
+                      });
                     }}
                   />
                 </box>
@@ -3275,7 +3463,9 @@ export function ThreadSurface(props: {
               initialValue={composerText()}
               placeholder={
                 isRunning()
-                  ? "Queue follow-up or Ctrl+Enter to steer…"
+                  ? canSteer()
+                    ? "Queue follow-up or Ctrl+Enter to steer…"
+                    : "Queue follow-up…"
                   : composerFocused()
                     ? "Ask anything… (@ files, $ skills, / cmds, Ctrl+G $EDITOR, Esc normal)"
                     : "Press i to compose · j/k navigate · Space leader · ? keymap"
@@ -3381,17 +3571,25 @@ export function ThreadSurface(props: {
           <Show when={paneWidth() >= 84}>
             <text
               fg={
-                ui.appState.interactionMode() === "plan"
+                effectiveInteractionMode() === "plan"
                   ? ui.theme().semantic.indigo
                   : c().textMuted
               }
               flexShrink={0}
               wrapMode="none"
-              onMouseDown={() => void ui.dispatchCommand("composer.mode")}
+              onMouseDown={() => {
+                if (effectiveInteractionMode() === "plan") {
+                  void togglePlanMode();
+                } else {
+                  void ui.dispatchCommand("composer.mode", {
+                    targetThread: isPinnedPane() ? threadRef() : undefined,
+                  });
+                }
+              }}
             >
-              {ui.appState.interactionMode() === "plan"
+              {effectiveInteractionMode() === "plan"
                 ? `${ui.icons().plan} plan`
-                : ui.appState.runtimeMode()}
+                : effectiveRuntimeMode()}
             </text>
           </Show>
         </box>
@@ -3460,13 +3658,17 @@ export function ThreadSurface(props: {
               fg={c().textMuted}
               flexShrink={0}
               wrapMode="none"
-              onMouseDown={() => void ui.dispatchCommand("thread.undo")}
+              onMouseDown={() =>
+                void ui.dispatchCommand("thread.undo", {
+                  targetThread: isPinnedPane() ? threadRef() : undefined,
+                })
+              }
             >
               {`${ui.icons().checkpoint}${checkpoints().length}`}
             </text>
           </Show>
           <Show
-            when={isLiveRunning()}
+            when={stopIndicator().state !== "idle"}
             fallback={
               <text
                 fg={c().textMuted}
@@ -3481,12 +3683,27 @@ export function ThreadSurface(props: {
             }
           >
             <text
-              fg={ui.theme().semantic.info}
+              fg={toneColor(ui.theme(), stopIndicator().tone)}
               flexShrink={0}
               wrapMode="none"
-              onMouseDown={() => void ui.dispatchCommand("thread.stop")}
+              onMouseDown={() => {
+                if (stopIndicator().canStop) {
+                  void ui.dispatchCommand("thread.stop", {
+                    targetThread: isPinnedPane() ? threadRef() : undefined,
+                  });
+                }
+              }}
             >
-              <strong>{`${spinner()} ${elapsedLabel()}`}</strong>
+              <strong>
+                {stopIndicator().state === "unresponsive"
+                  ? `${ui.icons().error} ${stopIndicator().label}`
+                  : stopIndicator().state === "stopping" ||
+                      stopIndicator().state === "stopping-background"
+                    ? `${ui.icons().warning} ${stopIndicator().label}`
+                    : stopIndicator().state === "background"
+                      ? `${ui.icons().warning} ${stopIndicator().label}`
+                      : `${spinner()} ${elapsedLabel()}`}
+              </strong>
             </text>
           </Show>
         </box>
