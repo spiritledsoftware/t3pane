@@ -15,6 +15,7 @@ import {
   type ControlReply,
 } from "../src/attach/protocol.ts";
 import { startDaemonServer } from "../src/daemon/server.ts";
+import { createSocketRenderer } from "../src/daemon/virtualTty.ts";
 import { NoneMuxProvider } from "../src/mux/providers/none.ts";
 import type { T3ClientRuntime } from "../src/runtime/clientRuntime.ts";
 import { createAppState } from "../src/state/appState.ts";
@@ -250,12 +251,12 @@ describe("daemon Unix-socket server & multi-surface attach", () => {
       const pingAfterHello = await sendControlCommand(sockPath, { action: "ping" });
       expect(pingAfterHello.ok).toBe(true);
 
-      // 2. Malformed EXEC_RESULT is ignored without poisoning subsequent frames on the same socket
+      // 2. Malformed EXEC_RESULT tears down the offending connection cleanly and leaves daemon healthy
       await new Promise<void>((resolve, reject) => {
         const sock = net.createConnection(sockPath);
         const timer = setTimeout(() => {
           sock.destroy();
-          reject(new Error("Timed out waiting for DETACH after malformed EXEC_RESULT"));
+          reject(new Error("Timed out waiting for malformed EXEC_RESULT socket to close"));
         }, 2000);
         sock.resume();
         sock.on("connect", () => {
@@ -269,20 +270,22 @@ describe("daemon Unix-socket server & multi-surface attach", () => {
             }),
           );
           sock.write(encodeFrame(FrameType.EXEC_RESULT, "{bad-exec-json"));
-          sock.write(encodeFrame(FrameType.DETACH));
         });
         sock.on("close", () => {
           clearTimeout(timer);
           resolve();
         });
-        sock.on("error", (err) => {
-          clearTimeout(timer);
-          reject(err);
-        });
+        sock.on("error", () => {});
       });
 
-      await Bun.sleep(50);
+      const detachDeadline = Date.now() + 1000;
+      while (Date.now() < detachDeadline && daemon.surfaceManager.getSurface("sidebar")?.socket !== null) {
+        await Bun.sleep(20);
+      }
       expect(daemon.surfaceManager.getSurface("sidebar")?.socket).toBeNull();
+
+      const pingAfterExec = await sendControlCommand(sockPath, { action: "ping" });
+      expect(pingAfterExec.ok).toBe(true);
       expect(unhandled).toHaveLength(0);
     } finally {
       process.off("unhandledRejection", onUnhandled);
@@ -373,6 +376,93 @@ describe("daemon Unix-socket server & multi-surface attach", () => {
       expect(daemon.surfaceManager.getSurface("files")).toBeUndefined();
     } finally {
       releaseMount();
+      await daemon.close();
+    }
+  });
+
+  test("destroys newly created tty and skips mountFn when client disconnects during createSocketRenderer", async () => {
+    const sockPath = path.join(os.tmpdir(), `t3pane-test-init-drop-${process.pid}-${Date.now()}.sock`);
+    let mountCalls = 0;
+    let destroyCalls = 0;
+    const createdRenderers: CliRenderer[] = [];
+    let notifyRendererCreating!: () => void;
+    const rendererCreating = new Promise<void>((resolve) => {
+      notifyRendererCreating = resolve;
+    });
+    let releaseRenderer!: () => void;
+    const rendererGate = new Promise<void>((resolve) => {
+      releaseRenderer = resolve;
+    });
+
+    const daemon = await startDaemonServer({
+      sessionName: `test-init-drop-${process.pid}`,
+      socketPath: sockPath,
+      runtime: makeStubRuntime(),
+      appState: createAppState(),
+      mux: new NoneMuxProvider(),
+      cliEntryPath: "/unused",
+      createRendererFn: async (socket, hello) => {
+        const tty = await createSocketRenderer(socket, hello);
+        createdRenderers.push(tty.renderer);
+        notifyRendererCreating();
+        await rendererGate;
+        return {
+          ...tty,
+          async destroy() {
+            destroyCalls += 1;
+            await tty.destroy();
+          },
+        };
+      },
+      mountFn: async () => {
+        mountCalls += 1;
+      },
+    });
+
+    try {
+      const sock = net.createConnection(sockPath);
+      await new Promise<void>((resolve, reject) => {
+        sock.once("connect", resolve);
+        sock.once("error", reject);
+      });
+      sock.write(
+        encodeJsonFrame(FrameType.HELLO, {
+          surfaceId: "files",
+          cols: 80,
+          rows: 24,
+          pid: process.pid,
+          env: { TERM: "xterm-256color" },
+        }),
+      );
+
+      await rendererCreating;
+
+      const closed = new Promise<void>((resolve) => {
+        sock.once("close", () => resolve());
+      });
+      sock.destroy();
+      await closed;
+
+      // Allow daemon close handler to run while createRendererFn is still awaiting
+      await Bun.sleep(30);
+      releaseRenderer();
+
+      const deadline = Date.now() + 1000;
+      while (Date.now() < deadline) {
+        if (destroyCalls > 0 && !daemon.surfaceManager.getSurface("files")) {
+          break;
+        }
+        await Bun.sleep(20);
+      }
+
+      expect(destroyCalls).toBe(1);
+      expect(createdRenderers).toHaveLength(1);
+      expect(createdRenderers[0]?.isDestroyed).toBe(true);
+      expect(mountCalls).toBe(0);
+      expect(daemon.surfaceManager.getSurface("files")).toBeUndefined();
+      expect(daemon.surfaceManager.listSurfaces().every((s) => !s.attached)).toBe(true);
+    } finally {
+      releaseRenderer();
       await daemon.close();
     }
   });

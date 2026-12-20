@@ -32,6 +32,8 @@ type DaemonAct =
   | { op: "ping" }
   | { op: "list-surfaces" }
   | { op: "send-malformed-control" }
+  | { op: "send-malformed-hello" }
+  | { op: "send-malformed-exec-result" }
   | { op: "reconnect-control" }
   | { op: "hello-and-drop"; surfaceId: "diff" | "files" };
 
@@ -185,6 +187,63 @@ const daemonHost = host<DaemonApp, DaemonAct, DaemonReply, DaemonSnap>({
           ok: reply?.ok,
         };
       }
+      case "send-malformed-hello": {
+        const closed = await new Promise<boolean>((resolve) => {
+          const s = net.createConnection(app.daemon.socketPath);
+          let settled = false;
+          const finish = (didClose: boolean) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            try {
+              s.destroy();
+            } catch {}
+            resolve(didClose);
+          };
+          const timer = setTimeout(() => finish(false), 250);
+          s.resume();
+          s.once("connect", () => {
+            s.write(encodeFrame(FrameType.HELLO, "{malformed-hello"));
+          });
+          s.once("close", () => finish(true));
+          s.once("error", () => finish(true));
+        });
+        return { op: a.op, gotReply: false, socketOpen: !closed };
+      }
+      case "send-malformed-exec-result": {
+        const closed = await new Promise<boolean>((resolve) => {
+          const s = net.createConnection(app.daemon.socketPath);
+          let settled = false;
+          const finish = (didClose: boolean) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            try {
+              s.destroy();
+            } catch {}
+            resolve(didClose);
+          };
+          const timer = setTimeout(() => finish(false), 250);
+          s.resume();
+          s.once("connect", () => {
+            s.write(
+              encodeJsonFrame(FrameType.HELLO, {
+                surfaceId: "diff",
+                cols: 80,
+                rows: 24,
+                pid: process.pid,
+                env: { TERM: "xterm-256color" },
+              }),
+            );
+            s.write(encodeFrame(FrameType.EXEC_RESULT, "{malformed-exec"));
+          });
+          s.once("close", () => finish(true));
+          s.once("error", () => finish(true));
+        });
+        // Give daemon disconnect cleanup a brief tick to finish tearing down the surface
+        await new Promise((r) => setTimeout(r, 30));
+        return { op: a.op, gotReply: false, socketOpen: !closed };
+      }
       case "reconnect-control": {
         try {
           app.controlSocket.destroy();
@@ -260,6 +319,8 @@ export const daemonServerProtocolTest = test<DaemonAct, undefined, { d: typeof d
       choice<DaemonAct>({ op: "ping" }, 2),
       choice<DaemonAct>({ op: "list-surfaces" }),
       choice<DaemonAct>({ op: "send-malformed-control" }),
+      choice<DaemonAct>({ op: "send-malformed-hello" }),
+      choice<DaemonAct>({ op: "send-malformed-exec-result" }),
     ];
   },
   act(w, a) {
@@ -273,6 +334,24 @@ export const daemonServerProtocolTest = test<DaemonAct, undefined, { d: typeof d
         r.gotReply || !r.socketOpen,
         "open-control-socket-replies",
         `control socket stayed open after ${sent.action.op} but never sent CONTROL_REPLY`,
+      );
+    } else if (sent.action.op === "send-malformed-control") {
+      assert(
+        (r.gotReply && r.ok === false) || !r.socketOpen,
+        "malformed-control-error-or-close",
+        `malformed CONTROL neither returned { ok: false } nor closed the socket`,
+      );
+    } else if (sent.action.op === "send-malformed-hello") {
+      assert(
+        !r.socketOpen,
+        "malformed-hello-closes-socket",
+        `malformed HELLO did not close the offending socket`,
+      );
+    } else if (sent.action.op === "send-malformed-exec-result") {
+      assert(
+        !r.socketOpen,
+        "malformed-exec-result-closes-socket",
+        `malformed EXEC_RESULT did not close the offending socket`,
       );
     }
   },

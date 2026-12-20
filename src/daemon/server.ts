@@ -16,6 +16,7 @@ import type { T3ClientRuntime } from "../runtime/clientRuntime.ts";
 import { getSessionRecordPath, writeFileAtomicSecure } from "../runtime/paths.ts";
 import type { AppState, SurfaceKind } from "../state/appState.ts";
 import { SurfaceManager, type SurfaceMountFn } from "./surfaceManager.ts";
+import type { createSocketRenderer } from "./virtualTty.ts";
 
 export interface SessionRecordFile {
   readonly sessionName: string;
@@ -39,6 +40,7 @@ export async function startDaemonServer(options: {
   readonly mux: MuxProvider;
   readonly cliEntryPath: string;
   readonly mountFn: SurfaceMountFn;
+  readonly createRendererFn?: typeof createSocketRenderer;
   readonly originPaneId?: string | null;
   readonly onShutdownComplete?: () => void;
 }): Promise<DaemonServerHandle> {
@@ -74,6 +76,7 @@ export async function startDaemonServer(options: {
     socketPath,
     cliEntryPath: options.cliEntryPath,
     mountFn: options.mountFn,
+    createRendererFn: options.createRendererFn,
     originPaneId: options.originPaneId,
     onQuit: closeServer,
   });
@@ -136,17 +139,17 @@ export async function startDaemonServer(options: {
     let socketClosed = false;
     let processing = Promise.resolve();
 
+    const detachAttachedSurface = async () => {
+      if (attachedSurfaceId) {
+        const sid = attachedSurfaceId;
+        attachedSurfaceId = null;
+        await surfaceManager.handleClientDisconnect(sid, socket);
+      }
+    };
+
     const scheduleDisconnect = () => {
       socketClosed = true;
-      processing = processing
-        .then(async () => {
-          if (attachedSurfaceId) {
-            const sid = attachedSurfaceId;
-            attachedSurfaceId = null;
-            await surfaceManager.handleClientDisconnect(sid, socket);
-          }
-        })
-        .catch(() => {});
+      processing = processing.then(detachAttachedSurface).catch(() => {});
     };
 
     socket.on("data", (chunk: Buffer) => {
@@ -205,27 +208,25 @@ export async function startDaemonServer(options: {
                 break;
               }
               case FrameType.EXEC_RESULT: {
+                let result: ExecResultPayload;
+                try {
+                  result = decodeJsonPayload<ExecResultPayload>(frame.payload);
+                } catch {
+                  socket.destroy();
+                  return;
+                }
+                if (!result || typeof result !== "object" || typeof result.id !== "string") {
+                  socket.destroy();
+                  return;
+                }
                 if (attachedSurfaceId) {
-                  let result: ExecResultPayload;
-                  try {
-                    result = decodeJsonPayload<ExecResultPayload>(frame.payload);
-                  } catch {
-                    break;
-                  }
-                  if (!result || typeof result !== "object" || typeof result.id !== "string") {
-                    break;
-                  }
                   const surface = surfaceManager.getSurface(attachedSurfaceId);
                   surface?.tty?.handleExecResult(result);
                 }
                 break;
               }
               case FrameType.DETACH: {
-                if (attachedSurfaceId) {
-                  const sid = attachedSurfaceId;
-                  attachedSurfaceId = null;
-                  await surfaceManager.handleClientDisconnect(sid, socket);
-                }
+                await detachAttachedSurface();
                 socket.end();
                 break;
               }

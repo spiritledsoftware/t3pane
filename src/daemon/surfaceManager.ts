@@ -45,6 +45,7 @@ export class SurfaceManager {
   private readonly socketPath: string;
   private readonly cliEntryPath: string;
   private readonly mountFn: SurfaceMountFn;
+  private readonly createRendererFn: typeof createSocketRenderer;
   private readonly onQuit: () => Promise<void>;
   private originPaneId: string | null = null;
   private seq = 1;
@@ -56,6 +57,7 @@ export class SurfaceManager {
     readonly socketPath: string;
     readonly cliEntryPath: string;
     readonly mountFn: SurfaceMountFn;
+    readonly createRendererFn?: typeof createSocketRenderer;
     readonly onQuit: () => Promise<void>;
     readonly originPaneId?: string | null;
   }) {
@@ -65,6 +67,7 @@ export class SurfaceManager {
     this.socketPath = options.socketPath;
     this.cliEntryPath = options.cliEntryPath;
     this.mountFn = options.mountFn;
+    this.createRendererFn = options.createRendererFn ?? createSocketRenderer;
     this.onQuit = options.onQuit;
     this.originPaneId = options.originPaneId ?? null;
   }
@@ -735,16 +738,25 @@ export class SurfaceManager {
       surface.socket !== socket ||
       this.surfaces.get(surface.id) !== surface;
 
-    if (isStale()) {
+    const abortAttach = async (ttyToDestroy?: VirtualTtyConnection) => {
+      if (ttyToDestroy) {
+        if (surface.tty === ttyToDestroy) {
+          surface.tty = null;
+        }
+        await ttyToDestroy.destroy();
+      }
       await this.handleClientDisconnect(surface.id, socket);
+    };
+
+    if (isStale()) {
+      await abortAttach();
       return null;
     }
 
-    const tty = await createSocketRenderer(socket, hello);
+    const tty = await this.createRendererFn(socket, hello);
 
     if (isStale()) {
-      await tty.destroy();
-      await this.handleClientDisconnect(surface.id, socket);
+      await abortAttach(tty);
       return null;
     }
 
@@ -763,20 +775,12 @@ export class SurfaceManager {
         surfaceManager: this,
       });
     } catch (err) {
-      if (surface.tty === tty) {
-        surface.tty = null;
-      }
-      await tty.destroy();
-      await this.handleClientDisconnect(surface.id, socket);
+      await abortAttach(tty);
       throw err;
     }
 
     if (isStale()) {
-      if (surface.tty === tty) {
-        surface.tty = null;
-      }
-      await tty.destroy();
-      await this.handleClientDisconnect(surface.id, socket);
+      await abortAttach(tty);
       return null;
     }
 
