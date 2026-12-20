@@ -1,6 +1,7 @@
 import { useRenderer, useTerminalDimensions } from "@opentui/solid";
 import type { SupervisorConnectionState } from "@t3tools/client-runtime/connection";
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   CommandId,
@@ -61,6 +62,15 @@ import {
 } from "../state/newThreadDefaults.ts";
 import { filterListedThreads, stepListedThread } from "../state/threadVisibility.ts";
 import {
+  computeNextSnoozeWakeDelayMs,
+  partitionPresentedSidebarThreads,
+  presentSidebarThreads,
+  resolveArchiveActionState,
+  resolveNextSnoozeWakeAtFromPresented,
+  resolveSnoozeActionState,
+  resolveThreadPullRequestSummary,
+} from "../state/sidebarThreads.ts";
+import {
   buildThreadStatusContext,
   isThreadSettled,
   presentThreadForStatus,
@@ -92,7 +102,10 @@ export interface ScopedThread {
   readonly project: OrchestrationProjectShell | null;
 }
 
-export function formatRelativeTime(input: DateTime.Utc | string | number | null | undefined): string {
+export function formatRelativeTime(
+  input: DateTime.Utc | string | number | null | undefined,
+  nowMs: number = Date.now(),
+): string {
   if (!input) return "";
   const ms =
     typeof input === "number"
@@ -101,7 +114,7 @@ export function formatRelativeTime(input: DateTime.Utc | string | number | null 
         ? Date.parse(input)
         : DateTime.toEpochMillis(input);
   if (!Number.isFinite(ms)) return "";
-  const rawDiffSec = Math.floor((Date.now() - ms) / 1000);
+  const rawDiffSec = Math.floor((nowMs - ms) / 1000);
   if (rawDiffSec < 0) {
     const ahead = -rawDiffSec;
     if (ahead < 60) return "in <1m";
@@ -171,10 +184,18 @@ export interface T3UiContextValue extends SurfaceManagerContext {
   readonly allProjects: Accessor<ReadonlyArray<ScopedProject>>;
   readonly allThreads: Accessor<ReadonlyArray<ScopedThread>>;
   readonly threadStatusContext: Accessor<ThreadStatusContext>;
+  readonly snoozeWakeClock: Accessor<number>;
   readonly resolveThreadBadge: (
     scoped: Pick<ScopedThread, "environmentId" | "thread">,
   ) => ThreadStatusBadge;
   readonly listedThreads: Accessor<ReadonlyArray<ScopedThread>>;
+  readonly snoozeThread: (
+    presented: EnvironmentThreadShell,
+    durationMs: number,
+    toastLabel: string,
+  ) => boolean;
+  readonly unsnoozeThread: (presented: EnvironmentThreadShell) => void;
+  readonly archiveThread: (presented: EnvironmentThreadShell) => boolean;
   readonly activeThreadShell: Accessor<ScopedThread | null>;
   readonly activeProject: Accessor<ScopedProject | null>;
   readonly resolvedModelSelection: Accessor<ModelSelection>;
@@ -318,17 +339,88 @@ export const T3UiProvider: ParentComponent<{
     buildThreadStatusContext(allThreads()),
   );
 
+  // Hoisted one-shot snooze wake clock shared across SidebarSurface, DetailsSurface, OverlaySurface,
+  // listedThreads, and thread.jump.1..9. Exposes `Math.max(Date.now(), snoozeWakeTick())` so reactive
+  // readers subscribe to wake ticks AND always observe fresh wall-clock time without freezing at mount.
+  const [snoozeWakeTick, setSnoozeWakeTick] = createSignal(Date.now(), { equals: false });
+  const snoozeWakeClock = () => Math.max(Date.now(), snoozeWakeTick());
+
+  const presentedListedThreads = createMemo(() =>
+    presentSidebarThreads(filterListedThreads(allThreads()), threadStatusContext()),
+  );
+
+  const nextSnoozeWakeAt = createMemo(() =>
+    resolveNextSnoozeWakeAtFromPresented(presentedListedThreads(), snoozeWakeClock()),
+  );
+  createEffect(() => {
+    const nowMs = Math.max(Date.now(), snoozeWakeTick());
+    const delay = computeNextSnoozeWakeDelayMs(nextSnoozeWakeAt(), nowMs);
+    if (delay === null) return;
+    const timer = setTimeout(() => {
+      setSnoozeWakeTick(Date.now());
+    }, delay);
+    onCleanup(() => clearTimeout(timer));
+  });
+
   const resolveThreadBadge = (
     scoped: Pick<ScopedThread, "environmentId" | "thread">,
   ): ThreadStatusBadge =>
     resolveThreadStatusBadge(scoped.thread, icons(), {
       environmentId: scoped.environmentId,
       context: threadStatusContext(),
+      nowMs: snoozeWakeClock(),
     });
 
   const listedThreads = createMemo<ReadonlyArray<ScopedThread>>(() =>
-    filterListedThreads(allThreads()),
+    partitionPresentedSidebarThreads(presentedListedThreads(), {
+      nowMs: snoozeWakeClock(),
+      boringSidebar: appState.preferences().boringSidebar,
+    }).ordered.map((entry) => entry.item),
   );
+
+  const snoozeThread = (
+    presented: EnvironmentThreadShell,
+    durationMs: number,
+    toastLabel: string,
+  ): boolean => {
+    const nowMs = Date.now();
+    const state = resolveSnoozeActionState(presented, nowMs);
+    if (!state.canSnooze) {
+      appState.pushToast(state.blockedReason, "warning");
+      return false;
+    }
+    void runAtomCommand(runtime.registry, runtime.atoms.threadCommands.snooze, {
+      environmentId: presented.environmentId,
+      input: {
+        threadId: presented.id,
+        snoozedUntil: new Date(nowMs + durationMs).toISOString(),
+      },
+    });
+    appState.pushToast(toastLabel, "info");
+    return true;
+  };
+
+  const unsnoozeThread = (presented: EnvironmentThreadShell): void => {
+    void runAtomCommand(runtime.registry, runtime.atoms.threadCommands.unsnooze, {
+      environmentId: presented.environmentId,
+      input: { threadId: presented.id, reason: "user" },
+    });
+    appState.pushToast("Thread woken", "info");
+  };
+
+  const archiveThread = (presented: EnvironmentThreadShell): boolean => {
+    const state = resolveArchiveActionState(presented);
+    if (!state.canArchive) {
+      appState.pushToast(state.blockedReason, "warning");
+      return false;
+    }
+    void runAtomCommand(runtime.registry, runtime.atoms.threadCommands.archive, {
+      environmentId: presented.environmentId,
+      input: { threadId: presented.id },
+    });
+    appState.pushToast("Archived thread", "info");
+    return true;
+  };
 
   // Auto-select first environment and first active listed thread across all connected environments
   createEffect(() => {
@@ -1003,6 +1095,14 @@ export const T3UiProvider: ParentComponent<{
   const activeFocusedReferenceHint = () =>
     appState.getSurfaceReferenceHint(currentFocusedSurfaceKind());
 
+  const resolveActiveThreadCurrentPr = (scoped: ScopedThread) =>
+    resolveThreadPullRequestSummary(
+      presentThreadForStatus(scoped.thread, {
+        environmentId: scoped.environmentId,
+        context: threadStatusContext(),
+      }),
+    ).current;
+
   const stepEffort = (delta: 1 | -1) => {
     const active = activeThreadShell();
     const targetEnvId =
@@ -1074,9 +1174,18 @@ export const T3UiProvider: ParentComponent<{
 
     if (command.startsWith("thread.jump.")) {
       const idx = Number(command.slice("thread.jump.".length)) - 1;
-      const target = listedThreads()[idx];
+      const targets = appState.sidebarJumpTargets();
+      const target =
+        targets !== null
+          ? targets[idx]
+          : (() => {
+              const entry = listedThreads()[idx];
+              return entry
+                ? { environmentId: entry.environmentId, threadId: entry.thread.id }
+                : undefined;
+            })();
       if (target) {
-        appState.selectThread(target.environmentId, target.thread.id);
+        appState.selectThread(target.environmentId, target.threadId);
       } else {
         appState.pushToast(`No thread at position #${idx + 1}`, "info");
       }
@@ -1538,9 +1647,9 @@ export const T3UiProvider: ParentComponent<{
           appState.pushToast("No active reference to copy", "info");
           return;
         }
-        const linkedPr = (t.thread as { linkedPullRequest?: { url?: string } | null }).linkedPullRequest;
-        if (linkedPr?.url) {
-          copyToClipboard(linkedPr.url, "Copied linked PR URL");
+        const currentPr = resolveActiveThreadCurrentPr(t);
+        if (currentPr?.url) {
+          copyToClipboard(currentPr.url, "Copied linked PR URL");
           return;
         }
         copyToClipboard(t.thread.id, "Copied thread reference");
@@ -1553,10 +1662,9 @@ export const T3UiProvider: ParentComponent<{
           return;
         }
         const t = activeThreadShell();
-        const linkedPr = (t?.thread as { linkedPullRequest?: { number?: number } | null } | undefined)
-          ?.linkedPullRequest;
-        if (linkedPr?.number) {
-          copyToClipboard(`#${linkedPr.number}`, `Copied #${linkedPr.number}`);
+        const currentPr = t ? resolveActiveThreadCurrentPr(t) : null;
+        if (currentPr?.number) {
+          copyToClipboard(`#${currentPr.number}`, `Copied #${currentPr.number}`);
           return;
         }
         appState.pushToast("No active pull request selected", "info");
@@ -1874,8 +1982,12 @@ export const T3UiProvider: ParentComponent<{
     allProjects,
     allThreads,
     threadStatusContext,
+    snoozeWakeClock,
     resolveThreadBadge,
     listedThreads,
+    snoozeThread,
+    unsnoozeThread,
+    archiveThread,
     activeThreadShell,
     activeProject,
     resolvedModelSelection,

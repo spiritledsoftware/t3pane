@@ -20,7 +20,8 @@ import {
   getCheatsheetKeybindingRows,
   validateLeaderKeyChord,
 } from "../../state/keybindings.ts";
-import { isThreadSettled } from "../../state/threadStatus.ts";
+import { resolveSnoozeActionState } from "../../state/sidebarThreads.ts";
+import { isThreadSettled, presentThreadForStatus } from "../../state/threadStatus.ts";
 import {
   formatRelativeTime,
   toneColor,
@@ -963,8 +964,13 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
         .find((t) => t.environmentId === m.environmentId && t.thread.id === m.threadId);
       if (!target) return [];
       const { environmentId, thread } = target;
+      const presented = presentThreadForStatus(thread, {
+        environmentId,
+        context: ui.threadStatusContext(),
+      });
       const settled = isThreadSettled(thread);
       const pinned = Boolean(thread.pinnedAt);
+      const snoozeState = resolveSnoozeActionState(presented, ui.snoozeWakeClock());
       return [
         {
           id: "ctx:split",
@@ -1001,25 +1007,31 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
               } as never,
             ),
         },
+        ...(snoozeState.snoozed
+          ? [
+              {
+                id: "ctx:unsnooze",
+                group: "Snooze",
+                label: "Unsnooze thread",
+                onSelect: () => ui.unsnoozeThread(presented),
+              },
+            ]
+          : []),
         {
           id: "ctx:snooze-1h",
           group: "Snooze",
           label: "Snooze for 1 hour",
-          onSelect: () =>
-            void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.snooze, {
-              environmentId,
-              input: { threadId: thread.id, snoozedUntil: new Date(Date.now() + 3600_000).toISOString() },
-            }),
+          onSelect: () => {
+            ui.snoozeThread(presented, 3600_000, "Snoozed 1h");
+          },
         },
         {
           id: "ctx:snooze-tmrw",
           group: "Snooze",
           label: "Snooze until tomorrow",
-          onSelect: () =>
-            void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.snooze, {
-              environmentId,
-              input: { threadId: thread.id, snoozedUntil: new Date(Date.now() + 86400_000).toISOString() },
-            }),
+          onSelect: () => {
+            ui.snoozeThread(presented, 86400_000, "Snoozed until tomorrow");
+          },
         },
         {
           id: "ctx:regen",
@@ -1064,11 +1076,9 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
           id: "ctx:archive",
           group: "Remove",
           label: "Archive thread",
-          onSelect: () =>
-            void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.archive, {
-              environmentId,
-              input: { threadId: thread.id },
-            }),
+          onSelect: () => {
+            ui.archiveThread(presented);
+          },
         },
         {
           id: "ctx:delete",

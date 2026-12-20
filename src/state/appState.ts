@@ -4,6 +4,7 @@ import type {
   EnvironmentId,
   ProjectId,
   RuntimeMode,
+  ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
 import type { ThemeAppearance } from "@t3tools/shared/themePalettes";
@@ -376,6 +377,17 @@ export function createAppState() {
   const [collapsedProjects, setCollapsedProjects] = createSignal<ReadonlySet<string>>(new Set());
   const [settledVisibleCount, setSettledVisibleCount] = createSignal(25);
   const [pinnedThreadIds, setPinnedThreadIds] = createSignal<ReadonlySet<string>>(new Set());
+  const [sidebarJumpState, setSidebarJumpState] = createSignal<{
+    readonly ownerId: string;
+    readonly targets: ReadonlyArray<ScopedThreadRef>;
+  } | null>(null);
+  const sidebarJumpTargets = () => sidebarJumpState()?.targets ?? null;
+  const setSidebarJumpTargets = (ownerId: string, targets: ReadonlyArray<ScopedThreadRef>) => {
+    setSidebarJumpState({ ownerId, targets });
+  };
+  const clearSidebarJumpTargets = (ownerId: string) => {
+    setSidebarJumpState((cur) => (cur?.ownerId === ownerId ? null : cur));
+  };
 
   // Navigation history, MRU thread recents, & recently closed views
   const [history, setHistory] = createSignal<ReadonlyArray<NavigationEntry>>([]);
@@ -772,6 +784,9 @@ export function createAppState() {
     setSettledVisibleCount,
     pinnedThreadIds,
     setPinnedThreadIds,
+    sidebarJumpTargets,
+    setSidebarJumpTargets,
+    clearSidebarJumpTargets,
     history,
     historyIndex,
     goBack,

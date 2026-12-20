@@ -5,6 +5,8 @@ import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contract
 import { AsyncResult } from "effect/reactivity";
 import { For, Show, createMemo } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
+import { resolveThreadPullRequestSummary } from "../../state/sidebarThreads.ts";
+import { presentThreadForStatus } from "../../state/threadStatus.ts";
 import {
   toneColor,
   truncateText,
@@ -216,6 +218,15 @@ export function DetailsSurface(props: {
     (serverConfig()?.providers ?? []).filter((p) => (p.usageLimits?.windows.length ?? 0) > 0),
   );
   const scripts = createMemo(() => project()?.project.scripts ?? []);
+  const prSummary = createMemo(() => {
+    const t = thread();
+    if (!t) return null;
+    const presented = presentThreadForStatus(t.thread, {
+      environmentId: t.environmentId,
+      context: ui.threadStatusContext(),
+    });
+    return resolveThreadPullRequestSummary(presented);
+  });
 
   return (
     <box
@@ -373,23 +384,19 @@ export function DetailsSurface(props: {
                 </box>
               )}
             </Show>
-            <Show when={thread()?.thread.linkedPullRequest || thread()?.thread.branchPullRequest}>
-              {(() => {
-                const pr = () =>
-                  thread()!.thread.linkedPullRequest ?? thread()!.thread.branchPullRequest!;
-                return (
-                  <text
-                    fg={ui.theme().semantic.info}
-                    onMouseDown={() => {
-                      dismiss();
-                      ui.appState.setSelectedPrUrl(pr().url);
-                      void ui.dispatchCommand("pullRequests.open");
-                    }}
-                  >
-                    {`${ui.icons().pullRequest} #${pr().number} · ${pr().repository}`}
-                  </text>
-                );
-              })()}
+            <Show when={prSummary()?.current}>
+              {(pr) => (
+                <text
+                  fg={ui.theme().semantic.info}
+                  onMouseDown={() => {
+                    dismiss();
+                    ui.appState.setSelectedPrUrl(pr().url);
+                    void ui.dispatchCommand("pullRequests.open");
+                  }}
+                >
+                  {`${ui.icons().pullRequest} #${pr().number} · ${pr().repository}${(prSummary()?.count ?? 0) > 1 ? ` (+${(prSummary()?.count ?? 1) - 1})` : ""}`}
+                </text>
+              )}
             </Show>
           </box>
 

@@ -20,6 +20,7 @@ import {
   pendingSubagentRequestsByThread,
   subagentRequest,
 } from "@t3tools/client-runtime/state/threads";
+import { threadPullRequestsOf } from "@t3tools/client-runtime/thread-pull-requests";
 import {
   EnvironmentId,
   type OrchestrationV2ThreadShell,
@@ -119,7 +120,7 @@ function normalizeShellForPresentation(
 ): OrchestrationV2ThreadShell {
   return {
     ...thread,
-    pullRequests: thread.pullRequests ?? [],
+    pullRequests: thread.pullRequests ?? threadPullRequestsOf(thread),
     lineage: thread.lineage ?? {
       parentThreadId: null,
       relationshipToParent: null,
