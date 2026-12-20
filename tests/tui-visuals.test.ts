@@ -96,7 +96,25 @@ describe("btop / diffnav / Claude Code / Crush TUI visual helpers", () => {
   });
 
   test("builds context window meter with healthy / warning / error thresholds", () => {
-    expect(buildContextMeter(0, 200_000, 0)).toBeNull();
+    expect(buildContextMeter(-1, 200_000, null)).toBeNull();
+    expect(buildContextMeter(Number.NaN, 200_000, null)).toBeNull();
+
+    const zeroWithMax = buildContextMeter(0, 200_000, 0, 5);
+    expect(zeroWithMax).toEqual({
+      bar: "░░░░░",
+      label: "0%",
+      percent: 0,
+      tone: "success",
+    });
+
+    const zeroUnknownMax = buildContextMeter(0, null, null, 5);
+    expect(zeroUnknownMax).toEqual({
+      bar: "",
+      label: "0 tok",
+      percent: 0,
+      tone: "success",
+    });
+
     const ok = buildContextMeter(40_000, 200_000, null, 5);
     expect(ok?.percent).toBe(20);
     expect(ok?.tone).toBe("success");

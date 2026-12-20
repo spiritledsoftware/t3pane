@@ -84,12 +84,21 @@ import {
   type ComposerTriggerKind,
 } from "../thread/composerTriggers.ts";
 import {
+  canForkAssistantTimelineEntry,
   computeComposerLines,
   extractBlockFileRef,
   extractBlockYankText,
+  filterVisibleTimelineItems,
   findNextBlockIndex,
   groupTimelineItems,
+  isWorkGroupActive,
+  resolveSubagentEffectiveStatus,
+  resolveSubagentOpenTarget,
+  resolveSubagentPresentation,
+  summarizeNotificationItem,
+  summarizeUserInputRequestItem,
   summarizeWorkGroupDigest,
+  summarizeWorkGroupStatus,
   summarizeWorkItem,
   type TimelineBlock,
 } from "../thread/timeline.ts";
@@ -595,8 +604,50 @@ export function ThreadSurface(props: {
     }
   });
 
+  const peerLinkNamesRes = useDynamicAtom(
+    ui.runtime.registry,
+    () => {
+      const envId = threadRef()?.environmentId;
+      if (!envId || !ui.runtime.atoms.peerLinks?.names) return null;
+      return ui.runtime.atoms.peerLinks.names({ environmentId: envId, input: {} });
+    },
+    AsyncResult.initial(),
+  );
+
+  const resolveSubagentTarget = (
+    item: Extract<
+      OrchestrationV2ThreadProjection["visibleTurnItems"][number]["item"],
+      { readonly type: "subagent" }
+    >,
+  ) => {
+    const ref = threadRef();
+    if (!ref) return null;
+    const linkedNamesRes = peerLinkNamesRes();
+    const linkedEnvIds =
+      linkedNamesRes._tag === "Success"
+        ? new Set(linkedNamesRes.value.links.map((link) => link.environmentId))
+        : null;
+    const projected = threadDetail()?.projection?.subagents.find(
+      (subagent) => subagent.id === item.subagentId,
+    );
+    return resolveSubagentOpenTarget(
+      {
+        childThreadId: projected?.childThreadId ?? item.childThreadId,
+        remoteChild: projected?.remoteChild ?? item.remoteChild,
+      },
+      ref.environmentId,
+      (envId) =>
+        ui.shellSnapshotsByEnv().has(envId)
+          ? { connected: true }
+          : ui.environmentIds().includes(envId)
+            ? { connected: false }
+            : undefined,
+      (envId) => linkedEnvIds?.has(envId) ?? false,
+    );
+  };
+
   const timelineBlocks = createMemo(() => {
-    const items = visibleItems();
+    const items = filterVisibleTimelineItems(visibleItems());
     const q = ui.appState.threadFindQuery()?.trim().toLowerCase();
     const filtered = q
       ? items.filter(({ item }) => {
@@ -608,6 +659,20 @@ export function ThreadSurface(props: {
           }
           if (item.type === "command_execution") {
             return (item.input ?? "").toLowerCase().includes(q);
+          }
+          if (item.type === "notification") {
+            return (
+              item.summary.toLowerCase().includes(q) ||
+              (item.detail ?? "").toLowerCase().includes(q)
+            );
+          }
+          if (item.type === "user_input_request") {
+            const summary = summarizeUserInputRequestItem(item);
+            return summary.entries.some(
+              (entry) =>
+                entry.question.toLowerCase().includes(q) ||
+                (entry.answer ?? "").toLowerCase().includes(q),
+            );
           }
           return false;
         })
@@ -1169,12 +1234,19 @@ export function ThreadSurface(props: {
       });
       return;
     }
-    if (item.type === "subagent" && item.childThreadId) {
-      const ref = threadRef();
-      if (!ref) return;
+    if (item.type === "subagent") {
+      const target = resolveSubagentTarget(item);
+      if (!target) return;
+      if (target.linked) {
+        ui.appState.pushToast(
+          `Remote subagent on ${target.linked.label} — connect environment in /connections to open`,
+          "info",
+        );
+        return;
+      }
       void ui.surfaceManager.openSurface("thread", {
-        id: `subagent-${item.childThreadId}`,
-        params: { environmentId: ref.environmentId, threadId: item.childThreadId },
+        id: `subagent-${target.threadId}`,
+        params: { environmentId: target.environmentId, threadId: target.threadId },
         title: `Subagent (${item.driver})`,
       });
     }
@@ -1557,7 +1629,7 @@ export function ThreadSurface(props: {
           if (
             focusedBlock?.kind === "item" &&
             focusedBlock.entry.item.type === "subagent" &&
-            focusedBlock.entry.item.childThreadId
+            resolveSubagentTarget(focusedBlock.entry.item)
           ) {
             toggleBlockFold(focusedBlock);
           } else {
@@ -1908,10 +1980,8 @@ export function ThreadSurface(props: {
 
                   // 0. Compact 1-Line Collapsible Work Group
                   if (block.kind === "work-group") {
-                    const isActiveWork = () =>
-                      block.items.some(
-                        (e) => e.item.status === "running" || e.item.status === "pending",
-                      );
+                    const isActiveWork = () => isWorkGroupActive(block.items);
+                    const groupStatus = () => summarizeWorkGroupStatus(block.items, ui.icons());
                     const expanded = () =>
                       expandedWorkGroups().has(block.key) || isActiveWork();
                     const firstTime = DateTime.toEpochMillis(block.items[0]!.item.updatedAt);
@@ -1928,7 +1998,9 @@ export function ThreadSurface(props: {
                             ? c().accent
                             : isActiveWork()
                               ? ui.theme().semantic.info
-                              : c().border
+                              : groupStatus().tone === "error"
+                                ? c().error
+                                : c().border
                         }
                         bg={isBlockSelected() ? c().surfaceRaised : undefined}
                         onMouseDown={() => {
@@ -1946,10 +2018,16 @@ export function ThreadSurface(props: {
                             when={isActiveWork()}
                             fallback={
                               <text
-                                fg={isBlockSelected() ? c().text : c().textMuted}
+                                fg={
+                                  isBlockSelected()
+                                    ? c().text
+                                    : groupStatus().tone === "error"
+                                      ? c().error
+                                      : c().textMuted
+                                }
                                 wrapMode="none"
                               >
-                                {`${expanded() ? ui.icons().chevronDown : ui.icons().chevronRight} ${ui.icons().done} ${block.items.length} step${block.items.length === 1 ? "" : "s"} (${formatDuration(dur)})${digest() ? ` · ${digest()}` : ""}`}
+                                {`${expanded() ? ui.icons().chevronDown : ui.icons().chevronRight} ${groupStatus().icon} ${block.items.length} step${block.items.length === 1 ? "" : "s"} (${formatDuration(dur)})${digest() ? ` · ${digest()}` : ""}`}
                               </text>
                             }
                           >
@@ -2230,7 +2308,9 @@ export function ThreadSurface(props: {
                         <box flexDirection="row" justifyContent="space-between" width="100%">
                           <text fg={c().textMuted}>
                             <strong>T3</strong>
-                            {item.status === "running" ? ` ${spinner()}` : ""}
+                            {item.status === "running" || item.status === "pending"
+                              ? ` ${spinner()}`
+                              : ""}
                           </text>
                           <box flexDirection="row" gap={2}>
                             <Show when={isBlockSelected()}>
@@ -2252,11 +2332,24 @@ export function ThreadSurface(props: {
                                   setComposerFocused(true);
                                 }}
                               />
-                              <Show when={item.runId}>
+                              <Show
+                                when={canForkAssistantTimelineEntry(
+                                  block.entry,
+                                  threadDetail()?.projection,
+                                )}
+                              >
                                 <QuietAction
                                   label="fork"
                                   onPress={() => {
-                                    if (!item.runId) return;
+                                    if (
+                                      !canForkAssistantTimelineEntry(
+                                        block.entry,
+                                        threadDetail()?.projection,
+                                      ) ||
+                                      !item.runId
+                                    ) {
+                                      return;
+                                    }
                                     const newId = ThreadId.make(crypto.randomUUID());
                                     void runAtomCommand(
                                       ui.runtime.registry,
@@ -2335,21 +2428,32 @@ export function ThreadSurface(props: {
 
                   // 4. Subagent / Delegated Child Thread — clean left rail
                   if (item.type === "subagent") {
-                    const sIcon =
-                      item.status === "completed"
-                        ? ui.icons().done
-                        : item.status === "failed"
-                          ? ui.icons().error
-                          : spinner();
-                    const sColor =
-                      item.status === "completed"
-                        ? ui.theme().semantic.success
-                        : item.status === "failed"
-                          ? c().error
-                          : ui.theme().semantic.info;
+                    const subagentTarget = () => resolveSubagentTarget(item);
+                    const subagentPres = () => {
+                      const projected = threadDetail()?.projection?.subagents.find(
+                        (s) => s.id === item.subagentId,
+                      );
+                      const childId = projected?.childThreadId ?? item.childThreadId;
+                      const childShell =
+                        childId !== null
+                          ? (ui
+                              .allThreads()
+                              .find(
+                                (t) =>
+                                  t.environmentId === ref.environmentId && t.thread.id === childId,
+                              )?.thread ?? null)
+                          : null;
+                      const effectiveStatus = resolveSubagentEffectiveStatus(
+                        item,
+                        projected,
+                        childShell,
+                      );
+                      return resolveSubagentPresentation(effectiveStatus, ui.icons(), spinner());
+                    };
+                    const subagentColor = () => toneColor(ui.theme(), subagentPres().tone);
                     return (
                       <RailBlock
-                        railColor={isBlockSelected() ? c().accent : sColor}
+                        railColor={isBlockSelected() ? c().accent : subagentColor()}
                         bg={c().surfaceRaised}
                         onMouseDown={() => {
                           setBlockCursor(idx());
@@ -2357,17 +2461,21 @@ export function ThreadSurface(props: {
                         }}
                       >
                         <box flexDirection="row" justifyContent="space-between" width="100%">
-                          <text fg={sColor}>
-                            <strong>{`${sIcon} Subagent (${item.driver}) · ${item.status}`}</strong>
+                          <text fg={subagentColor()}>
+                            <strong>
+                              {`${subagentPres().icon} Subagent (${item.driver}) · ${subagentPres().status}${item.remoteChild ? ` · ${item.remoteChild.label}` : ""}`}
+                            </strong>
                           </text>
-                          <Show when={item.childThreadId}>
-                            <QuietAction
-                              label="open split"
-                              keyHint="Enter"
-                              color={c().accent}
-                              bold={true}
-                              onPress={() => toggleBlockFold(block)}
-                            />
+                          <Show when={subagentTarget()}>
+                            {(target) => (
+                              <QuietAction
+                                label={target().linked ? `remote (${target().linked!.label})` : "open split"}
+                                keyHint="Enter"
+                                color={c().accent}
+                                bold={true}
+                                onPress={() => toggleBlockFold(block)}
+                              />
+                            )}
                           </Show>
                         </box>
                         <Show when={item.prompt}>
@@ -2542,6 +2650,77 @@ export function ThreadSurface(props: {
 
                   if (item.type === "system_notice") {
                     return <text fg={c().textMuted}>{`${ui.icons().info} ${item.message}`}</text>;
+                  }
+
+                  if (item.type === "notification") {
+                    const summary = summarizeNotificationItem(item, ui.icons());
+                    const notifColor = toneColor(ui.theme(), summary.tone);
+                    return (
+                      <RailBlock
+                        railColor={isBlockSelected() ? c().accent : notifColor}
+                        bg={summary.tone === "error" ? c().errorSurface : c().surfaceRaised}
+                        onMouseDown={() => {
+                          setBlockCursor(idx());
+                          setComposerFocused(false);
+                        }}
+                      >
+                        <box flexDirection="row" justifyContent="space-between" width="100%">
+                          <text fg={notifColor} flexShrink={1}>
+                            <strong>{`${summary.icon} ${summary.summary}`}</strong>
+                          </text>
+                          <text fg={c().textMuted} flexShrink={0}>
+                            {formatRelativeTime(item.updatedAt)}
+                          </text>
+                        </box>
+                        <Show when={summary.detail}>
+                          <text fg={c().textMuted}>
+                            {truncateText(summary.detail!.replace(/\s+/g, " "), 220)}
+                          </text>
+                        </Show>
+                      </RailBlock>
+                    );
+                  }
+
+                  if (item.type === "user_input_request") {
+                    const summary = summarizeUserInputRequestItem(item);
+                    if (!summary.resolved) return null;
+                    const qaColor = item.questionAnswer
+                      ? ui.theme().semantic.indigo
+                      : c().textMuted;
+                    return (
+                      <RailBlock
+                        railColor={isBlockSelected() ? c().accent : qaColor}
+                        bg={c().surfaceRaised}
+                        onMouseDown={() => {
+                          setBlockCursor(idx());
+                          setComposerFocused(false);
+                        }}
+                      >
+                        <box flexDirection="row" justifyContent="space-between" width="100%">
+                          <text fg={qaColor}>
+                            <strong>{`${ui.icons().question} ${summary.statusLabel}`}</strong>
+                          </text>
+                          <text fg={c().textMuted}>{formatRelativeTime(item.updatedAt)}</text>
+                        </box>
+                        <For each={summary.entries}>
+                          {(qa) => (
+                            <box flexDirection="column" gap={0}>
+                              <text fg={c().textMuted}>
+                                {truncateText(
+                                  qa.header ? `${qa.header}: ${qa.question}` : qa.question,
+                                  Math.max(24, paneWidth() - 10),
+                                )}
+                              </text>
+                              <Show when={qa.answer}>
+                                <text fg={c().text}>
+                                  {`${ui.icons().done} ${truncateText(qa.answer!, Math.max(24, paneWidth() - 12))}`}
+                                </text>
+                              </Show>
+                            </box>
+                          )}
+                        </For>
+                      </RailBlock>
+                    );
                   }
 
                   return null;
