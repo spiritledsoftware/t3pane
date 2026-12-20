@@ -60,6 +60,10 @@ import {
 } from "../state/newThreadDefaults.ts";
 import { filterListedThreads, stepListedThread } from "../state/threadVisibility.ts";
 import {
+  resolveThreadPullRequestSummary,
+  sortListedThreadsForSidebar,
+} from "../state/sidebarThreads.ts";
+import {
   buildThreadStatusContext,
   isThreadSettled,
   presentThreadForStatus,
@@ -91,7 +95,10 @@ export interface ScopedThread {
   readonly project: OrchestrationProjectShell | null;
 }
 
-export function formatRelativeTime(input: DateTime.Utc | string | number | null | undefined): string {
+export function formatRelativeTime(
+  input: DateTime.Utc | string | number | null | undefined,
+  nowMs: number = Date.now(),
+): string {
   if (!input) return "";
   const ms =
     typeof input === "number"
@@ -100,7 +107,7 @@ export function formatRelativeTime(input: DateTime.Utc | string | number | null 
         ? Date.parse(input)
         : DateTime.toEpochMillis(input);
   if (!Number.isFinite(ms)) return "";
-  const rawDiffSec = Math.floor((Date.now() - ms) / 1000);
+  const rawDiffSec = Math.floor((nowMs - ms) / 1000);
   if (rawDiffSec < 0) {
     const ahead = -rawDiffSec;
     if (ahead < 60) return "in <1m";
@@ -317,7 +324,10 @@ export const T3UiProvider: ParentComponent<{
     });
 
   const listedThreads = createMemo<ReadonlyArray<ScopedThread>>(() =>
-    filterListedThreads(allThreads()),
+    sortListedThreadsForSidebar(filterListedThreads(allThreads()), {
+      context: threadStatusContext(),
+      boringSidebar: appState.preferences().boringSidebar,
+    }),
   );
 
   // Auto-select first environment and first active listed thread across all connected environments
@@ -1528,9 +1538,14 @@ export const T3UiProvider: ParentComponent<{
           appState.pushToast("No active reference to copy", "info");
           return;
         }
-        const linkedPr = (t.thread as { linkedPullRequest?: { url?: string } | null }).linkedPullRequest;
-        if (linkedPr?.url) {
-          copyToClipboard(linkedPr.url, "Copied linked PR URL");
+        const currentPr = resolveThreadPullRequestSummary(
+          presentThreadForStatus(t.thread, {
+            environmentId: t.environmentId,
+            context: threadStatusContext(),
+          }),
+        ).current;
+        if (currentPr?.url) {
+          copyToClipboard(currentPr.url, "Copied linked PR URL");
           return;
         }
         copyToClipboard(t.thread.id, "Copied thread reference");
@@ -1543,10 +1558,16 @@ export const T3UiProvider: ParentComponent<{
           return;
         }
         const t = activeThreadShell();
-        const linkedPr = (t?.thread as { linkedPullRequest?: { number?: number } | null } | undefined)
-          ?.linkedPullRequest;
-        if (linkedPr?.number) {
-          copyToClipboard(`#${linkedPr.number}`, `Copied #${linkedPr.number}`);
+        const currentPr = t
+          ? resolveThreadPullRequestSummary(
+              presentThreadForStatus(t.thread, {
+                environmentId: t.environmentId,
+                context: threadStatusContext(),
+              }),
+            ).current
+          : null;
+        if (currentPr?.number) {
+          copyToClipboard(`#${currentPr.number}`, `Copied #${currentPr.number}`);
           return;
         }
         appState.pushToast("No active pull request selected", "info");

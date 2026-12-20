@@ -615,8 +615,11 @@ describe("SidebarSurface subagent filtering", () => {
       tty.renderer.requestRender();
       await Bun.sleep(50);
 
-      // Auto-select must pick the listed parent thread, not the subagent first in the snapshot
-      expect(appState.activeThread()).toEqual({ environmentId: envMac, threadId: parentId });
+      // Auto-select must skip unlisted subagents and pick the first listed Active thread in sidebar order
+      expect(appState.activeThread()).toEqual({
+        environmentId: envMac,
+        threadId: ThreadId.make("t-fork"),
+      });
 
       const rendered = dumpRenderer(tty.renderer);
       expect(rendered).toContain("Bug hunting with Tear models");

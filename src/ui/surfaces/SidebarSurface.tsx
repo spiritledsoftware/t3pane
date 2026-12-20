@@ -1,10 +1,11 @@
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
+import { threadGroupCollapsed } from "@t3tools/client-runtime/state/thread-groups";
+import type { ThreadListSection } from "@t3tools/client-runtime/state/thread-list";
 import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import type { EnvironmentId, OrchestrationProjectShell, ScopedThreadRef } from "@t3tools/contracts";
-import * as DateTime from "effect/DateTime";
-import { For, Show, createEffect, createMemo, createSignal, untrack } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import {
   formatDuration,
   formatRelativeTime,
@@ -16,11 +17,24 @@ import {
 } from "../context.tsx";
 import { ToastStack, useElapsedClock, useSpinnerFrame } from "../components/Primitives.tsx";
 import {
-  isThreadActivelySpinning,
+  computeNextSnoozeWakeDelayMs,
+  partitionSidebarThreads,
+  resolveArchiveActionState,
+  resolveNextSnoozeWakeAt,
+  resolveSidebarRowTimeDescriptor,
+  resolveSnoozeActionState,
+  resolveThreadPullRequestSummary,
+  sidebarGroupCollapseKey,
+  sortBoringFolderThreads,
+  type PresentedSidebarThread,
+} from "../../state/sidebarThreads.ts";
+import {
+  formatThreadStatusBadge,
   isThreadActiveTriage,
   isThreadSettled,
   isThreadStatusSpinning,
   presentThreadForStatus,
+  resolveThreadStatusKind,
   shouldShowSidebarStatusLabel,
 } from "../../state/threadStatus.ts";
 import { filterListedThreads, resolveListedAncestorRef } from "../../state/threadVisibility.ts";
@@ -30,7 +44,7 @@ type SidebarRow =
   | { readonly kind: "group"; readonly id: string; readonly name: string; readonly count: number; readonly expanded: boolean; readonly toggle: () => void }
   | { readonly kind: "project-folder"; readonly id: string; readonly project: OrchestrationProjectShell; readonly envId: EnvironmentId; readonly count: number; readonly expanded: boolean; readonly toggle: () => void }
   | { readonly kind: "draft"; readonly id: string; readonly title: string; readonly subtitle: string }
-  | { readonly kind: "thread"; readonly id: string; readonly item: ScopedThread; readonly indent: number; readonly jumpIndex?: number }
+  | { readonly kind: "thread"; readonly id: string; readonly item: ScopedThread; readonly presented: EnvironmentThreadShell; readonly indent: number; readonly jumpIndex?: number }
   | { readonly kind: "load-more-settled"; readonly id: string; readonly remaining: number };
 
 export function SidebarSurface(props: { readonly focused?: boolean; readonly standalone?: boolean }) {
@@ -44,6 +58,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
   const [renamingThread, setRenamingThread] = createSignal<ScopedThreadRef | null>(null);
   const [renameDraft, setRenameDraft] = createSignal("");
   const [cursorIndex, setCursorIndex] = createSignal(0);
+  const [snoozeWakeClock, setSnoozeWakeClock] = createSignal(Date.now());
 
   useSurfaceKeyContext("sidebar", () => ({
     active: isFocused(),
@@ -80,65 +95,98 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     },
   );
 
+  const scopedListedThreads = createMemo<ReadonlyArray<ScopedThread>>(() =>
+    filterListedThreads(ui.allThreads(), {
+      environmentId: ui.appState.selectedEnvFilter(),
+      projectId: ui.appState.selectedProjectId(),
+    }),
+  );
+
+  // One-shot wake timer mirroring T3 Code's useSnoozeWakeClock: zero idle timers when nothing is snoozed.
+  const nextSnoozeWakeAt = createMemo(() =>
+    resolveNextSnoozeWakeAt(scopedListedThreads(), {
+      context: ui.threadStatusContext(),
+      nowMs: Math.max(Date.now(), snoozeWakeClock()),
+    }),
+  );
+  createEffect(() => {
+    const delay = computeNextSnoozeWakeDelayMs(
+      nextSnoozeWakeAt(),
+      Math.max(Date.now(), snoozeWakeClock()),
+    );
+    if (delay === null) return;
+    const timer = setTimeout(() => {
+      setSnoozeWakeClock(Date.now());
+    }, delay);
+    onCleanup(() => clearTimeout(timer));
+  });
+
   const filteredThreads = createMemo<ReadonlyArray<ScopedThread>>(() => {
     const query = ui.appState.sidebarSearch().trim().toLowerCase();
-    const projectFilter = ui.appState.selectedProjectId();
-    const envFilter = ui.appState.selectedEnvFilter();
     const triage = triageFilter();
     const statusCtx = ui.threadStatusContext();
-    const nowMs = Date.now();
+    const nowMs = Math.max(Date.now(), snoozeWakeClock());
     const nowIso = new Date(nowMs).toISOString();
 
-    return filterListedThreads(ui.allThreads(), {
-      environmentId: envFilter,
-      projectId: projectFilter,
-    })
-      .filter((entry) => {
-        if (triage === "inbox") {
-          const settled = isThreadSettled(entry.thread);
-          const snoozed = effectiveSnoozed(
-            presentThreadForStatus(entry.thread, {
-              environmentId: entry.environmentId,
-              context: statusCtx,
-            }),
-            { now: nowIso },
-          );
-          if (settled || snoozed) return false;
-        } else if (triage === "active") {
-          const presented = presentThreadForStatus(entry.thread, {
+    return scopedListedThreads().filter((entry) => {
+      if (triage === "inbox") {
+        const settled = isThreadSettled(entry.thread);
+        const snoozed = effectiveSnoozed(
+          presentThreadForStatus(entry.thread, {
             environmentId: entry.environmentId,
             context: statusCtx,
-          });
-          if (!isThreadActiveTriage(presented, nowMs)) return false;
-        }
-        if (query) {
-          const title = entry.thread.title.toLowerCase();
-          const proj = entry.project?.title.toLowerCase() ?? "";
-          const branch = entry.thread.branch?.toLowerCase() ?? "";
-          const preview = entry.thread.latestVisibleMessage?.text.toLowerCase() ?? "";
-          return (
-            title.includes(query) ||
-            proj.includes(query) ||
-            branch.includes(query) ||
-            preview.includes(query)
-          );
-        }
-        return true;
-      })
-      .sort((a, b) => DateTime.toEpochMillis(b.thread.updatedAt) - DateTime.toEpochMillis(a.thread.updatedAt));
+          }),
+          { now: nowIso },
+        );
+        if (settled || snoozed) return false;
+      } else if (triage === "active") {
+        const presented = presentThreadForStatus(entry.thread, {
+          environmentId: entry.environmentId,
+          context: statusCtx,
+        });
+        if (!isThreadActiveTriage(presented, nowMs)) return false;
+      }
+      if (query) {
+        const title = entry.thread.title.toLowerCase();
+        const proj = entry.project?.title.toLowerCase() ?? "";
+        const branch = entry.thread.branch?.toLowerCase() ?? "";
+        const preview = entry.thread.latestVisibleMessage?.text.toLowerCase() ?? "";
+        return (
+          title.includes(query) ||
+          proj.includes(query) ||
+          branch.includes(query) ||
+          preview.includes(query)
+        );
+      }
+      return true;
+    });
   });
 
-  const anyRunningThread = createMemo(() => {
+  const liveTimerState = createMemo(() => {
     const statusCtx = ui.threadStatusContext();
-    return filteredThreads().some((t) =>
-      isThreadActivelySpinning(t.thread, {
-        environmentId: t.environmentId,
-        context: statusCtx,
-      }),
-    );
+    const nowMs = Math.max(Date.now(), snoozeWakeClock());
+    let hasSpinning = false;
+    let hasWaiting = false;
+    for (const t of filteredThreads()) {
+      const kind = resolveThreadStatusKind(
+        presentThreadForStatus(t.thread, {
+          environmentId: t.environmentId,
+          context: statusCtx,
+        }),
+        nowMs,
+      );
+      if (isThreadStatusSpinning(kind)) {
+        hasSpinning = true;
+        break;
+      }
+      if (kind === "waiting") {
+        hasWaiting = true;
+      }
+    }
+    return { hasSpinning, hasLiveDuration: hasSpinning || hasWaiting };
   });
-  const spinner = useSpinnerFrame(anyRunningThread);
-  const nowClock = useElapsedClock(anyRunningThread);
+  const spinner = useSpinnerFrame(() => liveTimerState().hasSpinning);
+  const nowClock = useElapsedClock(() => liveTimerState().hasLiveDuration);
 
   const rows = createMemo<ReadonlyArray<SidebarRow>>(() => {
     const prefs = ui.appState.preferences();
@@ -157,7 +205,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
       });
     }
 
-    const nowIso = new Date().toISOString();
+    const nowMs = Math.max(Date.now(), snoozeWakeClock());
     const statusCtx = ui.threadStatusContext();
 
     if (prefs.boringSidebar) {
@@ -205,11 +253,13 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
           },
         });
         if (expanded) {
-          for (const item of bucket.items.slice(0, 20)) {
+          const sortedBucket = sortBoringFolderThreads(bucket.items, statusCtx);
+          for (const { item, presented } of sortedBucket.slice(0, 20)) {
             out.push({
               kind: "thread",
               id: `t:${item.environmentId}:${item.thread.id}`,
               item,
+              presented,
               indent: 1,
               jumpIndex: jumpCounter < 9 ? ++jumpCounter : undefined,
             });
@@ -220,118 +270,103 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     }
 
     // Stock T3 Code Inbox shelves: Pinned -> Active (with Thread Groups) -> Working -> Snoozed -> Settled
-    const pinned: ScopedThread[] = [];
-    const activeUngrouped: ScopedThread[] = [];
-    const grouped = new Map<string, { id: string; name: string; items: ScopedThread[] }>();
-    const working: ScopedThread[] = [];
-    const snoozed: ScopedThread[] = [];
-    const settled: ScopedThread[] = [];
+    const partition = partitionSidebarThreads(list, {
+      context: statusCtx,
+      nowMs,
+      boringSidebar: false,
+    });
+    const collapsedGroups = ui.appState.collapsedGroups();
 
-    for (const item of list) {
-      const presented = presentThreadForStatus(item.thread, {
-        environmentId: item.environmentId,
-        context: statusCtx,
-      });
-      if (effectiveSnoozed(presented, { now: nowIso })) {
-        snoozed.push(item);
-      } else if (isThreadSettled(item.thread)) {
-        settled.push(item);
-      } else if (item.thread.pinnedAt) {
-        pinned.push(item);
-      } else if (item.thread.group) {
-        const gid = item.thread.group.id;
-        let g = grouped.get(gid);
-        if (!g) {
-          g = { id: gid, name: item.thread.group.name, items: [] };
-          grouped.set(gid, g);
+    const appendGroupedSection = (
+      section: ThreadListSection,
+      entries: ReadonlyArray<PresentedSidebarThread<ScopedThread>>,
+      assignJumpIndex: boolean,
+    ) => {
+      let i = 0;
+      while (i < entries.length) {
+        const entry = entries[i]!;
+        const group = entry.item.thread.group;
+        if (!group) {
+          out.push({
+            kind: "thread",
+            id: `t:${entry.item.environmentId}:${entry.item.thread.id}`,
+            item: entry.item,
+            presented: entry.presented,
+            indent: 0,
+            jumpIndex: assignJumpIndex && jumpCounter < 9 ? ++jumpCounter : undefined,
+          });
+          i += 1;
+          continue;
         }
-        g.items.push(item);
-      } else if (isThreadWorking(presented)) {
-        working.push(item);
-      } else {
-        activeUngrouped.push(item);
+        let end = i + 1;
+        while (end < entries.length && entries[end]!.item.thread.group?.id === group.id) {
+          end += 1;
+        }
+        const members = entries.slice(i, end);
+        const expanded = !threadGroupCollapsed(section, group.id, collapsedGroups);
+        const collapseKey = sidebarGroupCollapseKey(section, group.id);
+        out.push({
+          kind: "group",
+          id: `grp:${section}:${group.id}`,
+          name: group.name,
+          count: members.length,
+          expanded,
+          toggle: () => {
+            ui.appState.setCollapsedGroups((prev) => {
+              const next = new Set(prev);
+              if (next.has(collapseKey)) next.delete(collapseKey);
+              else next.add(collapseKey);
+              return next;
+            });
+          },
+        });
+        if (expanded) {
+          for (const member of members) {
+            out.push({
+              kind: "thread",
+              id: `t:${member.item.environmentId}:${member.item.thread.id}`,
+              item: member.item,
+              presented: member.presented,
+              indent: 1,
+              jumpIndex: assignJumpIndex && jumpCounter < 9 ? ++jumpCounter : undefined,
+            });
+          }
+        }
+        i = end;
       }
-    }
+    };
 
-    if (pinned.length > 0) {
+    if (partition.pinned.length > 0) {
       out.push({
         kind: "header",
         id: "hdr:pinned",
         label: "Pinned",
-        count: pinned.length,
+        count: partition.pinned.length,
         expanded: true,
         toggle: () => {},
       });
-      for (const item of pinned) {
-        out.push({
-          kind: "thread",
-          id: `t:${item.thread.id}`,
-          item,
-          indent: 0,
-          jumpIndex: jumpCounter < 9 ? ++jumpCounter : undefined,
-        });
-      }
+      appendGroupedSection("pinned", partition.pinned, true);
     }
 
-    // Active thread groups
-    const collapsedGroups = ui.appState.collapsedGroups();
-    for (const g of grouped.values()) {
-      const expanded = !collapsedGroups.has(g.id);
-      out.push({
-        kind: "group",
-        id: `grp:${g.id}`,
-        name: g.name,
-        count: g.items.length,
-        expanded,
-        toggle: () => {
-          ui.appState.setCollapsedGroups((prev) => {
-            const next = new Set(prev);
-            if (next.has(g.id)) next.delete(g.id);
-            else next.add(g.id);
-            return next;
-          });
-        },
-      });
-      if (expanded) {
-        for (const item of g.items) {
-          out.push({
-            kind: "thread",
-            id: `t:${item.thread.id}`,
-            item,
-            indent: 1,
-            jumpIndex: jumpCounter < 9 ? ++jumpCounter : undefined,
-          });
-        }
-      }
-    }
-
-    // Ungrouped active threads
-    for (const item of activeUngrouped) {
-      out.push({
-        kind: "thread",
-        id: `t:${item.thread.id}`,
-        item,
-        indent: 0,
-        jumpIndex: jumpCounter < 9 ? ++jumpCounter : undefined,
-      });
-    }
+    appendGroupedSection("active", partition.active, true);
 
     // Working shelf
-    if (working.length > 0) {
+    if (partition.working.length > 0) {
       out.push({
         kind: "header",
         id: "hdr:working",
         label: "Working",
-        count: working.length,
+        count: partition.working.length,
         expanded: prefs.workingExpanded,
         toggle: () => ui.appState.updatePreferences({ workingExpanded: !prefs.workingExpanded }),
       });
       if (prefs.workingExpanded) {
-        for (const item of working) {
+        for (const { item, presented } of partition.working) {
           out.push({
             kind: "thread",
-            id: `t:${item.thread.id}`,
+            id: `t:${item.environmentId}:${item.thread.id}`,
             item,
+            presented,
             indent: 0,
             jumpIndex: jumpCounter < 9 ? ++jumpCounter : undefined,
           });
@@ -340,21 +375,22 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     }
 
     // Snoozed shelf
-    if (snoozed.length > 0) {
+    if (partition.snoozed.length > 0) {
       out.push({
         kind: "header",
         id: "hdr:snoozed",
         label: "Snoozed",
-        count: snoozed.length,
+        count: partition.snoozed.length,
         expanded: prefs.snoozedExpanded,
         toggle: () => ui.appState.updatePreferences({ snoozedExpanded: !prefs.snoozedExpanded }),
       });
       if (prefs.snoozedExpanded) {
-        for (const item of snoozed) {
+        for (const { item, presented } of partition.snoozed) {
           out.push({
             kind: "thread",
-            id: `t:${item.thread.id}`,
+            id: `t:${item.environmentId}:${item.thread.id}`,
             item,
+            presented,
             indent: 0,
           });
         }
@@ -362,30 +398,31 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     }
 
     // Settled shelf
-    if (settled.length > 0) {
+    if (partition.settled.length > 0) {
       out.push({
         kind: "header",
         id: "hdr:settled",
         label: "Settled",
-        count: settled.length,
+        count: partition.settled.length,
         expanded: prefs.settledExpanded,
         toggle: () => ui.appState.updatePreferences({ settledExpanded: !prefs.settledExpanded }),
       });
       if (prefs.settledExpanded) {
         const limit = ui.appState.settledVisibleCount();
-        for (const item of settled.slice(0, limit)) {
+        for (const { item, presented } of partition.settled.slice(0, limit)) {
           out.push({
             kind: "thread",
-            id: `t:${item.thread.id}`,
+            id: `t:${item.environmentId}:${item.thread.id}`,
             item,
+            presented,
             indent: 0,
           });
         }
-        if (settled.length > limit) {
+        if (partition.settled.length > limit) {
           out.push({
             kind: "load-more-settled",
             id: "more:settled",
-            remaining: settled.length - limit,
+            remaining: partition.settled.length - limit,
           });
         }
       }
@@ -640,13 +677,18 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     // `s` (or `z`) snooze / wake 1 hour
     if ((key.name === "s" || key.name === "z") && !key.ctrl && !key.option) {
       key.preventDefault();
-      const snoozed = Boolean(thread.snoozedUntil && DateTime.toEpochMillis(thread.snoozedUntil) > Date.now());
-      if (snoozed) {
+      const snoozeState = resolveSnoozeActionState(row.presented, Date.now());
+      if (snoozeState.snoozed) {
         void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.unsnooze, {
           environmentId,
           input: { threadId: thread.id, reason: "user" },
         });
         ui.appState.pushToast("Thread woken", "info");
+      } else if (!snoozeState.canSnooze) {
+        ui.appState.pushToast(
+          snoozeState.blockedReason ?? "Thread cannot be snoozed right now",
+          "warning",
+        );
       } else {
         const until = new Date(Date.now() + 3600_000).toISOString();
         void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.snooze, {
@@ -683,6 +725,14 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     }
     if (key.name === "a" && !key.ctrl && !key.option) {
       key.preventDefault();
+      const archiveState = resolveArchiveActionState(row.presented);
+      if (!archiveState.canArchive) {
+        ui.appState.pushToast(
+          archiveState.blockedReason ?? "Cannot archive while thread is actively running",
+          "warning",
+        );
+        return;
+      }
       void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.archive, {
         environmentId,
         input: { threadId: thread.id },
@@ -982,23 +1032,21 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
                   sel.threadId === item.thread.id
                 );
               };
-              const badge = createMemo(() => ui.resolveThreadBadge(item));
+              const badge = createMemo(() =>
+                formatThreadStatusBadge(
+                  resolveThreadStatusKind(row.presented, Math.max(Date.now(), snoozeWakeClock())),
+                  ui.icons(),
+                ),
+              );
               const isThreadSpinning = () => isThreadStatusSpinning(badge().kind);
               const showStatusLabel = () => shouldShowSidebarStatusLabel(badge());
-              const prCount = () =>
-                item.thread.pullRequests?.length ??
-                (item.thread.linkedPullRequest || item.thread.branchPullRequest ? 1 : 0);
-              const firstPrNum = () =>
-                item.thread.linkedPullRequest?.number ??
-                item.thread.branchPullRequest?.number ??
-                item.thread.pullRequests?.[0]?.number;
+              const prSummary = createMemo(() => resolveThreadPullRequestSummary(row.presented));
               const relTime = () => {
-                if (isThreadSpinning() && item.thread.activityRunStartedAt) {
-                  return formatDuration(
-                    Math.max(0, nowClock() - DateTime.toEpochMillis(item.thread.activityRunStartedAt)),
-                  );
+                const desc = resolveSidebarRowTimeDescriptor(row.presented, badge().kind);
+                if (desc.kind === "duration") {
+                  return formatDuration(Math.max(0, nowClock() - desc.startedAtMs));
                 }
-                return formatRelativeTime(item.thread.updatedAt);
+                return formatRelativeTime(desc.timestampIso, Math.max(Date.now(), snoozeWakeClock()));
               };
               const isRenaming = () => {
                 const target = renamingThread();
@@ -1108,11 +1156,11 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
                           <Show when={item.thread.worktreePath}>
                             <text fg={c().sidebarMutedForeground}>{ui.icons().worktree}</text>
                           </Show>
-                          <Show when={prCount() > 0}>
+                          <Show when={prSummary().count > 0}>
                             <text fg={ui.theme().semantic.info}>
-                              {firstPrNum()
-                                ? `${ui.icons().pullRequest}#${firstPrNum()}`
-                                : `${ui.icons().pullRequest}×${prCount()}`}
+                              {prSummary().current
+                                ? `${ui.icons().pullRequest}#${prSummary().current!.number}${prSummary().count > 1 ? `+${prSummary().count - 1}` : ""}`
+                                : `${ui.icons().pullRequest}×${prSummary().count}`}
                             </text>
                           </Show>
                           <Show when={row.jumpIndex !== undefined}>
