@@ -37,6 +37,7 @@
     "version-packages": "changeset version",
     "typecheck": "tsc --noEmit",
     "test": "bun test tests",
+    "test:tear": "tear test --runs 100",
     "lint": "oxlint src tests",
     "worktree:setup": "bun scripts/worktree-setup.ts"
   },
@@ -130,6 +131,7 @@
     "unified": "catalog:"
   },
   "devDependencies": {
+    "@anomaly/tear": "^0.4.0",
     "@changesets/changelog-github": "^2.0.1",
     "@changesets/cli": "^3.2.0",
     "@types/bun": "latest",
