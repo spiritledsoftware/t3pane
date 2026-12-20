@@ -10,6 +10,8 @@ import {
 import type { TuiKeybindingCommand } from "../state/keybindingCommands.ts";
 import {
   DEFAULT_TUI_KEYBINDINGS,
+  chordToCanonicalString,
+  parseTuiChord,
   type RawUserKeybindingRule,
 } from "../state/keybindings.ts";
 import {
@@ -173,11 +175,35 @@ function formatRuleObject(rule: RawUserKeybindingRule): Record<string, unknown> 
   return out;
 }
 
+function canonicalizeSlotKey(rawKey: string): string {
+  const trimmed = rawKey.trim();
+  if (!trimmed) return "";
+  const tokens = trimmed.split(/\s+/);
+  const canonicalTokens: string[] = [];
+  for (const token of tokens) {
+    if (token.toLowerCase() === "<leader>") {
+      canonicalTokens.push("<leader>");
+      continue;
+    }
+    const parsed = parseTuiChord(token);
+    if (!parsed) {
+      return tokens.join(" ").toLowerCase();
+    }
+    canonicalTokens.push(chordToCanonicalString(parsed));
+  }
+  return canonicalTokens.join(" ");
+}
+
+function normalizeSlotWhen(when: unknown): string {
+  if (typeof when !== "string") return "";
+  return when.trim().replace(/\s+/g, " ");
+}
+
 function sameRuleSlot(a: unknown, b: { readonly key: string; readonly when?: string }): boolean {
   if (!isRuleObject(a) || typeof a.key !== "string") return false;
   return (
-    a.key.trim().toLowerCase() === b.key.trim().toLowerCase() &&
-    (typeof a.when === "string" ? a.when.trim() : "") === (b.when?.trim() ?? "")
+    canonicalizeSlotKey(a.key) === canonicalizeSlotKey(b.key) &&
+    normalizeSlotWhen(a.when) === normalizeSlotWhen(b.when)
   );
 }
 
@@ -214,8 +240,9 @@ function mutateKeybindingsFile(
 }
 
 /**
- * Adds or updates a rule in `tui-keybindings.json` while preserving JSONC comments and formatting.
- * Optionally tombstones an old default binding slot in the same write (used by Settings UI rebind).
+ * Adds or updates a Keybinding Rule in `tui-keybindings.json` while preserving JSONC comments and
+ * formatting. Moves an existing matching slot to the end so last-rule-wins evaluation takes effect
+ * immediately, and optionally tombstones a replaced default slot in the same write.
  */
 export function upsertUserKeybindingRule(
   rule: RawUserKeybindingRule,
@@ -241,13 +268,23 @@ export function upsertUserKeybindingRule(
     }
 
     const rulesAfterReplace = getRules();
-    const existingIdx = rulesAfterReplace.findIndex((r) => sameRuleSlot(r, rule));
-    const formatted = formatRuleObject(rule);
-    if (existingIdx >= 0) {
-      applyEdit([existingIdx], formatted);
-    } else {
-      applyEdit([rulesAfterReplace.length], formatted);
+    const matchingIndices: number[] = [];
+    for (let i = 0; i < rulesAfterReplace.length; i++) {
+      if (sameRuleSlot(rulesAfterReplace[i], rule)) {
+        matchingIndices.push(i);
+      }
     }
+
+    const formatted = formatRuleObject(rule);
+    if (matchingIndices.length === 1 && matchingIndices[0] === rulesAfterReplace.length - 1) {
+      applyEdit([matchingIndices[0]!], formatted);
+      return;
+    }
+
+    for (let i = matchingIndices.length - 1; i >= 0; i--) {
+      applyEdit([matchingIndices[i]!], undefined);
+    }
+    applyEdit([getRules().length], formatted);
   });
 }
 
