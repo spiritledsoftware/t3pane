@@ -538,9 +538,15 @@ describe("Settings state adapter", () => {
     expect(resolved.mcpGatewayEnabled).toBe(DEFAULT_SERVER_SETTINGS.mcpGatewayEnabled);
     expect(resolved.pullRequestMergeMethod).toBe(DEFAULT_SERVER_SETTINGS.pullRequestMergeMethod);
 
-    // Partial/sparse settings preserve provided overrides and fall back to defaults
-    const partial = resolveServerSettings({ reviewGuidesEnabled: true });
+    // Partial/sparse settings preserve provided overrides and fall back to defaults,
+    // including when keys are explicitly undefined, while preserving explicit null values.
+    const partial = resolveServerSettings({
+      reviewGuidesEnabled: true,
+      promptSuggestionsEnabled: undefined,
+      pullRequestMergeMethod: null,
+    });
     expect(partial.reviewGuidesEnabled).toBe(true);
+    expect(partial.promptSuggestionsEnabled).toBe(DEFAULT_SERVER_SETTINGS.promptSuggestionsEnabled);
     expect(partial.mcpGatewayEnabled).toBe(false);
     expect(partial.pullRequestMergeMethod).toBeNull();
   });

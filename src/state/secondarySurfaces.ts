@@ -223,7 +223,14 @@ export const MAX_VISIBLE_ARCHIVED_THREADS = 60;
 export function resolveServerSettings(
   settings: Partial<ServerSettings> | null,
 ): ServerSettings {
-  return settings === null ? DEFAULT_SERVER_SETTINGS : { ...DEFAULT_SERVER_SETTINGS, ...settings };
+  if (settings === null) return DEFAULT_SERVER_SETTINGS;
+  const resolved: Record<string, unknown> = { ...DEFAULT_SERVER_SETTINGS };
+  for (const [key, value] of Object.entries(settings)) {
+    if (value !== undefined) {
+      resolved[key] = value;
+    }
+  }
+  return resolved as ServerSettings;
 }
 
 export function nextPullRequestMergeMethod(
