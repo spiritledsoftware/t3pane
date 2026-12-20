@@ -99,6 +99,119 @@ describe("~/.t3/userdata/tui-settings.json loader & Nerd Font icons", () => {
     }
   });
 
+  test("preserves existing Leader Key when saving an invalid Leader Key Chord", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-settings-leader-"));
+    const settingsFile = path.join(tmpDir, "tui-settings.json");
+    try {
+      const initial = saveTuiSettings({ leaderKey: "ctrl+b" }, settingsFile);
+      expect(initial.leaderKey).toBe("ctrl+b");
+
+      for (const invalidLeader of ["escape", "", "<leader>", "ctrl+a b"]) {
+        const saved = saveTuiSettings({ leaderKey: invalidLeader }, settingsFile);
+        expect(saved.leaderKey).toBe("ctrl+b");
+        expect(loadTuiSettings(settingsFile)).toEqual(saved);
+      }
+
+      // Legacy alias on disk is also preserved when a patch supplies an invalid Leader Key
+      fs.writeFileSync(
+        settingsFile,
+        JSON.stringify({ leader_key: "ctrl+a", futureKey: "keep" }),
+        "utf8",
+      );
+      const afterLegacy = saveTuiSettings({ leaderKey: "escape" }, settingsFile);
+      expect(afterLegacy.leaderKey).toBe("ctrl+a");
+      expect(loadTuiSettings(settingsFile)).toEqual(afterLegacy);
+
+      const raw = JSON.parse(fs.readFileSync(settingsFile, "utf8")) as Record<string, unknown>;
+      expect(raw.leaderKey).toBe("ctrl+a");
+      expect(raw.leader_key).toBeUndefined();
+      expect(raw.futureKey).toBe("keep");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("preserves existing settings when patch contains explicit undefined or invalid-typed fields", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-settings-undef-"));
+    const settingsFile = path.join(tmpDir, "tui-settings.json");
+    try {
+      fs.writeFileSync(
+        settingsFile,
+        JSON.stringify(
+          {
+            nerdFontIcons: true,
+            transparentBackground: true,
+            compactChrome: "always",
+            ansiColors: true,
+            leaderKey: "ctrl+b",
+            futureSetting: 99,
+          },
+          null,
+          2,
+        ),
+        "utf8",
+      );
+
+      const expectedCustom = {
+        nerdFontIcons: true,
+        transparentBackground: true,
+        compactChrome: "always" as const,
+        ansiColors: true,
+        leaderKey: "ctrl+b",
+      };
+
+      const afterAllUndefined = saveTuiSettings(
+        {
+          nerdFontIcons: undefined,
+          transparentBackground: undefined,
+          compactChrome: undefined,
+          ansiColors: undefined,
+          leaderKey: undefined,
+        },
+        settingsFile,
+      );
+      expect(afterAllUndefined).toEqual(expectedCustom);
+      expect(loadTuiSettings(settingsFile)).toEqual(expectedCustom);
+
+      const afterMixedPatch = saveTuiSettings(
+        {
+          nerdFontIcons: undefined,
+          transparentBackground: false,
+          compactChrome: undefined,
+        },
+        settingsFile,
+      );
+      expect(afterMixedPatch).toEqual({
+        ...expectedCustom,
+        transparentBackground: false,
+      });
+      expect(loadTuiSettings(settingsFile)).toEqual(afterMixedPatch);
+
+      const afterInvalidTypes = saveTuiSettings(
+        {
+          nerdFontIcons: "yes",
+          transparentBackground: 1,
+          compactChrome: "invalid-mode",
+          ansiColors: null,
+          leaderKey: 42,
+        } as unknown as Parameters<typeof saveTuiSettings>[0],
+        settingsFile,
+      );
+      expect(afterInvalidTypes).toEqual(afterMixedPatch);
+      expect(loadTuiSettings(settingsFile)).toEqual(afterMixedPatch);
+
+      const raw = JSON.parse(fs.readFileSync(settingsFile, "utf8")) as Record<string, unknown>;
+      expect(raw.futureSetting).toBe(99);
+      expect(raw.nerdFontIcons).toBe(true);
+      expect(raw.transparentBackground).toBe(false);
+      expect(raw.compactChrome).toBe("always");
+      expect(raw.ansiColors).toBe(true);
+      expect(raw.leaderKey).toBe("ctrl+b");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   test("returns complete Nerd Font and Unicode icon registries plus language Devicons", () => {
     expect(getIcons(false)).toBe(UNICODE_ICONS);
     expect(getIcons(true)).toBe(NERD_FONT_ICONS);

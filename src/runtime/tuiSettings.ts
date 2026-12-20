@@ -21,11 +21,15 @@ export const DEFAULT_TUI_SETTINGS: TuiSettings = {
   leaderKey: DEFAULT_LEADER_KEY,
 };
 
-function parseCompactChrome(raw: unknown): CompactChromeMode {
+function parseCompactChromeValue(raw: unknown): CompactChromeMode | null {
   if (raw === "auto" || raw === "always" || raw === "never") return raw;
   if (raw === true) return "always";
   if (raw === false) return "never";
-  return DEFAULT_TUI_SETTINGS.compactChrome;
+  return null;
+}
+
+function parseCompactChrome(raw: unknown): CompactChromeMode {
+  return parseCompactChromeValue(raw) ?? DEFAULT_TUI_SETTINGS.compactChrome;
 }
 
 function parseLeaderKey(raw: unknown): string {
@@ -106,12 +110,21 @@ export function saveTuiSettings(
 
   const current = parseTuiSettingsObject(existingObj);
   const next: TuiSettings = {
-    ...current,
-    ...patch,
-    leaderKey:
-      patch.leaderKey !== undefined
-        ? parseLeaderKey(patch.leaderKey)
-        : current.leaderKey,
+    nerdFontIcons:
+      typeof patch.nerdFontIcons === "boolean"
+        ? patch.nerdFontIcons
+        : current.nerdFontIcons,
+    transparentBackground:
+      typeof patch.transparentBackground === "boolean"
+        ? patch.transparentBackground
+        : current.transparentBackground,
+    compactChrome:
+      parseCompactChromeValue(patch.compactChrome) ?? current.compactChrome,
+    ansiColors:
+      typeof patch.ansiColors === "boolean"
+        ? patch.ansiColors
+        : current.ansiColors,
+    leaderKey: validateLeaderKeyChord(patch.leaderKey) ?? current.leaderKey,
   };
 
   // Preserve any unknown future keys while writing canonical camelCase fields
