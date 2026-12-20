@@ -1,10 +1,10 @@
-<p align="center">
+<h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo.png">
     <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.png">
     <img alt="t3pane" src="assets/logo.png" width="480">
   </picture>
-</p>
+</h1>
 
 <p align="center">
   Full-parity, TUI-native terminal UI for <a href="https://github.com/pingdotgg/t3code">T3 Code</a> built with <strong>Bun</strong>, <strong>Effect-TS</strong>, and <strong>OpenTUI (<code>@opentui/solid</code>)</strong>.

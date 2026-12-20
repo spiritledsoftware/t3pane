@@ -24,7 +24,7 @@
   <!-- Outer rounded-square shell -->
   <rect x="16" y="16" width="480" height="480" rx="104" fill="#0d0d10" stroke="#26262b" stroke-width="3"/>
 
-  <!-- Left pane: Sidebar thread picker -->
+  <!-- Left pane: Sidebar surface -->
   <path
     d="M118 50 H156 C161.5 50 166 54.5 166 60 V452 C166 457.5 161.5 462 156 462 H118 C80.4 462 50 431.6 50 394 V118 C50 80.4 80.4 50 118 50 Z"
     fill="#131317"
@@ -38,7 +38,7 @@
   <rect x="76" y="144" width="66" height="12" rx="6" fill="#35353d"/>
   <rect x="76" y="178" width="66" height="12" rx="6" fill="#35353d"/>
 
-  <!-- Top-right pane: Active chat window -->
+  <!-- Top-right pane: Active thread surface -->
   <g clip-path="url(#chatClip)">
     <rect x="182" y="50" width="280" height="272" fill="url(#chatBg)"/>
     <!-- Signature cobalt active rail with subtle inner glow -->
@@ -54,7 +54,7 @@
   <rect x="310" y="92" width="118" height="22" rx="11" fill="#48536b"/>
   <rect x="214" y="144" width="154" height="24" rx="12" fill="#e6e8ec"/>
 
-  <!-- Bottom-right pane: Terminal window -->
+  <!-- Bottom-right pane: Terminal surface -->
   <path
     d="M192 338 H452 C457.5 338 462 342.5 462 348 V394 C462 431.6 431.6 462 394 462 H192 C186.5 462 182 457.5 182 452 V348 C182 342.5 186.5 338 192 338 Z"
     fill="#131317"
