@@ -7,7 +7,11 @@ import {
   type PendingSubagentRequest,
 } from "@t3tools/client-runtime/state/models";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
-import { effectiveSnoozed, threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
+import {
+  effectiveSnoozed,
+  isThreadWokeUnseen,
+  threadWokeAt,
+} from "@t3tools/client-runtime/state/thread-settled";
 import {
   hasUnseenCompletion,
   resolveThreadListRowStatus,
@@ -311,16 +315,19 @@ export function resolveThreadStatusKind(
     return "snoozed";
   }
 
-  const wokeAt = threadWokeAt(shell, { now: nowIso });
-  const isWoke =
-    wokeAt !== null &&
-    (shell.lastVisitedAt == null || Date.parse(shell.lastVisitedAt) < Date.parse(wokeAt)) &&
-    shell.settledOverride !== "settled";
-  if (isWoke) {
+  const settled = isThreadSettled(shell);
+  if (
+    isThreadWokeUnseen({
+      wokeAt: threadWokeAt(shell, { now: nowIso }),
+      settled,
+      lastVisitedAt: shell.lastVisitedAt,
+      latestRunCompletedAt: shell.latestRun?.completedAt ?? null,
+    })
+  ) {
     return "woke";
   }
 
-  if (shell.settledAt !== null || shell.settledOverride === "settled") {
+  if (settled) {
     return "settled";
   }
 
@@ -407,16 +414,29 @@ export function shouldShowSidebarStatusLabel(
   return badge.urgent || isThreadStatusSpinning(badge.kind) || badge.kind === "waiting";
 }
 
-/**
- * Whether a thread is actively working or waiting on subagents/background work,
- * matching T3 Code's `isThreadWorking` (used for Working shelf placement and the
- * `active` triage filter).
- */
-export function isThreadWorkingStatus(
-  thread: OrchestrationV2ThreadShell,
-  options?: Pick<ResolveThreadStatusOptions, "environmentId" | "context">,
+/** Whether a thread is marked settled. */
+export function isThreadSettled(
+  thread: Pick<OrchestrationV2ThreadShell | EnvironmentThreadShell, "settledAt" | "settledOverride">,
 ): boolean {
-  return isThreadWorking(presentThreadForStatus(thread, options));
+  return thread.settledAt != null || thread.settledOverride === "settled";
 }
 
-export { effectiveSnoozed, isThreadWorking };
+/**
+ * Whether a presented thread matches the sidebar's `active` triage filter:
+ * actively working, waiting on subagents/background work, or needing user
+ * action (approval, input, external action, or proposed plan).
+ */
+export function isThreadActiveTriage(
+  shell: EnvironmentThreadShell,
+  nowMs: number = Date.now(),
+): boolean {
+  const kind = resolveThreadStatusKind(shell, nowMs);
+  return (
+    isThreadWorking(shell) ||
+    kind === "waiting" ||
+    kind === "approval" ||
+    kind === "input" ||
+    kind === "action" ||
+    kind === "plan"
+  );
+}

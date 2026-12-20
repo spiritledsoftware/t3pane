@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
+import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import {
   EnvironmentId,
   ProjectId,
@@ -18,10 +20,9 @@ import type { T3ClientRuntime } from "../src/runtime/clientRuntime.ts";
 import { createAppState } from "../src/state/appState.ts";
 import {
   buildThreadStatusContext,
-  effectiveSnoozed,
   isThreadActivelySpinning,
+  isThreadActiveTriage,
   isThreadStatusSpinning,
-  isThreadWorkingStatus,
   presentThreadForStatus,
   resolveThreadStatusBadge,
   shouldShowSidebarStatusLabel,
@@ -123,7 +124,7 @@ describe("resolveThreadStatusBadge", () => {
     });
     expect(isThreadStatusSpinning(badge.kind)).toBe(false);
     expect(isThreadActivelySpinning(thread, { nowMs: NOW_MS })).toBe(false);
-    expect(isThreadWorkingStatus(thread)).toBe(true);
+    expect(isThreadWorking(presentThreadForStatus(thread))).toBe(true);
     expect(shouldShowSidebarStatusLabel(badge)).toBe(true);
   });
 
@@ -135,7 +136,7 @@ describe("resolveThreadStatusBadge", () => {
     });
 
     expect(resolveThreadStatusBadge(thread, UNICODE_ICONS, { nowMs: NOW_MS }).kind).toBe("waiting");
-    expect(isThreadWorkingStatus(thread)).toBe(true);
+    expect(isThreadWorking(presentThreadForStatus(thread))).toBe(true);
   });
 
   test("shows Waiting when runningSubagentCount > 0 even if pendingBackgroundTasks is empty", () => {
@@ -146,7 +147,7 @@ describe("resolveThreadStatusBadge", () => {
     });
 
     expect(resolveThreadStatusBadge(thread, UNICODE_ICONS, { nowMs: NOW_MS }).kind).toBe("waiting");
-    expect(isThreadWorkingStatus(thread)).toBe(true);
+    expect(isThreadWorking(presentThreadForStatus(thread))).toBe(true);
   });
 
   test("shows Waiting for awaited commands, PR watch monitors, and background_task entries", () => {
@@ -164,7 +165,7 @@ describe("resolveThreadStatusBadge", () => {
         pendingBackgroundTasks: [task],
       });
       expect(resolveThreadStatusBadge(thread, UNICODE_ICONS, { nowMs: NOW_MS }).kind).toBe("waiting");
-      expect(isThreadWorkingStatus(thread)).toBe(true);
+      expect(isThreadWorking(presentThreadForStatus(thread))).toBe(true);
     }
   });
 
@@ -186,7 +187,7 @@ describe("resolveThreadStatusBadge", () => {
         tone: "success",
         urgent: false,
       });
-      expect(isThreadWorkingStatus(thread)).toBe(false);
+      expect(isThreadWorking(presentThreadForStatus(thread))).toBe(false);
     }
   });
 
@@ -203,7 +204,7 @@ describe("resolveThreadStatusBadge", () => {
     expect(badge.kind).toBe("working");
     expect(badge.label).toBe("Working");
     expect(isThreadStatusSpinning(badge.kind)).toBe(true);
-    expect(isThreadWorkingStatus(thread)).toBe(true);
+    expect(isThreadWorking(presentThreadForStatus(thread))).toBe(true);
   });
 
   test("shows Working during checkpoint-settling run status 'waiting' without subagents, and Waiting when subagents hold completion", () => {
@@ -250,7 +251,7 @@ describe("resolveThreadStatusBadge", () => {
       urgent: false,
     });
     expect(isThreadStatusSpinning(badge.kind)).toBe(false);
-    expect(isThreadWorkingStatus(thread)).toBe(true);
+    expect(isThreadWorking(presentThreadForStatus(thread))).toBe(true);
   });
 
   test("handles unseen failures, visited failures, stale lastError, and pending requests per T3 Code parity", () => {
@@ -263,7 +264,7 @@ describe("resolveThreadStatusBadge", () => {
     expect(resolveThreadStatusBadge(unseenFailed, UNICODE_ICONS, { nowMs: NOW_MS }).kind).toBe(
       "failed",
     );
-    expect(isThreadWorkingStatus(unseenFailed)).toBe(false);
+    expect(isThreadWorking(presentThreadForStatus(unseenFailed))).toBe(false);
 
     // Visited failure settles, leaving active subagent as Waiting
     const visitedFailed = makeThreadShell({
@@ -301,7 +302,7 @@ describe("resolveThreadStatusBadge", () => {
     expect(resolveThreadStatusBadge(approval, UNICODE_ICONS, { nowMs: NOW_MS }).kind).toBe(
       "approval",
     );
-    expect(isThreadWorkingStatus(approval)).toBe(false);
+    expect(isThreadWorking(presentThreadForStatus(approval))).toBe(false);
 
     // Background task needing user action shows Needs you
     const userAction = makeThreadShell({
@@ -318,7 +319,7 @@ describe("resolveThreadStatusBadge", () => {
       tone: "indigo",
       urgent: true,
     });
-    expect(isThreadWorkingStatus(userAction)).toBe(false);
+    expect(isThreadWorking(presentThreadForStatus(userAction))).toBe(false);
   });
 
   test("rolls up pending approvals and user input from hidden subagent children", () => {
@@ -361,7 +362,7 @@ describe("resolveThreadStatusBadge", () => {
     });
     expect(badge.kind).toBe("approval");
     expect(badge.label).toBe("Approval");
-    expect(isThreadWorkingStatus(parent, { environmentId: ENV_LOCAL, context })).toBe(false);
+    expect(isThreadWorking(presentThreadForStatus(parent, { environmentId: ENV_LOCAL, context }))).toBe(false);
 
     // A snoozed parent also wakes when its subagent needs approval
     const snoozedParent = makeThreadShell({
@@ -409,17 +410,31 @@ describe("resolveThreadStatusBadge", () => {
       nowMs: NOW_MS,
     });
     expect(badge.kind).toBe("working");
-    expect(isThreadWorkingStatus(parent, { environmentId: ENV_LOCAL, context })).toBe(true);
+    expect(isThreadWorking(presentThreadForStatus(parent, { environmentId: ENV_LOCAL, context }))).toBe(true);
   });
 
-  test("keeps plan-mode settled threads with actionable proposed plans out of the Working shelf", () => {
+  test("keeps plan-mode settled threads with actionable proposed plans out of Working while keeping them in active triage", () => {
     const planThread = makeThreadShell({
       interactionMode: "plan",
       status: "completed",
       hasActionableProposedPlan: true,
       pendingBackgroundTasks: [{ taskId: "sub-1", kind: "subagent" }],
     });
-    expect(isThreadWorkingStatus(planThread)).toBe(false);
+    const presentedPlan = presentThreadForStatus(planThread);
+    expect(isThreadWorking(presentedPlan)).toBe(false);
+    expect(isThreadActiveTriage(presentedPlan, NOW_MS)).toBe(true);
+
+    // Visited failed thread with running subagents also stays in active triage
+    const visitedFailedWaiting = makeThreadShell({
+      status: "failed",
+      lastError: "Provider turn failed.",
+      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-20T11:45:00.000Z"),
+      lastVisitedAt: DateTime.makeUnsafe("2026-12-20T11:50:00.000Z"),
+      pendingBackgroundTasks: [{ taskId: "sub-1", kind: "subagent" }],
+    });
+    const presentedFailed = presentThreadForStatus(visitedFailedWaiting);
+    expect(isThreadWorking(presentedFailed)).toBe(false);
+    expect(isThreadActiveTriage(presentedFailed, NOW_MS)).toBe(true);
   });
 
   test("does not mark interrupted, cancelled, quiet, or unvisited runs as Done once subagents clear", () => {

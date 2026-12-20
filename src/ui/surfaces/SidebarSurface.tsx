@@ -1,5 +1,7 @@
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
+import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import type { EnvironmentId, OrchestrationProjectShell, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { For, Show, createEffect, createMemo, createSignal, untrack } from "solid-js";
@@ -15,13 +17,12 @@ import {
 import { ToastStack, useElapsedClock, useSpinnerFrame } from "../components/Primitives.tsx";
 import {
   buildThreadStatusContext,
-  effectiveSnoozed,
   isThreadActivelySpinning,
+  isThreadActiveTriage,
+  isThreadSettled,
   isThreadStatusSpinning,
-  isThreadWorking,
   presentThreadForStatus,
   resolveThreadStatusBadge,
-  resolveThreadStatusKind,
   shouldShowSidebarStatusLabel,
 } from "../../state/threadStatus.ts";
 import { filterListedThreads, resolveListedAncestorRef } from "../../state/threadVisibility.ts";
@@ -89,6 +90,8 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     const envFilter = ui.appState.selectedEnvFilter();
     const triage = triageFilter();
     const statusCtx = threadStatusContext();
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
 
     return filterListedThreads(ui.allThreads(), {
       environmentId: envFilter,
@@ -96,15 +99,13 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     })
       .filter((entry) => {
         if (triage === "inbox") {
-          const settled = Boolean(
-            entry.thread.settledAt || entry.thread.settledOverride === "settled",
-          );
+          const settled = isThreadSettled(entry.thread);
           const snoozed = effectiveSnoozed(
             presentThreadForStatus(entry.thread, {
               environmentId: entry.environmentId,
               context: statusCtx,
             }),
-            { now: new Date().toISOString() },
+            { now: nowIso },
           );
           if (settled || snoozed) return false;
         } else if (triage === "active") {
@@ -112,14 +113,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
             environmentId: entry.environmentId,
             context: statusCtx,
           });
-          const kind = resolveThreadStatusKind(presented);
-          const active =
-            isThreadWorking(presented) ||
-            kind === "approval" ||
-            kind === "input" ||
-            kind === "action" ||
-            kind === "plan";
-          if (!active) return false;
+          if (!isThreadActiveTriage(presented, nowMs)) return false;
         }
         if (query) {
           const title = entry.thread.title.toLowerCase();
@@ -169,12 +163,6 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
 
     const nowIso = new Date().toISOString();
     const statusCtx = threadStatusContext();
-    const present = (t: ScopedThread) =>
-      presentThreadForStatus(t.thread, { environmentId: t.environmentId, context: statusCtx });
-    const isWorking = (t: ScopedThread) => isThreadWorking(present(t));
-    const isSnoozed = (t: ScopedThread) => effectiveSnoozed(present(t), { now: nowIso });
-    const isSettled = (t: ScopedThread) =>
-      Boolean(t.thread.settledAt || t.thread.settledOverride === "settled");
 
     if (prefs.boringSidebar) {
       // Boring mode: group all threads directly under collapsible Project Folders (scoped by env)
@@ -244,9 +232,13 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     const settled: ScopedThread[] = [];
 
     for (const item of list) {
-      if (isSnoozed(item)) {
+      const presented = presentThreadForStatus(item.thread, {
+        environmentId: item.environmentId,
+        context: statusCtx,
+      });
+      if (effectiveSnoozed(presented, { now: nowIso })) {
         snoozed.push(item);
-      } else if (isSettled(item)) {
+      } else if (isThreadSettled(item.thread)) {
         settled.push(item);
       } else if (item.thread.pinnedAt) {
         pinned.push(item);
@@ -258,7 +250,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
           grouped.set(gid, g);
         }
         g.items.push(item);
-      } else if (isWorking(item)) {
+      } else if (isThreadWorking(presented)) {
         working.push(item);
       } else {
         activeUngrouped.push(item);
