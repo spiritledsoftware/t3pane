@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { createMemo, createSignal } from "solid-js";
+import { batch, createMemo, createSignal } from "solid-js";
 import type {
   EnvironmentId,
   ProjectId,
@@ -476,16 +476,18 @@ export function createAppState() {
     recordHistory = true,
     recordRecent = true,
   ) => {
-    setActiveEnvironmentId(environmentId);
-    setActiveDraft(null);
-    setActiveThread({ environmentId, threadId });
-    setSingleMainView("thread");
-    if (recordHistory) {
-      pushHistory({ kind: "thread", environmentId, threadId });
-    }
-    if (recordRecent) {
-      recordRecentThread(environmentId, threadId);
-    }
+    batch(() => {
+      setActiveEnvironmentId(environmentId);
+      setActiveDraft(null);
+      setActiveThread({ environmentId, threadId });
+      setSingleMainView("thread");
+      if (recordHistory) {
+        pushHistory({ kind: "thread", environmentId, threadId });
+      }
+      if (recordRecent) {
+        recordRecentThread(environmentId, threadId);
+      }
+    });
   };
 
   const stepRecentThread = (delta: 1 | -1) => {
@@ -498,6 +500,15 @@ export function createAppState() {
     if (!target) return;
     setRecentThreadIndex(nextIdx);
     selectThread(target.environmentId, target.threadId, true, false);
+  };
+
+  const activateDraft = (draft: LocalDraftThread) => {
+    batch(() => {
+      setActiveEnvironmentId(draft.environmentId);
+      setActiveThread(null);
+      setActiveDraft(draft);
+      setSingleMainView("thread");
+    });
   };
 
   const startNewDraft = (
@@ -521,21 +532,17 @@ export function createAppState() {
       prompt: "",
       worktreePath: options?.worktreePath ?? null,
     };
-    setActiveEnvironmentId(environmentId);
-    setActiveThread(null);
-    setActiveDraft(draft);
-    setSingleMainView("thread");
-    pushHistory({ kind: "draft", environmentId, draftId, draft });
+    batch(() => {
+      activateDraft(draft);
+      pushHistory({ kind: "draft", environmentId, draftId, draft });
+    });
   };
 
   const restoreNavigationEntry = (target: NavigationEntry) => {
     if (target.kind === "thread" && target.environmentId && target.threadId) {
       selectThread(target.environmentId, target.threadId, false);
     } else if (target.kind === "draft" && target.draft) {
-      setActiveEnvironmentId(target.draft.environmentId);
-      setActiveThread(null);
-      setActiveDraft(target.draft);
-      setSingleMainView("thread");
+      activateDraft(target.draft);
     } else if (target.kind === "view" && target.view) {
       setSingleMainView(target.view);
     }
@@ -547,8 +554,10 @@ export function createAppState() {
     if (idx <= 0) return;
     const target = list[idx - 1];
     if (!target) return;
-    setHistoryIndex(idx - 1);
-    restoreNavigationEntry(target);
+    batch(() => {
+      setHistoryIndex(idx - 1);
+      restoreNavigationEntry(target);
+    });
   };
 
   const goForward = () => {
@@ -557,8 +566,10 @@ export function createAppState() {
     if (idx >= list.length - 1) return;
     const target = list[idx + 1];
     if (!target) return;
-    setHistoryIndex(idx + 1);
-    restoreNavigationEntry(target);
+    batch(() => {
+      setHistoryIndex(idx + 1);
+      restoreNavigationEntry(target);
+    });
   };
 
   const getDraftText = (key: string) => draftTexts().get(key) ?? "";

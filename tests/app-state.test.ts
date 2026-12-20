@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { createEffect, createRoot } from "solid-js";
 import { createAppState } from "../src/state/appState.ts";
 
 const isolatedRoot = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-appstate-test-"));
@@ -154,5 +155,64 @@ describe("appState navigation history with drafts", () => {
     app.goForward();
     expect(app.activeThread()).toBeNull();
     expect(app.activeDraft()?.draftId).toBe(second.draftId);
+  });
+
+  test("batches thread/draft transitions so SolidJS effects never observe (null, null) or (non-null, non-null)", () => {
+    const app = createAppState();
+    app.selectThread(ENV1, T1);
+
+    let fallbackTriggers = 0;
+    let bothNonNullObserved = 0;
+
+    const dispose = createRoot((disposeFn) => {
+      createEffect(() => {
+        const thread = app.activeThread();
+        const draft = app.activeDraft();
+        if (thread !== null && draft !== null) {
+          bothNonNullObserved += 1;
+        }
+        if (!thread && !draft) {
+          fallbackTriggers += 1;
+          app.selectThread(ENV1, T1);
+        }
+      });
+      return disposeFn;
+    });
+
+    try {
+      app.startNewDraft(ENV2, PROJ2, {
+        workspaceMode: "worktree",
+        baseBranch: "main",
+        worktreePath: "/tmp/wt-batched",
+      });
+      const draft = app.activeDraft();
+      expect(draft).not.toBeNull();
+      expect(app.activeThread()).toBeNull();
+
+      app.selectThread(ENV2, T2);
+      expect(app.activeDraft()).toBeNull();
+      expect(app.activeThread()).toEqual({ environmentId: ENV2, threadId: T2 });
+
+      app.goBack();
+      expect(app.activeThread()).toBeNull();
+      expect(app.activeDraft()).toEqual(draft);
+
+      app.goBack();
+      expect(app.activeDraft()).toBeNull();
+      expect(app.activeThread()).toEqual({ environmentId: ENV1, threadId: T1 });
+
+      app.goForward();
+      expect(app.activeThread()).toBeNull();
+      expect(app.activeDraft()).toEqual(draft);
+
+      app.goForward();
+      expect(app.activeDraft()).toBeNull();
+      expect(app.activeThread()).toEqual({ environmentId: ENV2, threadId: T2 });
+
+      expect(fallbackTriggers).toBe(0);
+      expect(bothNonNullObserved).toBe(0);
+    } finally {
+      dispose();
+    }
   });
 });
