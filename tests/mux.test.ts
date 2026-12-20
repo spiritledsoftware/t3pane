@@ -7,6 +7,7 @@ import { detectMuxCandidates, resolveMuxProvider } from "../src/mux/detect.ts";
 import { parseSemverPair, versionAtLeast } from "../src/mux/exec.ts";
 import { HerdrMuxProvider } from "../src/mux/providers/herdr.ts";
 import { HerdrAppMuxProvider } from "../src/mux/providers/herdrApp.ts";
+import { TernMuxProvider } from "../src/mux/providers/tern.ts";
 import {
   buildRexFloatPayload,
   computeRexTopRightBounds,
@@ -49,8 +50,57 @@ describe("mux detection & capabilities", () => {
         REX_BLOCK: "block:01900000-0000-7000-8000-000000000001",
       }),
     ).toEqual(["rex"]);
+    expect(
+      detectMuxCandidates({
+        TERM_PROGRAM: "tern",
+        TERN_PANE: "42",
+        TERN_PANE_SOCKET: "/tmp/tern/daemon.sock",
+        TERN_WINDOW_KEY: "",
+      }),
+    ).toEqual(["tern"]);
+    expect(
+      detectMuxCandidates({
+        TERM_PROGRAM: "tern",
+        TERN_PANE: "42",
+        TERN_DAEMON_SOCKET: "/tmp/custom-tern.sock",
+      }),
+    ).toEqual(["tern"]);
+    // Zero-candidates fallback when TERM_PROGRAM was clobbered
+    expect(
+      detectMuxCandidates({
+        TERM_PROGRAM: "xterm",
+        TERN_PANE: "42",
+        TERN_PANE_SOCKET: "/tmp/tern/daemon.sock",
+      }),
+    ).toEqual(["tern"]);
+    // Nested tmux or zellij inside Tern: inner terminal mux always beats outer Tern
+    expect(
+      detectMuxCandidates({
+        TERM_PROGRAM: "tmux",
+        TMUX: "/tmp/tmux-501/default,1,0",
+        TERN_PANE: "42",
+        TERN_PANE_SOCKET: "/tmp/tern/daemon.sock",
+      }),
+    ).toEqual(["tmux"]);
+    expect(
+      detectMuxCandidates({
+        TERM_PROGRAM: "tern",
+        ZELLIJ: "0",
+        ZELLIJ_PANE_ID: "3",
+        TERN_PANE: "42",
+        TERN_PANE_SOCKET: "/tmp/tern/daemon.sock",
+      }),
+    ).toEqual(["zellij", "tern"]);
+    // Nested tmux with clobbered TERM_PROGRAM still beats outer Tern fallback
+    expect(
+      detectMuxCandidates({
+        TMUX: "/tmp/tmux-501/default,1,0",
+        TERN_PANE: "42",
+        TERN_PANE_SOCKET: "/tmp/tern/daemon.sock",
+      }),
+    ).toEqual(["tmux"]);
 
-    // Nested: tmux + zellij + rex returns in exact precedence order
+    // Nested: tmux + zellij + rex + tern returns in exact precedence order
     expect(
       detectMuxCandidates({
         TERM_PROGRAM: "tmux",
@@ -59,6 +109,8 @@ describe("mux detection & capabilities", () => {
         ZELLIJ_PANE_ID: "1",
         REX_SERVER: "",
         REX_BLOCK: "block:abc",
+        TERN_PANE: "42",
+        TERN_PANE_SOCKET: "/tmp/tern/daemon.sock",
       }),
     ).toEqual(["tmux", "zellij", "rex"]);
   });
@@ -98,6 +150,20 @@ describe("mux detection & capabilities", () => {
     const herdrApp = new HerdrAppMuxProvider("/tmp/hc.sock", "term-1", "/usr/local/bin/herdr-app");
     expect(herdrApp.capabilities.nativeSplits).toBe(true);
     expect(herdrApp.capabilities.nativeFloats).toBe(false);
+
+    const tern = new TernMuxProvider({
+      socketPath: "/tmp/tern/daemon.sock",
+      windowKey: "",
+      initialPaneId: "42",
+    });
+    expect(tern.name).toBe("tern");
+    expect(tern.capabilities).toEqual({
+      nativeSplits: true,
+      nativeFloats: false,
+      focusById: true,
+      focusDirection: true,
+      nativeShell: true,
+    });
   });
 
   test("rex, zellij, and tmux float positioning support top-right anchor relative to origin pane", () => {

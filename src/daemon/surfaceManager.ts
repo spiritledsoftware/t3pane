@@ -607,7 +607,7 @@ export class SurfaceManager {
   /**
    * Open an overlay (Command Palette, Pickers, Prompts):
    * - Uses a native floating pane when the multiplexer supports native floats (`rex`, `zellij`, `tmux >= 3.7`).
-   * - Falls back cleanly to an in-pane modal overlay (`appState.setOverlay`) on `herdr`, `herdr-app`, `tmux < 3.7`, and `--single`.
+   * - Falls back cleanly to an in-pane modal overlay (`appState.setOverlay`) on `tern`, `herdr`, `herdr-app`, `tmux < 3.7`, and `--single`.
    */
   async openOverlay(mode: OverlayMode): Promise<void> {
     return this.enqueueLifecycle(() => this.openOverlayUnlocked(mode));

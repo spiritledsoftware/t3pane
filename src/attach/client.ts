@@ -32,6 +32,9 @@ const FORWARDED_TERMINAL_ENV = [
   "GHOSTTY_RESOURCES_DIR",
   "REX_BLOCK",
   "REX_SESSION",
+  "TERN_PANE",
+  "TERN_PANE_SOCKET",
+  "TERN_WINDOW_KEY",
   "TMUX",
   "ZELLIJ",
   "NO_COLOR",
@@ -40,15 +43,19 @@ const FORWARDED_TERMINAL_ENV = [
   "LC_ALL",
 ] as const;
 
+const PRESERVE_EMPTY_TERMINAL_ENV = new Set<string>(["TERN_WINDOW_KEY"]);
+
 // Safety reset sequence emitted if the daemon dies unexpectedly so the terminal is never left wedged
 const TERMINAL_EMERGENCY_RESET =
   "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l\x1b[?2004l\x1b[<u\x1b[?25h\x1b[?1049l\x1b[0m";
 
-function collectTerminalEnv(): Record<string, string> {
+export function collectTerminalEnv(
+  sourceEnv: Readonly<Record<string, string | undefined>> = process.env,
+): Record<string, string> {
   const env: Record<string, string> = {};
   for (const key of FORWARDED_TERMINAL_ENV) {
-    const val = process.env[key];
-    if (val !== undefined && val.length > 0) {
+    const val = sourceEnv[key];
+    if (val !== undefined && (val.length > 0 || PRESERVE_EMPTY_TERMINAL_ENV.has(key))) {
       env[key] = val;
     }
   }

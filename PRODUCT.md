@@ -8,7 +8,7 @@ web
 
 ## Users
 
-Primary users are terminal-native software developers already using T3 Code—both locally inside a terminal multiplexer (`rex`, `tmux`, `zellij`, `herdr`, `herdr-app`) and over remote SSH sessions or plain terminals. They orchestrate multiple coding agents across projects, worktrees, and linked environments while staying entirely inside their terminal workflow (triage, thread interaction, diff/PR/issue review, `$EDITOR`, and shell execution).
+Primary users are terminal-native software developers already using T3 Code—both locally inside a terminal multiplexer (`rex`, `tern`, `tmux`, `zellij`, `herdr`, `herdr-app`) and over remote SSH sessions or plain terminals. They orchestrate multiple coding agents across projects, worktrees, and linked environments while staying entirely inside their terminal workflow (triage, thread interaction, diff/PR/issue review, `$EDITOR`, and shell execution).
 
 ## Product Purpose
 
@@ -21,7 +21,7 @@ Unlike lightweight wrappers or partial CLI clients that reimplement wire protoco
 ## Operating Context
 
 - **Runtime environment:** macOS and Linux terminals (local and remote SSH), running on Bun (`>= 1.5`) with Effect-TS and OpenTUI (`@opentui/core`, `@opentui/solid`). Recorded under `web` for Impeccable's non-mobile schema; actual delivery surface is a terminal UI (TUI), not a browser or mobile app.
-- **Multiplexer integration:** Auto-detects `rex`, `tmux`, `zellij`, `herdr`, and `herdr-app` to materialize real native split panes (with native floating layers on `rex`, `zellij`, and `tmux >= 3.7`, and in-pane modal overlays on `herdr`, `herdr-app`, and `tmux < 3.7`), falling back gracefully to `--single` mode in plain terminals or when explicitly requested.
+- **Multiplexer integration:** Auto-detects `rex`, `tern`, `tmux`, `zellij`, `herdr`, and `herdr-app` to materialize real native split panes (with native floating layers on `rex`, `zellij`, and `tmux >= 3.7`, and in-pane modal overlays on `tern`, `herdr`, `herdr-app`, and `tmux < 3.7`), falling back gracefully to `--single` mode in plain terminals or when explicitly requested.
 - **External tools & server topology:** Connects to an existing T3 Code server (local auto-discovery via `~/.t3/userdata/server-runtime.json` and `t3 auth session issue`, or paired remote/linked peer servers), opens drafts and `file:line` targets in `$VISUAL`/`$EDITOR`, and spawns local worktree shells or server-backed PTYs.
 - **Configuration paths:** `~/.t3/userdata/tui-settings.json` (TUI settings), `~/.t3/userdata/tui-keybindings.json` (custom keybindings), `~/.config/t3pane/preferences.json` (UI preferences), and `~/.local/state/t3pane/` (runtime cache & DPoP key).
 

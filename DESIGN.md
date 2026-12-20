@@ -200,7 +200,7 @@ Rather than imposing a fixed visual skin or mimicking a web app inside a termina
 `t3pane` operates on an integer terminal cell grid with compact padding (`0ch` inline, `1ch` standard surface padding and rail indentation, `2ch` horizontal control gaps and wide-pane transcript margins).
 
 - **Dual Workspace Topologies:**
-  - **Native Split Mode (`rex`, `tmux`, `zellij`, `herdr`, `herdr-app`):** Materializes `[Sidebar | Active Thread]` as separate native panes on launch; secondary surfaces (`Diffs`, `Files`, `PRs`, `Issues`, `Terminal`, `Preview`, `Usage`, `Workflows`, `Settings`, `Connections`, extra threads, subagents) open on demand in dedicated native panes without inner pane borders.
+  - **Native Split Mode (`rex`, `tern`, `tmux`, `zellij`, `herdr`, `herdr-app`):** Materializes `[Sidebar | Active Thread]` as separate native panes on launch; secondary surfaces (`Diffs`, `Files`, `PRs`, `Issues`, `Terminal`, `Preview`, `Usage`, `Workflows`, `Settings`, `Connections`, extra threads, subagents) open on demand in dedicated native panes without inner pane borders.
   - **Single-Pane Mode (`--single` / plain terminal):** 3-column horizontal shell `[Sidebar (24ch < 90 cols, 30ch >= 90 cols) | Main View (flexGrow: 1) | Right Split Panel (max(42ch, floor(width * 0.42)))]`, with the Thread Info (`DetailsSurface`) opening on demand as a top-right floating popover (`38ch`, `zIndex: 75`) above the main thread view rather than a docked side rail.
 - **Responsive Horizontal Thresholds (columns):**
   - `< 58` cols: Statusline hides branch/worktree badge.
