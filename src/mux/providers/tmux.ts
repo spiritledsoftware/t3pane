@@ -22,6 +22,13 @@ export function extractTmuxSocket(tmuxEnv: string | undefined): string | null {
   return socket.length > 0 ? socket : null;
 }
 
+export interface TmuxPaneGeometry {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+}
+
 export interface TmuxFloatGeometry {
   readonly width: number;
   readonly height: number;
@@ -32,43 +39,40 @@ export interface TmuxFloatGeometry {
 export function computeTmuxFloatGeometry(input: {
   readonly winW: number;
   readonly winH: number;
-  readonly paneLeft?: number;
-  readonly paneTop?: number;
-  readonly paneW?: number;
-  readonly paneH?: number;
+  readonly pane?: TmuxPaneGeometry;
   readonly is38Plus: boolean;
   readonly opts: Pick<FloatOptions, "widthCols" | "heightRows" | "anchor">;
 }): TmuxFloatGeometry {
   const winW = Math.max(20, input.winW);
   const winH = Math.max(10, input.winH);
-  const paneLeft = input.paneLeft ?? 0;
-  const paneTop = input.paneTop ?? 0;
-  const paneW = input.paneW !== undefined ? Math.max(12, input.paneW) : winW;
-  const paneH = input.paneH !== undefined ? Math.max(6, input.paneH) : winH;
+  const paneLeft = input.pane?.left ?? 0;
+  const paneTop = input.pane?.top ?? 0;
+  const paneW = input.pane ? Math.max(12, input.pane.width) : winW;
+  const paneH = input.pane ? Math.max(6, input.pane.height) : winH;
+
+  // tmux 3.7 takes inner content dimensions (rendered outer frame adds +2 border cells);
+  // tmux 3.8+ takes outer frame dimensions directly.
+  const borderCells = input.is38Plus ? 0 : 2;
+  const maxOuterW = input.opts.anchor === "top-right" ? Math.min(winW, paneW) : winW;
+  const maxOuterH =
+    input.opts.anchor === "top-right" ? Math.min(winH, Math.max(6, paneH - 2)) : winH;
+
+  const width = input.is38Plus
+    ? Math.min(maxOuterW, Math.max(12, input.opts.widthCols + 2))
+    : Math.min(Math.max(1, Math.min(winW - 1, maxOuterW - borderCells)), Math.max(10, input.opts.widthCols));
+  const height = input.is38Plus
+    ? Math.min(maxOuterH, Math.max(6, input.opts.heightRows + 2))
+    : Math.min(Math.max(1, Math.min(winH - 1, maxOuterH - borderCells)), Math.max(5, input.opts.heightRows));
+
+  const frameW = width + borderCells;
+  const frameH = height + borderCells;
 
   if (input.opts.anchor === "top-right") {
-    const maxW = input.is38Plus ? Math.min(winW, paneW) : Math.min(Math.max(1, winW - 1), paneW);
-    const maxH = input.is38Plus
-      ? Math.min(winH, Math.max(6, paneH - 2))
-      : Math.min(Math.max(1, winH - 1), Math.max(5, paneH - 2));
-    const width = input.is38Plus
-      ? Math.min(maxW, Math.max(12, input.opts.widthCols + 2))
-      : Math.min(maxW, Math.max(10, input.opts.widthCols));
-    const height = input.is38Plus
-      ? Math.min(maxH, Math.max(6, input.opts.heightRows + 2))
-      : Math.min(maxH, Math.max(5, input.opts.heightRows));
-    const originX = Math.max(0, Math.min(winW - width, paneLeft + paneW - width - 1));
-    const originY = Math.max(0, Math.min(winH - height, paneTop + 1));
+    const originX = Math.max(0, Math.min(winW - frameW, paneLeft + paneW - frameW - 1));
+    const originY = Math.max(0, Math.min(winH - frameH, paneTop + 1));
     return { width, height, originX, originY };
   }
 
-  // tmux 3.7 uses content dimensions (clamped to window-1); 3.8+ uses frame dimensions (+2 border)
-  const width = input.is38Plus
-    ? Math.min(winW, Math.max(12, input.opts.widthCols + 2))
-    : Math.min(Math.max(1, winW - 1), Math.max(10, input.opts.widthCols));
-  const height = input.is38Plus
-    ? Math.min(winH, Math.max(6, input.opts.heightRows + 2))
-    : Math.min(Math.max(1, winH - 1), Math.max(5, input.opts.heightRows));
   const originX = Math.max(0, Math.floor((winW - width) / 2));
   const originY = Math.max(0, Math.floor((winH - height) / 2));
   return { width, height, originX, originY };
@@ -214,10 +218,12 @@ export class TmuxMuxProvider implements MuxProvider {
       winH,
       ...(hasPaneGeom
         ? {
-            paneLeft: Number(geomOut[2]),
-            paneTop: Number(geomOut[3]),
-            paneW: Number(geomOut[4]),
-            paneH: Number(geomOut[5]),
+            pane: {
+              left: Number(geomOut[2]),
+              top: Number(geomOut[3]),
+              width: Number(geomOut[4]),
+              height: Number(geomOut[5]),
+            },
           }
         : {}),
       is38Plus,
@@ -249,6 +255,11 @@ export class TmuxMuxProvider implements MuxProvider {
     const id = out.trim();
     if (!isValidPaneId(id)) {
       throw new Error(`Unexpected tmux new-pane output: ${id}`);
+    }
+    if (opts.title) {
+      try {
+        await this.runTmux(["select-pane", "-t", id, "-T", opts.title], 1500);
+      } catch {}
     }
     return id;
   }

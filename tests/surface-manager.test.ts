@@ -3,9 +3,9 @@ import fs from "node:fs";
 import type net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import type { HelloPayload } from "../src/attach/protocol.ts";
 import {
-  DETAILS_FLOAT_BOUNDS_FRACTION,
   DETAILS_FLOAT_HEIGHT_ROWS,
   DETAILS_FLOAT_WIDTH_COLS,
   SurfaceManager,
@@ -375,25 +375,23 @@ describe("SurfaceManager single-pane maximize and focus consistency", () => {
     await sm.materializeInitialSplit(mux.originPaneId);
     appState.setFocusedSurfaceId("main-thread");
 
-    const opened = await sm.openSurface("details", {
-      floating: true,
-      floatAnchor: "top-right",
-      title: "Thread Info",
-    });
+    const opened = await sm.openSurface("details", { title: "Thread Info" });
     expect(opened).not.toBeNull();
     expect(opened!.floating).toBe(true);
     expect(opened!.paneId).toBeTruthy();
-    expect(appState.detailsSurfaceOpen()).toBe(true);
-    expect(appState.detailsPopoverOpen()).toBe(false);
+    expect(appState.detailsPanel()).toEqual({
+      kind: "float",
+      surfaceId: "details",
+      originSurfaceId: "main-thread",
+    });
     expect(sm.hasOpenSurfaceKind("details")).toBe(true);
     expect(sm.hasOpenRightPanel()).toBe(false);
     expect(mux.openedFloats).toHaveLength(1);
-    expect(mux.openedFloats[0]).toMatchObject({
+    expect(mux.openedFloats[0]).toEqual({
       originPaneId: mux.originPaneId,
       anchor: "top-right",
       widthCols: DETAILS_FLOAT_WIDTH_COLS,
       heightRows: DETAILS_FLOAT_HEIGHT_ROWS,
-      boundsFraction: DETAILS_FLOAT_BOUNDS_FRACTION,
       title: "Thread Info",
       focus: true,
     });
@@ -402,15 +400,47 @@ describe("SurfaceManager single-pane maximize and focus consistency", () => {
     // noToggle focuses the open float instead of closing it
     const refocused = await sm.openSurface("details", { noToggle: true });
     expect(refocused?.paneId).toBe(opened!.paneId);
-    expect(appState.detailsSurfaceOpen()).toBe(true);
+    expect(appState.detailsPanel().kind).toBe("float");
 
     // Toggling again closes the floating pane and restores focus to main-thread
     const closed = await sm.openSurface("details");
     expect(closed).toBeNull();
-    expect(appState.detailsSurfaceOpen()).toBe(false);
+    expect(appState.detailsPanel()).toEqual({ kind: "closed" });
     expect(sm.hasOpenSurfaceKind("details")).toBe(false);
     expect(appState.focusedSurfaceId()).toBe("main-thread");
     expect(mux.focusedPanes[mux.focusedPanes.length - 1]).toBe(mux.originPaneId);
+    assertNoOrphanedOrDuplicatePanes(sm, mux);
+  });
+
+  test("popped-out thread pane anchors details float to itself, preserves params, and restores focus to it", async () => {
+    const { sm, mux, appState } = createNativeManager();
+    await sm.materializeInitialSplit(mux.originPaneId);
+
+    const popout = await sm.openSurface("thread", {
+      id: "thread-popout-1",
+      params: { environmentId: "env-2", threadId: "t-99" },
+      title: "Popout Thread",
+    });
+    expect(popout?.paneId).toBeTruthy();
+
+    const details = await sm.openSurface("details", {
+      originSurfaceId: popout!.id,
+      params: popout!.params,
+      title: "Thread Info",
+    });
+    expect(details?.floating).toBe(true);
+    expect(details?.params).toEqual({ environmentId: "env-2", threadId: "t-99" });
+    expect(mux.openedFloats[mux.openedFloats.length - 1]?.originPaneId).toBe(popout!.paneId!);
+    expect(appState.detailsPanel()).toEqual({
+      kind: "float",
+      surfaceId: "details",
+      originSurfaceId: popout!.id,
+    });
+
+    await sm.closeSurface("details");
+    expect(appState.detailsPanel()).toEqual({ kind: "closed" });
+    expect(appState.focusedSurfaceId()).toBe(popout!.id);
+    expect(mux.focusedPanes[mux.focusedPanes.length - 1]).toBe(popout!.paneId!);
     assertNoOrphanedOrDuplicatePanes(sm, mux);
   });
 
@@ -423,14 +453,13 @@ describe("SurfaceManager single-pane maximize and focus consistency", () => {
     const res = await sm.openSurface("details");
     expect(res).toBeNull();
     expect(mux.openedSplits.length).toBe(splitsBefore);
-    expect(appState.detailsSurfaceOpen()).toBe(false);
-    expect(appState.detailsPopoverOpen()).toBe(true);
+    expect(appState.detailsPanel()).toEqual({ kind: "popover", surfaceId: "main-thread" });
     expect(sm.hasOpenSurfaceKind("details")).toBe(true);
     assertNoOrphanedOrDuplicatePanes(sm, mux);
 
     // Second toggle closes the fallback popover
     await sm.openSurface("details");
-    expect(appState.detailsPopoverOpen()).toBe(false);
+    expect(appState.detailsPanel()).toEqual({ kind: "closed" });
     expect(sm.hasOpenSurfaceKind("details")).toBe(false);
   });
 
@@ -447,11 +476,11 @@ describe("SurfaceManager single-pane maximize and focus consistency", () => {
 
     await sm.closeOverlay();
     expect(appState.focusedSurfaceId()).toBe("details");
-    expect(appState.detailsSurfaceOpen()).toBe(true);
+    expect(appState.detailsPanel().kind).toBe("float");
     assertNoOrphanedOrDuplicatePanes(sm, mux);
   });
 
-  test("herdr / non-native-float split mode toggles in-pane details popover without creating a split pane", async () => {
+  test("herdr / non-native-float split mode toggles in-pane details popover on origin thread without creating a split pane", async () => {
     const { sm, mux, appState } = createNativeManager({ name: "herdr", nativeFloats: false });
     await sm.materializeInitialSplit(mux.originPaneId);
     const splitsBefore = mux.openedSplits.length;
@@ -461,14 +490,24 @@ describe("SurfaceManager single-pane maximize and focus consistency", () => {
     expect(opened).toBeNull();
     expect(mux.openedSplits.length).toBe(splitsBefore);
     expect(mux.openedFloats).toHaveLength(0);
-    expect(appState.detailsPopoverOpen()).toBe(true);
+    expect(appState.detailsPanel()).toEqual({ kind: "popover", surfaceId: "main-thread" });
     expect(sm.hasOpenSurfaceKind("details")).toBe(true);
     expect(appState.focusedSurfaceId()).toBe("main-thread");
     expect(mux.focusedPanes[mux.focusedPanes.length - 1]).toBe(mux.originPaneId);
 
+    // Popped-out thread pane in herdr opens popover on itself without stealing focus to main-thread
+    const popout = await sm.openSurface("thread", {
+      id: "subagent-1",
+      params: { environmentId: "env-1", threadId: "t-sub" },
+    });
+    expect(popout?.paneId).toBeTruthy();
+    await sm.openSurface("details", { originSurfaceId: popout!.id });
+    expect(appState.detailsPanel()).toEqual({ kind: "popover", surfaceId: popout!.id });
+    expect(appState.focusedSurfaceId()).toBe(popout!.id);
+
     // closeSurface("details") dismisses the in-pane popover
     await sm.closeSurface("details");
-    expect(appState.detailsPopoverOpen()).toBe(false);
+    expect(appState.detailsPanel()).toEqual({ kind: "closed" });
     expect(sm.hasOpenSurfaceKind("details")).toBe(false);
     assertNoOrphanedOrDuplicatePanes(sm, mux);
   });
@@ -479,7 +518,7 @@ describe("SurfaceManager single-pane maximize and focus consistency", () => {
     appState.setFocusedRegion("sidebar");
 
     await sm.openSurface("details");
-    expect(appState.detailsPopoverOpen()).toBe(true);
+    expect(appState.detailsPanel()).toEqual({ kind: "popover", surfaceId: "main" });
     expect(appState.singleMainView()).toBe("thread");
     expect(appState.singleRightSurface()).toBeNull();
     expect(appState.focusedRegion()).toBe("main");
@@ -488,34 +527,61 @@ describe("SurfaceManager single-pane maximize and focus consistency", () => {
 
     // Second toggle closes the popover
     await sm.openSurface("details");
-    expect(appState.detailsPopoverOpen()).toBe(false);
+    expect(appState.detailsPanel()).toEqual({ kind: "closed" });
     expect(sm.hasOpenSurfaceKind("details")).toBe(false);
   });
 
-  test("switching singleMainView away from thread closes the in-pane details popover", async () => {
+  test("single-pane popover dismisses on view switch, focus change, thread switch, and history navigation", async () => {
     const { sm, appState } = createSinglePaneManager();
-    await sm.openSurface("details");
-    expect(appState.detailsPopoverOpen()).toBe(true);
+    appState.selectThread(EnvironmentId.make("env-1"), ThreadId.make("t-1"));
 
+    // View switch closes popover
+    await sm.openSurface("details");
+    expect(appState.detailsPanel().kind).toBe("popover");
     await sm.openSurface("settings");
     expect(appState.singleMainView()).toBe("settings");
-    expect(appState.detailsPopoverOpen()).toBe(false);
-    expect(appState.focusedRegion()).toBe("main");
+    expect(appState.detailsPanel()).toEqual({ kind: "closed" });
+
+    // Moving focus away from main closes popover (focus-out dismissal)
+    await sm.openSurface("details");
+    expect(appState.detailsPanel().kind).toBe("popover");
+    await sm.focusNextSurface(1);
+    expect(appState.focusedRegion()).toBe("sidebar");
+    expect(appState.detailsPanel()).toEqual({ kind: "closed" });
+
+    // Switching threads closes popover
+    await sm.openSurface("details");
+    expect(appState.detailsPanel().kind).toBe("popover");
+    appState.selectThread(EnvironmentId.make("env-1"), ThreadId.make("t-2"));
+    expect(appState.detailsPanel()).toEqual({ kind: "closed" });
+
+    // goBack() closes popover
+    await sm.openSurface("details");
+    expect(appState.detailsPanel().kind).toBe("popover");
+    appState.goBack();
+    expect(appState.detailsPanel()).toEqual({ kind: "closed" });
   });
 
-  test("opening details in single-pane mode unmaximizes a maximized right panel and closeSurface('details') keeps right split open", async () => {
+  test("opening details unmaximizes a maximized right panel and toggleRightPanelMaximized closes open popover", async () => {
     const { sm, appState } = createSinglePaneManager();
     await sm.openSurface("diff");
-    appState.setRightPanelMaximized(true);
+    expect(sm.toggleRightPanelMaximized()).toBe(true);
+    expect(appState.rightPanelMaximized()).toBe(true);
 
     await sm.openSurface("details");
-    expect(appState.detailsPopoverOpen()).toBe(true);
+    expect(appState.detailsPanel()).toEqual({ kind: "popover", surfaceId: "main" });
     expect(appState.rightPanelMaximized()).toBe(false);
     expect(appState.singleRightSurface()).toBe("diff");
     expect(appState.focusedRegion()).toBe("main");
 
+    // Re-maximizing closes the popover and moves focus to right
+    expect(sm.toggleRightPanelMaximized()).toBe(true);
+    expect(appState.detailsPanel()).toEqual({ kind: "closed" });
+    expect(appState.focusedRegion()).toBe("right");
+
+    await sm.openSurface("details");
     await sm.closeSurface("details");
-    expect(appState.detailsPopoverOpen()).toBe(false);
+    expect(appState.detailsPanel()).toEqual({ kind: "closed" });
     expect(appState.singleRightSurface()).toBe("diff");
   });
 

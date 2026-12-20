@@ -49,6 +49,15 @@ export type SurfaceKind =
   | "scheduled-tasks"
   | "overlay";
 
+export type DetailsPanelState =
+  | { readonly kind: "closed" }
+  | { readonly kind: "popover"; readonly surfaceId: string }
+  | {
+      readonly kind: "float";
+      readonly surfaceId: string;
+      readonly originSurfaceId: string;
+    };
+
 export type UsageTab = "cost" | "tokens" | "limits";
 export type UsageWindow = "24h" | "7d" | "30d" | "90d";
 
@@ -317,11 +326,34 @@ export function createAppState() {
   const [sidebarVisible, setSidebarVisible] = createSignal(true);
   const [singleRightSurface, setSingleRightSurface] = createSignal<SurfaceKind | null>(null);
   const [rightPanelMaximized, setRightPanelMaximized] = createSignal(false);
-  const [singleMainView, setSingleMainView] = createSignal<SurfaceKind>("thread");
-  const [focusedRegion, setFocusedRegion] = createSignal<"sidebar" | "main" | "right">("main");
+  const [singleMainView, setSingleMainViewSignal] = createSignal<SurfaceKind>("thread");
+  const [focusedRegion, setFocusedRegionSignal] = createSignal<"sidebar" | "main" | "right">("main");
   const [focusedSurfaceId, setFocusedSurfaceId] = createSignal<string>("main-thread");
-  const [detailsPopoverOpen, setDetailsPopoverOpen] = createSignal(false);
-  const [detailsSurfaceOpen, setDetailsSurfaceOpen] = createSignal(false);
+  const [detailsPanel, setDetailsPanel] = createSignal<DetailsPanelState>({ kind: "closed" });
+
+  const closeDetailsPopover = () => {
+    if (detailsPanel().kind === "popover") {
+      setDetailsPanel({ kind: "closed" });
+    }
+  };
+
+  const setSingleMainView = (next: SurfaceKind) => {
+    batch(() => {
+      if (next !== "thread") {
+        closeDetailsPopover();
+      }
+      setSingleMainViewSignal(next);
+    });
+  };
+
+  const setFocusedRegion = (next: "sidebar" | "main" | "right") => {
+    batch(() => {
+      if (next !== "main") {
+        closeDetailsPopover();
+      }
+      setFocusedRegionSignal(next);
+    });
+  };
 
   // Sidebar filtering & search
   const [sidebarSearch, setSidebarSearch] = createSignal("");
@@ -479,6 +511,7 @@ export function createAppState() {
     recordRecent = true,
   ) => {
     batch(() => {
+      closeDetailsPopover();
       setActiveEnvironmentId(environmentId);
       setActiveDraft(null);
       setActiveThread({ environmentId, threadId });
@@ -506,6 +539,7 @@ export function createAppState() {
 
   const activateDraft = (draft: LocalDraftThread) => {
     batch(() => {
+      closeDetailsPopover();
       setActiveEnvironmentId(draft.environmentId);
       setActiveThread(null);
       setActiveDraft(draft);
@@ -649,10 +683,9 @@ export function createAppState() {
     setFocusedRegion,
     focusedSurfaceId,
     setFocusedSurfaceId,
-    detailsPopoverOpen,
-    setDetailsPopoverOpen,
-    detailsSurfaceOpen,
-    setDetailsSurfaceOpen,
+    detailsPanel,
+    setDetailsPanel,
+    closeDetailsPopover,
     sidebarSearch,
     setSidebarSearch,
     selectedProjectId,

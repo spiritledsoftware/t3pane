@@ -6,8 +6,6 @@ import path from "node:path";
 import { FrameType, encodeJsonFrame, type HelloPayload } from "../attach/protocol.ts";
 import {
   MuxUnsupportedError,
-  TOP_RIGHT_FLOAT_BOUNDS_FRACTION,
-  type FloatAnchor,
   type MuxProvider,
   type SplitDirection,
 } from "../mux/types.ts";
@@ -19,7 +17,18 @@ import { createSocketRenderer, type VirtualTtyConnection } from "./virtualTty.ts
 
 export const DETAILS_FLOAT_WIDTH_COLS = 38;
 export const DETAILS_FLOAT_HEIGHT_ROWS = 26;
-export const DETAILS_FLOAT_BOUNDS_FRACTION = TOP_RIGHT_FLOAT_BOUNDS_FRACTION;
+
+export interface OpenSurfaceOptions {
+  readonly id?: string;
+  readonly params?: Record<string, string>;
+  readonly direction?: SplitDirection;
+  readonly ratio?: number;
+  readonly floating?: boolean;
+  readonly originSurfaceId?: string;
+  readonly title?: string;
+  readonly focus?: boolean;
+  readonly noToggle?: boolean;
+}
 
 export interface SurfaceRecord {
   readonly id: string;
@@ -240,7 +249,7 @@ export class SurfaceManager {
   private lastRightPanelKind: SurfaceKind | null = null;
 
   hasOpenSurfaceKind(kind: SurfaceKind): boolean {
-    if (kind === "details" && this.appState.detailsPopoverOpen()) return true;
+    if (kind === "details" && this.appState.detailsPanel().kind !== "closed") return true;
     if (!this.isNativeSplitMode) {
       return (
         this.appState.singleRightSurface() === kind ||
@@ -275,6 +284,23 @@ export class SurfaceManager {
     return false;
   }
 
+  /**
+   * Toggle maximized right split panel in single-pane mode, keeping focus and
+   * in-pane details popover invariants consistent in one place.
+   */
+  toggleRightPanelMaximized(): boolean {
+    if (this.isNativeSplitMode) return false;
+    const next = !this.appState.rightPanelMaximized();
+    if (!this.appState.singleRightSurface()) {
+      this.appState.setSingleRightSurface("diff");
+    }
+    if (next) {
+      this.appState.setFocusedRegion("right");
+    }
+    this.appState.setRightPanelMaximized(next);
+    return next;
+  }
+
   async cycleRightPanel(): Promise<void> {
     return this.enqueueLifecycle(() => this.cycleRightPanelUnlocked());
   }
@@ -290,28 +316,48 @@ export class SurfaceManager {
     await this.openSurfaceUnlocked(next, { noToggle: true });
   }
 
-  async openSurface(
-    kind: SurfaceKind,
-    options?: {
-      readonly id?: string;
-      readonly params?: Record<string, string>;
-      readonly direction?: SplitDirection;
-      readonly ratio?: number;
-      readonly floating?: boolean;
-      readonly floatAnchor?: FloatAnchor;
-      readonly floatWidthCols?: number;
-      readonly floatHeightRows?: number;
-      readonly floatBoundsFraction?: readonly [number, number, number, number];
-      readonly title?: string;
-      readonly focus?: boolean;
-      readonly noToggle?: boolean;
-    },
-  ): Promise<SurfaceRecord | null> {
+  async openSurface(kind: SurfaceKind, options?: OpenSurfaceOptions): Promise<SurfaceRecord | null> {
     return this.enqueueLifecycle(() => this.openSurfaceUnlocked(kind, options));
   }
 
-  private async openInPaneDetailsPopoverUnlocked(): Promise<null> {
-    this.appState.setDetailsPopoverOpen(true);
+  private async teardownStaleSurface(surface: SurfaceRecord): Promise<void> {
+    surface.paneId = null;
+    const oldSock = surface.socket;
+    const oldTty = surface.tty;
+    surface.socket = null;
+    surface.tty = null;
+    if (oldTty) {
+      await oldTty.destroy();
+    }
+    if (oldSock && !oldSock.destroyed && oldSock.writable) {
+      try {
+        oldSock.write(encodeJsonFrame(FrameType.DETACH, { reason: "replaced" }));
+        oldSock.end();
+      } catch {}
+    }
+  }
+
+  private async focusSurfaceOrMainUnlocked(surfaceId?: string): Promise<void> {
+    const targetId =
+      surfaceId && this.surfaces.get(surfaceId)?.paneId ? surfaceId : "main-thread";
+    const paneId = this.surfaces.get(targetId)?.paneId;
+    if (!paneId) return;
+    await this.mux.focusPane(paneId).catch(() => {});
+    this.appState.setFocusedSurfaceId(targetId);
+  }
+
+  private resolveDetailsOriginSurfaceId(originSurfaceId?: string): string {
+    if (!this.isNativeSplitMode) return "main";
+    if (originSurfaceId) {
+      const origin = this.surfaces.get(originSurfaceId);
+      if (origin && origin.kind === "thread" && (origin.paneId !== null || origin.socket !== null)) {
+        return origin.id;
+      }
+    }
+    return "main-thread";
+  }
+
+  private async openInPaneDetailsPopoverUnlocked(originSurfaceId: string): Promise<null> {
     if (!this.isNativeSplitMode) {
       if (this.appState.singleMainView() !== "thread") {
         this.appState.setSingleMainView("thread");
@@ -320,60 +366,48 @@ export class SurfaceManager {
         this.appState.setRightPanelMaximized(false);
       }
       this.appState.setFocusedRegion("main");
+      this.appState.setDetailsPanel({ kind: "popover", surfaceId: "main" });
       return null;
     }
-    const mainPane = this.surfaces.get("main-thread")?.paneId;
-    if (mainPane && this.appState.focusedSurfaceId() !== "main-thread") {
-      await this.mux.focusPane(mainPane).catch(() => {});
-      this.appState.setFocusedSurfaceId("main-thread");
+    if (this.appState.focusedSurfaceId() !== originSurfaceId) {
+      await this.focusSurfaceOrMainUnlocked(originSurfaceId);
     }
+    this.appState.setDetailsPanel({ kind: "popover", surfaceId: originSurfaceId });
     return null;
   }
 
-  private async toggleDetailsUnlocked(options?: {
-    readonly id?: string;
-    readonly params?: Record<string, string>;
-    readonly floatAnchor?: FloatAnchor;
-    readonly floatWidthCols?: number;
-    readonly floatHeightRows?: number;
-    readonly floatBoundsFraction?: readonly [number, number, number, number];
-    readonly title?: string;
-    readonly focus?: boolean;
-    readonly noToggle?: boolean;
-  }): Promise<SurfaceRecord | null> {
-    if (this.isNativeSplitMode && this.isNativeFloatMode) {
-      if (this.appState.detailsPopoverOpen()) {
+  private async toggleDetailsUnlocked(options?: OpenSurfaceOptions): Promise<SurfaceRecord | null> {
+    const originSurfaceId = this.resolveDetailsOriginSurfaceId(options?.originSurfaceId);
+    const currentDetails = this.appState.detailsPanel();
+
+    if (currentDetails.kind === "popover") {
+      if (currentDetails.surfaceId === originSurfaceId) {
         if (!options?.noToggle) {
-          this.appState.setDetailsPopoverOpen(false);
+          this.appState.setDetailsPanel({ kind: "closed" });
         }
         return null;
       }
+      this.appState.setDetailsPanel({ kind: "closed" });
+    }
 
+    if (this.isNativeSplitMode && this.isNativeFloatMode) {
       const id = options?.id ?? "details";
       const existing = this.surfaces.get(id);
       if (existing?.paneId) {
-        if (!options?.noToggle) {
+        const sameOrigin =
+          currentDetails.kind !== "float" || currentDetails.originSurfaceId === originSurfaceId;
+        if (!sameOrigin) {
+          await this.closeSurfaceUnlocked(id);
+        } else if (!options?.noToggle) {
           await this.closeSurfaceUnlocked(id);
           return null;
-        }
-        try {
-          await this.mux.focusPane(existing.paneId);
-          this.appState.setFocusedSurfaceId(existing.id);
-          return existing;
-        } catch {
-          existing.paneId = null;
-          const oldSock = existing.socket;
-          const oldTty = existing.tty;
-          existing.socket = null;
-          existing.tty = null;
-          if (oldTty) {
-            await oldTty.destroy();
-          }
-          if (oldSock && !oldSock.destroyed && oldSock.writable) {
-            try {
-              oldSock.write(encodeJsonFrame(FrameType.DETACH, { reason: "replaced" }));
-              oldSock.end();
-            } catch {}
+        } else {
+          try {
+            await this.mux.focusPane(existing.paneId);
+            this.appState.setFocusedSurfaceId(existing.id);
+            return existing;
+          } catch {
+            await this.teardownStaleSurface(existing);
           }
         }
       }
@@ -388,59 +422,45 @@ export class SurfaceManager {
       });
 
       const argv = this.buildAttachArgv(record.id);
-      const anchor = this.surfaces.get("main-thread")?.paneId ?? this.originPaneId ?? undefined;
+      const anchor =
+        this.surfaces.get(originSurfaceId)?.paneId ??
+        this.surfaces.get("main-thread")?.paneId ??
+        this.originPaneId ??
+        undefined;
 
       try {
         record.paneId = await this.mux.openFloat(argv, {
           originPaneId: anchor,
-          widthCols: options?.floatWidthCols ?? DETAILS_FLOAT_WIDTH_COLS,
-          heightRows: options?.floatHeightRows ?? DETAILS_FLOAT_HEIGHT_ROWS,
-          anchor: options?.floatAnchor ?? "top-right",
-          boundsFraction: options?.floatBoundsFraction ?? DETAILS_FLOAT_BOUNDS_FRACTION,
+          widthCols: DETAILS_FLOAT_WIDTH_COLS,
+          heightRows: DETAILS_FLOAT_HEIGHT_ROWS,
+          anchor: "top-right",
           title: record.title,
           focus: options?.focus ?? true,
         });
         record.floating = true;
-        this.appState.setDetailsPopoverOpen(false);
-        this.appState.setDetailsSurfaceOpen(true);
+        this.appState.setDetailsPanel({
+          kind: "float",
+          surfaceId: record.id,
+          originSurfaceId,
+        });
         this.appState.setFocusedSurfaceId(record.id);
         return record;
       } catch (err) {
         this.surfaces.delete(record.id);
-        this.appState.setDetailsSurfaceOpen(false);
+        this.appState.setDetailsPanel({ kind: "closed" });
         if (!(err instanceof MuxUnsupportedError)) {
           this.appState.pushToast(`Float fallback: ${String(err)}`, "warning");
         }
-        return this.openInPaneDetailsPopoverUnlocked();
+        return this.openInPaneDetailsPopoverUnlocked(originSurfaceId);
       }
     }
 
-    if (this.appState.detailsPopoverOpen()) {
-      if (!options?.noToggle) {
-        this.appState.setDetailsPopoverOpen(false);
-      }
-      return null;
-    }
-
-    return this.openInPaneDetailsPopoverUnlocked();
+    return this.openInPaneDetailsPopoverUnlocked(originSurfaceId);
   }
 
   private async openSurfaceUnlocked(
     kind: SurfaceKind,
-    options?: {
-      readonly id?: string;
-      readonly params?: Record<string, string>;
-      readonly direction?: SplitDirection;
-      readonly ratio?: number;
-      readonly floating?: boolean;
-      readonly floatAnchor?: FloatAnchor;
-      readonly floatWidthCols?: number;
-      readonly floatHeightRows?: number;
-      readonly floatBoundsFraction?: readonly [number, number, number, number];
-      readonly title?: string;
-      readonly focus?: boolean;
-      readonly noToggle?: boolean;
-    },
+    options?: OpenSurfaceOptions,
   ): Promise<SurfaceRecord | null> {
     if (this.isQuit) return null;
 
@@ -467,7 +487,6 @@ export class SurfaceManager {
         kind === "connections" ||
         kind === "scheduled-tasks"
       ) {
-        this.appState.setDetailsPopoverOpen(false);
         this.appState.setSingleMainView(kind);
         this.appState.setFocusedRegion("main");
         return null;
@@ -508,20 +527,7 @@ export class SurfaceManager {
       } catch {
         // Stale pane ID -> tear down old socket/renderer before reopening so a late
         // handleClientDisconnect(id, oldSocket) cannot wipe the newly spawned pane.
-        existing.paneId = null;
-        const oldSock = existing.socket;
-        const oldTty = existing.tty;
-        existing.socket = null;
-        existing.tty = null;
-        if (oldTty) {
-          await oldTty.destroy();
-        }
-        if (oldSock && !oldSock.destroyed && oldSock.writable) {
-          try {
-            oldSock.write(encodeJsonFrame(FrameType.DETACH, { reason: "replaced" }));
-            oldSock.end();
-          } catch {}
-        }
+        await this.teardownStaleSurface(existing);
       }
     }
 
@@ -542,10 +548,8 @@ export class SurfaceManager {
       try {
         record.paneId = await this.mux.openFloat(argv, {
           originPaneId: anchor,
-          widthCols: options?.floatWidthCols ?? 108,
-          heightRows: options?.floatHeightRows ?? 30,
-          anchor: options?.floatAnchor,
-          boundsFraction: options?.floatBoundsFraction,
+          widthCols: 108,
+          heightRows: 30,
           title: record.title,
           focus: options?.focus ?? true,
         });
@@ -636,11 +640,7 @@ export class SurfaceManager {
       const wasOverlayFocused = this.appState.focusedSurfaceId() === "overlay";
       await this.closeSurfaceUnlocked("overlay");
       if (wasOverlayFocused) {
-        const mainPane = this.surfaces.get("main-thread")?.paneId;
-        if (mainPane) {
-          await this.mux.focusPane(mainPane).catch(() => {});
-          this.appState.setFocusedSurfaceId("main-thread");
-        }
+        await this.focusSurfaceOrMainUnlocked("main-thread");
       }
     }
   }
@@ -1067,7 +1067,10 @@ export class SurfaceManager {
       this.appState.setOverlay({ kind: "none" });
     }
     if (surface.kind === "details") {
-      this.appState.setDetailsSurfaceOpen(false);
+      const cur = this.appState.detailsPanel();
+      if (cur.kind === "float" && cur.surfaceId === surface.id) {
+        this.appState.setDetailsPanel({ kind: "closed" });
+      }
     }
 
     if (!surface.primary) {
@@ -1089,7 +1092,7 @@ export class SurfaceManager {
     if (this.isQuit) return;
     if (!this.isNativeSplitMode) {
       if (surfaceId === "details") {
-        this.appState.setDetailsPopoverOpen(false);
+        this.appState.closeDetailsPopover();
         return;
       }
       const right = this.appState.singleRightSurface();
@@ -1105,8 +1108,8 @@ export class SurfaceManager {
       return;
     }
 
-    if (surfaceId === "details" && this.appState.detailsPopoverOpen()) {
-      this.appState.setDetailsPopoverOpen(false);
+    if (surfaceId === "details" && this.appState.detailsPanel().kind === "popover") {
+      this.appState.setDetailsPanel({ kind: "closed" });
     }
 
     const surface = this.surfaces.get(surfaceId);
@@ -1115,13 +1118,18 @@ export class SurfaceManager {
     const sock = surface.socket;
     const tty = surface.tty;
     const wasFloatingDetails = surface.kind === "details" && surface.floating;
+    const prevDetails = this.appState.detailsPanel();
+    const detailsOriginSurfaceId =
+      prevDetails.kind === "float" && prevDetails.surfaceId === surface.id
+        ? prevDetails.originSurfaceId
+        : undefined;
 
     surface.socket = null;
     surface.tty = null;
     surface.paneId = null;
 
     if (surface.kind === "details") {
-      this.appState.setDetailsSurfaceOpen(false);
+      this.appState.setDetailsPanel({ kind: "closed" });
     }
 
     if (!surface.primary) {
@@ -1142,11 +1150,7 @@ export class SurfaceManager {
       await this.mux.closePane(paneId).catch(() => {});
     }
     if (wasFloatingDetails) {
-      const mainPane = this.surfaces.get("main-thread")?.paneId;
-      if (mainPane) {
-        await this.mux.focusPane(mainPane).catch(() => {});
-        this.appState.setFocusedSurfaceId("main-thread");
-      }
+      await this.focusSurfaceOrMainUnlocked(detailsOriginSurfaceId);
     }
   }
 
@@ -1157,8 +1161,7 @@ export class SurfaceManager {
 
   private async detachAllUnlocked(): Promise<void> {
     if (this.isQuit) return;
-    this.appState.setDetailsPopoverOpen(false);
-    this.appState.setDetailsSurfaceOpen(false);
+    this.appState.setDetailsPanel({ kind: "closed" });
     const snapshot = Array.from(this.surfaces.values());
     for (const surface of snapshot) {
       const tty = surface.tty;
@@ -1198,8 +1201,7 @@ export class SurfaceManager {
   private async quitAllUnlocked(): Promise<void> {
     if (this.isQuit) return;
     this.isQuit = true;
-    this.appState.setDetailsPopoverOpen(false);
-    this.appState.setDetailsSurfaceOpen(false);
+    this.appState.setDetailsPanel({ kind: "closed" });
     const panesToClose = new Set<string>();
     for (const surface of this.surfaces.values()) {
       if (surface.paneId) panesToClose.add(surface.paneId);

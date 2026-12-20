@@ -9,26 +9,65 @@ import {
   type SplitOptions,
 } from "../types.ts";
 
-export function buildZellijFloatArgs(argv: readonly string[], opts: FloatOptions): string[] {
-  const bounds =
-    opts.boundsFraction ?? (opts.anchor === "top-right" ? TOP_RIGHT_FLOAT_BOUNDS_FRACTION : undefined);
+export interface ZellijPaneGeometry {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export function computeZellijTopRightGeometry(
+  pane: ZellijPaneGeometry,
+  opts: Pick<FloatOptions, "widthCols" | "heightRows">,
+): ZellijPaneGeometry {
+  const maxW = Math.max(12, pane.width - 1);
+  const maxH = Math.max(6, pane.height - 2);
+  const width = Math.min(maxW, Math.max(12, opts.widthCols + 2));
+  const height = Math.min(maxH, Math.max(6, opts.heightRows + 2));
+  const x = Math.max(pane.x, pane.x + pane.width - width - 1);
+  const y = pane.y + 1;
+  return { x, y, width, height };
+}
+
+export function buildZellijFloatArgs(
+  argv: readonly string[],
+  opts: FloatOptions,
+  originPaneGeom?: ZellijPaneGeometry,
+): string[] {
   const args = ["new-pane", "--floating", "--pinned", "true", "--close-on-exit"];
-  if (bounds) {
-    const [bx, by, bw, bh] = bounds;
+  if (opts.anchor === "top-right" && !opts.boundsFraction && originPaneGeom) {
+    const geom = computeZellijTopRightGeometry(originPaneGeom, opts);
     args.push(
       "--x",
-      `${Math.max(0, Math.min(95, Math.round(bx * 100)))}%`,
+      String(geom.x),
       "--y",
-      `${Math.max(0, Math.min(95, Math.round(by * 100)))}%`,
+      String(geom.y),
       "--width",
-      `${Math.max(10, Math.min(95, Math.round(bw * 100)))}%`,
+      String(geom.width),
       "--height",
-      `${Math.max(10, Math.min(95, Math.round(bh * 100)))}%`,
+      String(geom.height),
     );
   } else {
-    const width = Math.max(12, opts.widthCols + 2);
-    const height = Math.max(6, opts.heightRows + 2);
-    args.push("--width", String(width), "--height", String(height));
+    const bounds =
+      opts.boundsFraction ??
+      (opts.anchor === "top-right" ? TOP_RIGHT_FLOAT_BOUNDS_FRACTION : undefined);
+    if (bounds) {
+      const [bx, by, bw, bh] = bounds;
+      args.push(
+        "--x",
+        `${Math.max(0, Math.min(95, Math.round(bx * 100)))}%`,
+        "--y",
+        `${Math.max(0, Math.min(95, Math.round(by * 100)))}%`,
+        "--width",
+        `${Math.max(10, Math.min(95, Math.round(bw * 100)))}%`,
+        "--height",
+        `${Math.max(10, Math.min(95, Math.round(bh * 100)))}%`,
+      );
+    } else {
+      const width = Math.max(12, opts.widthCols + 2);
+      const height = Math.max(6, opts.heightRows + 2);
+      args.push("--width", String(width), "--height", String(height));
+    }
   }
   if (!opts.focus) args.push("--no-focus");
   if (opts.title) args.push("--name", opts.title);
@@ -60,8 +99,14 @@ interface ZellijPaneRow {
   readonly exited?: boolean;
   readonly tab_id?: number;
   readonly title?: string;
+  readonly pane_x?: number;
+  readonly pane_y?: number;
+  readonly pane_columns?: number;
+  readonly pane_rows?: number;
   readonly pane_content_x?: number;
   readonly pane_content_y?: number;
+  readonly pane_content_columns?: number;
+  readonly pane_content_rows?: number;
 }
 
 interface ZellijTabRow {
@@ -131,13 +176,36 @@ export class ZellijMuxProvider implements MuxProvider {
   }
 
   private async fetchRawPanes(): Promise<ZellijPaneRow[]> {
-    const res = await this.runZellij(["list-panes", "--json"], { timeoutMs: 2000 });
+    const res = await this.runZellij(["list-panes", "--json", "--all"], { timeoutMs: 2000 });
     if (res.exitCode !== 0) return [];
     try {
       return JSON.parse(res.stdout) as ZellijPaneRow[];
     } catch {
       return [];
     }
+  }
+
+  private async resolveOriginPaneGeometry(originPaneId?: string): Promise<ZellijPaneGeometry | undefined> {
+    const num = originPaneId ? Number(numericPaneId(originPaneId)) : NaN;
+    if (!Number.isFinite(num)) return undefined;
+    const panes = await this.fetchRawPanes();
+    const row = panes.find((p) => !p.is_plugin && !p.exited && p.id === num);
+    if (!row) return undefined;
+    const x = row.pane_x ?? row.pane_content_x;
+    const y = row.pane_y ?? row.pane_content_y;
+    const width = row.pane_columns ?? row.pane_content_columns;
+    const height = row.pane_rows ?? row.pane_content_rows;
+    if (
+      typeof x !== "number" ||
+      typeof y !== "number" ||
+      typeof width !== "number" ||
+      typeof height !== "number" ||
+      width < 12 ||
+      height < 6
+    ) {
+      return undefined;
+    }
+    return { x, y, width, height };
   }
 
   private async findVisibleFloatTabForOrigin(originPaneId?: string): Promise<number | null> {
@@ -204,7 +272,11 @@ export class ZellijMuxProvider implements MuxProvider {
 
   async openFloat(argv: readonly string[], opts: FloatOptions): Promise<string> {
     const origin = opts.originPaneId ?? this.initialPaneId ?? undefined;
-    const args = buildZellijFloatArgs(argv, opts);
+    const originPaneGeom =
+      opts.anchor === "top-right" && !opts.boundsFraction
+        ? await this.resolveOriginPaneGeometry(origin)
+        : undefined;
+    const args = buildZellijFloatArgs(argv, opts, originPaneGeom);
 
     const res = await this.runZellij(args, { originPaneId: origin, timeoutMs: 4000 });
     if (res.exitCode !== 0) {

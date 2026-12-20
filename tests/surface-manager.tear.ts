@@ -371,12 +371,7 @@ const singleHost = host<SingleApp, SingleAct, null, SingleSnap>({
         break;
       case "maximize-right":
         if (app.appState.singleRightSurface() !== null) {
-          const next = !app.appState.rightPanelMaximized();
-          app.appState.setRightPanelMaximized(next);
-          if (next) {
-            app.appState.setFocusedRegion("right");
-            app.appState.setDetailsPopoverOpen(false);
-          }
+          app.sm.toggleRightPanelMaximized();
         }
         break;
       case "focus-next":
@@ -388,7 +383,7 @@ const singleHost = host<SingleApp, SingleAct, null, SingleSnap>({
   observe(app) {
     return {
       sidebarVisible: app.appState.sidebarVisible(),
-      detailsPopoverOpen: app.appState.detailsPopoverOpen(),
+      detailsPopoverOpen: app.appState.detailsPanel().kind === "popover",
       singleMainView: app.appState.singleMainView(),
       singleRightSurface: app.appState.singleRightSurface(),
       rightPanelMaximized: app.appState.rightPanelMaximized(),
@@ -444,9 +439,9 @@ export const singlePaneSurfaceManagerTest = test<SingleAct, undefined, { sm: typ
     }
     if (s.detailsPopoverOpen) {
       assert(
-        s.singleMainView === "thread" && !s.rightPanelMaximized,
+        s.singleMainView === "thread" && !s.rightPanelMaximized && s.focusedRegion === "main",
         "details-popover-on-visible-thread",
-        `detailsPopoverOpen is true while singleMainView=${s.singleMainView} and rightPanelMaximized=${s.rightPanelMaximized}`,
+        `detailsPopoverOpen is true while singleMainView=${s.singleMainView}, rightPanelMaximized=${s.rightPanelMaximized}, focusedRegion=${s.focusedRegion}`,
       );
     }
   },

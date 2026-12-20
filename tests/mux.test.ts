@@ -7,13 +7,20 @@ import { detectMuxCandidates, resolveMuxProvider } from "../src/mux/detect.ts";
 import { parseSemverPair, versionAtLeast } from "../src/mux/exec.ts";
 import { HerdrMuxProvider } from "../src/mux/providers/herdr.ts";
 import { HerdrAppMuxProvider } from "../src/mux/providers/herdrApp.ts";
-import { buildRexFloatPayload } from "../src/mux/providers/rex.ts";
+import {
+  buildRexFloatPayload,
+  computeRexTopRightBounds,
+  findRexBlockLocation,
+} from "../src/mux/providers/rex.ts";
 import {
   TmuxMuxProvider,
   computeTmuxFloatGeometry,
   extractTmuxSocket,
 } from "../src/mux/providers/tmux.ts";
-import { buildZellijFloatArgs } from "../src/mux/providers/zellij.ts";
+import {
+  buildZellijFloatArgs,
+  computeZellijTopRightGeometry,
+} from "../src/mux/providers/zellij.ts";
 import {
   CENTER_FLOAT_BOUNDS_FRACTION,
   TOP_RIGHT_FLOAT_BOUNDS_FRACTION,
@@ -93,7 +100,7 @@ describe("mux detection & capabilities", () => {
     expect(herdrApp.capabilities.nativeFloats).toBe(false);
   });
 
-  test("rex, zellij, and tmux float positioning support top-right anchor and boundsFraction", () => {
+  test("rex, zellij, and tmux float positioning support top-right anchor relative to origin pane", () => {
     const rexCenter = buildRexFloatPayload(["t3pane", "attach"], {
       widthCols: 108,
       heightRows: 30,
@@ -109,12 +116,53 @@ describe("mux detection & capabilities", () => {
     });
     expect(rexTopRight.bounds).toEqual([...TOP_RIGHT_FLOAT_BOUNDS_FRACTION]);
 
-    const rexCustom = buildRexFloatPayload(["t3pane", "attach"], {
-      widthCols: 38,
-      heightRows: 26,
-      boundsFraction: [0.65, 0.05, 0.33, 0.7],
-    });
-    expect(rexCustom.bounds).toEqual([0.65, 0.05, 0.33, 0.7]);
+    // Rex session.view lookup places float inside main-thread even when a right split is open
+    const rexView = {
+      windows: [
+        {
+          window_id: "window:1",
+          layers: [
+            {
+              kind: "tiled",
+              bounds: [0, 0, 1, 1],
+              layout: {
+                rect: [0, 0, 1, 1],
+                split: {
+                  before: { rect: [0, 0, 0.22, 1], block_id: "block:sidebar" },
+                  after: {
+                    rect: [0.22, 0, 0.78, 1],
+                    split: {
+                      before: { rect: [0.22, 0, 0.452, 1], block_id: "block:main" },
+                      after: { rect: [0.672, 0, 0.328, 1], block_id: "block:diff" },
+                    },
+                  },
+                },
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const loc = findRexBlockLocation(rexView, "block:main");
+    expect(loc).toEqual({ windowId: "window:1", rect: [0.22, 0, 0.452, 1] });
+    const rexPaneBounds = computeRexTopRightBounds(loc!.rect);
+    expect(rexPaneBounds[0]).toBeGreaterThanOrEqual(0.22);
+    expect(rexPaneBounds[0] + rexPaneBounds[2]).toBeLessThanOrEqual(0.672);
+    const rexResolvedPayload = buildRexFloatPayload(
+      ["t3pane", "attach"],
+      { widthCols: 38, heightRows: 26, anchor: "top-right", title: "Thread Info" },
+      { bounds: rexPaneBounds, windowId: loc!.windowId },
+    );
+    expect(rexResolvedPayload.window_id).toBe("window:1");
+    expect(rexResolvedPayload.bounds).toEqual([...rexPaneBounds]);
+
+    // Rex zoomed block resolves to full window
+    expect(
+      findRexBlockLocation(
+        { windows: [{ window_id: "window:2", tiled_zoomed_block_id: "block:main", layers: [] }] },
+        "block:main",
+      ),
+    ).toEqual({ windowId: "window:2", rect: [0, 0, 1, 1] });
 
     const zellijCenter = buildZellijFloatArgs(["t3pane", "attach"], {
       widthCols: 108,
@@ -125,14 +173,60 @@ describe("mux detection & capabilities", () => {
     expect(zellijCenter).toContain("110");
     expect(zellijCenter).not.toContain("--x");
 
-    const zellijTopRight = buildZellijFloatArgs(["t3pane", "attach"], {
+    // Zellij with origin pane geometry uses exact cell coords anchored inside main-thread
+    expect(
+      computeZellijTopRightGeometry(
+        { x: 33, y: 0, width: 70, height: 45 },
+        { widthCols: 38, heightRows: 26 },
+      ),
+    ).toEqual({
+      x: 62,
+      y: 1,
+      width: 40,
+      height: 28,
+    });
+
+    const zellijCellTopRight = buildZellijFloatArgs(
+      ["t3pane", "attach"],
+      {
+        widthCols: 38,
+        heightRows: 26,
+        anchor: "top-right",
+        title: "Thread Info",
+        focus: true,
+      },
+      { x: 33, y: 0, width: 70, height: 45 },
+    );
+    expect(zellijCellTopRight).toEqual([
+      "new-pane",
+      "--floating",
+      "--pinned",
+      "true",
+      "--close-on-exit",
+      "--x",
+      "62",
+      "--y",
+      "1",
+      "--width",
+      "40",
+      "--height",
+      "28",
+      "--name",
+      "Thread Info",
+      "--",
+      "t3pane",
+      "attach",
+    ]);
+
+    // Zellij without origin pane geometry falls back to percentage coordinates
+    const zellijPctTopRight = buildZellijFloatArgs(["t3pane", "attach"], {
       widthCols: 38,
       heightRows: 26,
       anchor: "top-right",
       title: "Thread Info",
       focus: true,
     });
-    expect(zellijTopRight).toEqual([
+    expect(zellijPctTopRight).toEqual([
       "new-pane",
       "--floating",
       "--pinned",
@@ -158,10 +252,7 @@ describe("mux detection & capabilities", () => {
       computeTmuxFloatGeometry({
         winW: 160,
         winH: 45,
-        paneLeft: 33,
-        paneTop: 0,
-        paneW: 127,
-        paneH: 45,
+        pane: { left: 33, top: 0, width: 127, height: 45 },
         is38Plus: true,
         opts: { widthCols: 38, heightRows: 26, anchor: "top-right" },
       }),
@@ -172,24 +263,37 @@ describe("mux detection & capabilities", () => {
       originY: 1,
     });
 
-    // tmux 3.7 top-right anchored to main thread pane with a right split next to it
+    // tmux 3.7 accounts for +2 border frame cells so frame (62..101) stays inside main-thread (33..102)
     expect(
       computeTmuxFloatGeometry({
         winW: 160,
         winH: 45,
-        paneLeft: 33,
-        paneTop: 0,
-        paneW: 70,
-        paneH: 45,
+        pane: { left: 33, top: 0, width: 70, height: 45 },
         is38Plus: false,
         opts: { widthCols: 38, heightRows: 26, anchor: "top-right" },
       }),
     ).toEqual({
       width: 38,
       height: 26,
-      originX: 64,
+      originX: 62,
       originY: 1,
     });
+
+    // tmux 3.7 on full right-edge pane never overflows window width (119 + 40 = 159 < 160)
+    const tmux37RightEdge = computeTmuxFloatGeometry({
+      winW: 160,
+      winH: 45,
+      pane: { left: 33, top: 0, width: 127, height: 45 },
+      is38Plus: false,
+      opts: { widthCols: 38, heightRows: 26, anchor: "top-right" },
+    });
+    expect(tmux37RightEdge).toEqual({
+      width: 38,
+      height: 26,
+      originX: 119,
+      originY: 1,
+    });
+    expect(tmux37RightEdge.originX + tmux37RightEdge.width + 2).toBeLessThan(160);
 
     // tmux centered default unchanged
     expect(

@@ -60,6 +60,7 @@ export interface TuiKeyContextInput {
   readonly normalMode?: boolean;
   readonly insertMode?: boolean;
   readonly overlayOpen?: boolean;
+  readonly detailsFocus?: boolean;
   readonly threadFocus?: boolean;
   readonly sidebarFocus?: boolean;
   readonly diffFocus?: boolean;
@@ -397,6 +398,7 @@ export function createTuiKeyContext(
     normalMode: Boolean(input.normalMode),
     insertMode: Boolean(input.insertMode),
     overlayOpen,
+    detailsFocus: Boolean(input.detailsFocus),
     threadFocus: Boolean(input.threadFocus),
     sidebarFocus: Boolean(input.sidebarFocus),
     diffFocus: Boolean(input.diffFocus),
@@ -470,7 +472,11 @@ export const DEFAULT_TUI_KEYBINDINGS: ReadonlyArray<RawUserKeybindingRule> = [
   { key: "alt+d", command: "diff.toggle", when: "!terminalFocus && !overlayOpen" },
   { key: "ctrl+d", command: "diff.toggle", when: "!editableFocus && !overlayOpen" },
   { key: "alt+f", command: "files.toggle", when: "!terminalFocus && !overlayOpen" },
-  { key: "alt+i", command: "threadPanel.toggle", when: "!terminalFocus && !overlayOpen" },
+  {
+    key: "alt+i",
+    command: "threadPanel.toggle",
+    when: "!terminalFocus && (!overlayOpen || detailsFocus)",
+  },
   { key: "alt+r", command: "rightPanel.toggle", when: "!terminalFocus && !overlayOpen" },
   { key: "alt+shift+e", command: "rightPanel.toggleMaximized", when: "!terminalFocus && !overlayOpen" },
   { key: "ctrl+w", command: "rightPanel.close", when: "!editableFocus && !overlayOpen" },

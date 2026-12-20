@@ -4,19 +4,11 @@ export type SplitDirection = "left" | "right" | "up" | "down";
 
 export type FloatAnchor = "center" | "top-right";
 
-export const TOP_RIGHT_FLOAT_BOUNDS_FRACTION: readonly [number, number, number, number] = [
-  0.7,
-  0.04,
-  0.28,
-  0.72,
-];
+export type FloatBoundsFraction = readonly [number, number, number, number];
 
-export const CENTER_FLOAT_BOUNDS_FRACTION: readonly [number, number, number, number] = [
-  0.14,
-  0.12,
-  0.72,
-  0.74,
-];
+export const TOP_RIGHT_FLOAT_BOUNDS_FRACTION: FloatBoundsFraction = [0.7, 0.04, 0.28, 0.72];
+
+export const CENTER_FLOAT_BOUNDS_FRACTION: FloatBoundsFraction = [0.14, 0.12, 0.72, 0.74];
 
 export interface MuxCapabilities {
   readonly nativeSplits: boolean;
@@ -45,7 +37,7 @@ export interface FloatOptions {
   /** Positioning anchor within the window/pane (defaults to `"center"`). */
   readonly anchor?: FloatAnchor;
   /** Fractional [x, y, w, h] hint for percentage-based floating layers (Rex, Zellij). */
-  readonly boundsFraction?: readonly [number, number, number, number];
+  readonly boundsFraction?: FloatBoundsFraction;
   readonly title?: string;
   readonly cwd?: string;
   readonly focus?: boolean;

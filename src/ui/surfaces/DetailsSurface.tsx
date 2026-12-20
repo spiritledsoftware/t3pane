@@ -1,6 +1,7 @@
 import type { ScrollBoxRenderable } from "@opentui/core";
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { For, Show, createMemo } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
@@ -8,6 +9,7 @@ import {
   resolveThreadStatusBadge,
   toneColor,
   truncateText,
+  useSurfaceKeyContext,
   useT3Ui,
 } from "../context.tsx";
 import { QuietAction, ToastStack } from "../components/Primitives.tsx";
@@ -34,7 +36,7 @@ export function computeDetailsPopoverGeometry(input: {
 export function DetailsSurface(props: {
   readonly focused?: boolean;
   readonly standalone?: boolean;
-  readonly popover?: boolean;
+  readonly boundThread?: ScopedThreadRef | null;
   readonly paneWidth?: number;
   readonly headerVisible?: boolean;
 }) {
@@ -43,8 +45,19 @@ export function DetailsSurface(props: {
   const c = () => ui.theme().colors;
   let scrollRef: ScrollBoxRenderable | undefined;
 
-  const isPopover = () => Boolean(props.popover && !props.standalone);
-  const keyboardActive = () => Boolean(props.standalone || (isPopover() && props.focused));
+  const isPopover = () => !props.standalone;
+  const keyboardActive = () =>
+    ui.appState.overlay().kind === "none" && Boolean(props.standalone || props.focused);
+
+  // Register overlay + detailsFocus context keys per ADR-0002 so global prependListener rules
+  // (Ctrl+D, Ctrl+U, g-prefix, <leader>) yield to DetailsSurface while Alt+I still toggles closed.
+  useSurfaceKeyContext("details", () => ({
+    active: keyboardActive(),
+    overlayOpen: true,
+    detailsFocus: true,
+    threadFocus: false,
+    editableFocus: false,
+  }));
 
   const popoverGeom = createMemo(() =>
     computeDetailsPopoverGeometry({
@@ -64,7 +77,6 @@ export function DetailsSurface(props: {
 
   useKeyboard((key) => {
     if (!keyboardActive() || key.defaultPrevented || ui.pendingChords().length > 0) return;
-    if (ui.appState.overlay().kind !== "none") return;
 
     if (key.name === "escape" || (!key.ctrl && !key.option && key.name === "q")) {
       key.preventDefault();
@@ -91,14 +103,56 @@ export function DetailsSurface(props: {
       scrollRef?.scrollBy(-8);
       return;
     }
+    if (key.name === "home") {
+      key.preventDefault();
+      scrollRef?.scrollTo(0);
+      return;
+    }
+    if (key.name === "end") {
+      key.preventDefault();
+      scrollRef?.scrollTo(1_000_000);
+      return;
+    }
     if (!key.ctrl && !key.option && key.name === "g") {
       key.preventDefault();
       scrollRef?.scrollTo(key.shift ? 1_000_000 : 0);
     }
   });
 
-  const thread = () => ui.activeThreadShell();
-  const project = () => ui.activeProject();
+  const boundRef = createMemo<ScopedThreadRef | null>(() => {
+    if (props.boundThread) return props.boundThread;
+    if (ui.surface.params?.environmentId && ui.surface.params?.threadId) {
+      return {
+        environmentId: EnvironmentId.make(ui.surface.params.environmentId),
+        threadId: ThreadId.make(ui.surface.params.threadId),
+      };
+    }
+    return null;
+  });
+
+  const thread = createMemo(() => {
+    const ref = boundRef();
+    if (!ref) return ui.activeThreadShell();
+    return (
+      ui
+        .allThreads()
+        .find((t) => t.environmentId === ref.environmentId && t.thread.id === ref.threadId) ??
+      ui.activeThreadShell()
+    );
+  });
+
+  const project = createMemo(() => {
+    const t = thread();
+    if (t?.project) {
+      return {
+        environmentId: t.environmentId,
+        environmentLabel: t.environmentLabel,
+        project: t.project,
+      };
+    }
+    return ui.activeProject();
+  });
+
   const envId = () => thread()?.environmentId ?? ui.primaryEnvId();
   const cwd = createMemo(
     () => thread()?.thread.worktreePath ?? project()?.project.workspaceRoot ?? null,
@@ -245,7 +299,10 @@ export function DetailsSurface(props: {
               <QuietAction
                 label="shell"
                 color={c().accent}
-                onPress={() => void ui.dispatchCommand("terminal.toggle")}
+                onPress={() => {
+                  dismiss();
+                  void ui.dispatchCommand("terminal.toggle");
+                }}
               />
             </box>
           </box>
@@ -263,6 +320,7 @@ export function DetailsSurface(props: {
                     onMouseDown={() => {
                       const dir = cwd();
                       if (!dir) return;
+                      dismiss();
                       void ui.surfaceManager.openTerminal({
                         cwd: dir,
                         isLocalEnvironment: ui.runtime.discovered?.source === "local-runtime",
@@ -298,7 +356,10 @@ export function DetailsSurface(props: {
                     <QuietAction
                       label="diffs"
                       color={c().accent}
-                      onPress={() => void ui.dispatchCommand("diff.toggle")}
+                      onPress={() => {
+                        dismiss();
+                        void ui.dispatchCommand("diff.toggle");
+                      }}
                     />
                   </box>
                 </box>
@@ -312,6 +373,7 @@ export function DetailsSurface(props: {
                   <text
                     fg={ui.theme().semantic.info}
                     onMouseDown={() => {
+                      dismiss();
                       ui.appState.setSelectedPrUrl(pr().url);
                       void ui.dispatchCommand("pullRequests.open");
                     }}
@@ -336,6 +398,7 @@ export function DetailsSurface(props: {
                     onMouseDown={() => {
                       const e = envId();
                       if (!e || !sub.childThreadId) return;
+                      dismiss();
                       void ui.surfaceManager.openSurface("thread", {
                         id: `subagent-${sub.childThreadId}`,
                         params: { environmentId: e, threadId: sub.childThreadId },
@@ -361,7 +424,10 @@ export function DetailsSurface(props: {
                   <box flexDirection="column">
                     <text
                       fg={c().text}
-                      onMouseDown={() => void ui.dispatchCommand("usage.open")}
+                      onMouseDown={() => {
+                        dismiss();
+                        void ui.dispatchCommand("usage.open");
+                      }}
                     >
                       {truncateText(prov.displayName ?? prov.driver, innerWidth())}
                     </text>
