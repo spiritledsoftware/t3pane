@@ -233,7 +233,7 @@ Rather than imposing a fixed visual skin or mimicking a web app inside a termina
 - **Borderless interior (`0px` / no perimeter):** Assistant prose, headers, tab strips, quiet actions, and statusline sit directly on the cell grid with no surrounding box.
 - **1-cell left accent rail (`border={["left"]}` / `┃`):** The primary structural marker for `RailBlock`, focused composer input, active/cursor sidebar rows, and `NORMAL`-mode transcript cursor selection.
 - **Single-edge hairlines (`border={["top"]}`, `["bottom"]}`, `["right"]}`):** Separate docked regions without boxing them (composer top divider, single-pane sidebar right divider, Telescope search bottom divider, horizontal `Divider` `── label ──`).
-- **Rounded box-drawing corners (`border={true} borderStyle="rounded"`, `╭╮╰╯`):** Used exclusively on floating/ephemeral layers—`OverlaySurface` modals/pickers (`82%` height in-pane or `100%` standalone float), `WhichKeyBar`, `ToastStack`, and inline composer trigger popovers.
+- **Rounded box-drawing corners (`border={true} borderStyle="rounded"`, `╭╮╰╯`):** Used exclusively on floating/ephemeral layers—`DetailsSurface` popover (`zIndex: 75`), `OverlaySurface` modals/pickers (`82%` height in-pane or `100%` standalone float), `WhichKeyBar`, `ToastStack`, and inline composer trigger popovers.
 
 ## Components
 

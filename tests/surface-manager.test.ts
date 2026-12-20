@@ -505,8 +505,14 @@ describe("SurfaceManager single-pane maximize and focus consistency", () => {
     expect(appState.detailsPanel()).toEqual({ kind: "popover", surfaceId: popout!.id });
     expect(appState.focusedSurfaceId()).toBe(popout!.id);
 
-    // closeSurface("details") dismisses the in-pane popover
-    await sm.closeSurface("details");
+    // Moving focus to another pane in herdr dismisses the in-pane popover (focus-out)
+    await sm.focusNextSurface(1);
+    expect(appState.detailsPanel()).toEqual({ kind: "closed" });
+
+    // Reopen popover on popped-out pane, then close the popped-out pane -> popover resets cleanly
+    await sm.openSurface("details", { originSurfaceId: popout!.id });
+    expect(appState.detailsPanel()).toEqual({ kind: "popover", surfaceId: popout!.id });
+    await sm.closeSurface(popout!.id);
     expect(appState.detailsPanel()).toEqual({ kind: "closed" });
     expect(sm.hasOpenSurfaceKind("details")).toBe(false);
     assertNoOrphanedOrDuplicatePanes(sm, mux);

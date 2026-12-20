@@ -164,6 +164,14 @@ describe("mux detection & capabilities", () => {
       ),
     ).toEqual({ windowId: "window:2", rect: [0, 0, 1, 1] });
 
+    // Rex narrow right-edge and short bottom-edge panes stay strictly within [0, 1] window bounds
+    const narrowRight = computeRexTopRightBounds([0.9, 0, 0.1, 1]);
+    expect(narrowRight[0]).toBeGreaterThanOrEqual(0);
+    expect(narrowRight[0] + narrowRight[2]).toBeLessThanOrEqual(1);
+    const shortBottom = computeRexTopRightBounds([0, 0.8, 1, 0.2]);
+    expect(shortBottom[1]).toBeGreaterThanOrEqual(0);
+    expect(shortBottom[1] + shortBottom[3]).toBeLessThanOrEqual(1);
+
     const zellijCenter = buildZellijFloatArgs(["t3pane", "attach"], {
       widthCols: 108,
       heightRows: 30,

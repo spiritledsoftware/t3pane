@@ -92,16 +92,13 @@ export function computeRexTopRightBounds(blockRect: FloatBoundsFraction): FloatB
   const marginX = Math.min(0.015, pw * 0.04);
   const marginY = Math.min(0.04, ph * 0.06);
   const maxW = Math.max(0.12, pw - marginX * 2);
-  const w = Math.min(maxW, Math.min(0.28, Math.max(0.18, pw * 0.55)));
-  const x = Math.max(px, Math.min(1 - w, px + pw - w - marginX));
-  const h = Math.min(0.72, Math.max(0.24, ph * 0.72));
-  const y = Math.max(py, Math.min(1 - h, py + marginY));
-  return [
-    Number(x.toFixed(4)),
-    Number(y.toFixed(4)),
-    Number(w.toFixed(4)),
-    Number(h.toFixed(4)),
-  ];
+  const w = Number(Math.min(1, maxW, Math.min(0.28, Math.max(0.18, pw * 0.55))).toFixed(4));
+  const h = Number(Math.min(1, Math.min(0.72, Math.max(0.24, ph * 0.72))).toFixed(4));
+  const x = Number(
+    Math.max(0, Math.min(1 - w, Math.max(px, px + pw - w - marginX))).toFixed(4),
+  );
+  const y = Number(Math.max(0, Math.min(1 - h, Math.max(py, py + marginY))).toFixed(4));
+  return [x, y, w, h];
 }
 
 export function buildRexFloatPayload(

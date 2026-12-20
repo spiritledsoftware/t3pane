@@ -832,7 +832,7 @@ export const T3UiProvider: ParentComponent<{
       singlePane: !surfaceManager.isNativeSplitMode,
       mux: mux.name,
       overlayOpen,
-      detailsFocus: isStandaloneDetails,
+      detailsFocus: isStandaloneDetails && overlayKind === "none",
       modelPickerOpen: overlayKind === "model-picker",
       rightPanelOpen,
       terminalOpen,
@@ -902,6 +902,7 @@ export const T3UiProvider: ParentComponent<{
     on(
       () => [
         appState.overlay().kind,
+        appState.detailsPanel().kind,
         appState.focusedRegion(),
         appState.singleMainView(),
         appState.singleRightSurface(),

@@ -1066,11 +1066,12 @@ export class SurfaceManager {
     if (surface.id === "overlay") {
       this.appState.setOverlay({ kind: "none" });
     }
-    if (surface.kind === "details") {
-      const cur = this.appState.detailsPanel();
-      if (cur.kind === "float" && cur.surfaceId === surface.id) {
-        this.appState.setDetailsPanel({ kind: "closed" });
-      }
+    const curDetails = this.appState.detailsPanel();
+    if (
+      (curDetails.kind === "float" && curDetails.surfaceId === surface.id) ||
+      (curDetails.kind === "popover" && curDetails.surfaceId === surface.id)
+    ) {
+      this.appState.setDetailsPanel({ kind: "closed" });
     }
 
     if (!surface.primary) {
@@ -1128,7 +1129,10 @@ export class SurfaceManager {
     surface.tty = null;
     surface.paneId = null;
 
-    if (surface.kind === "details") {
+    if (
+      surface.kind === "details" ||
+      (prevDetails.kind === "popover" && prevDetails.surfaceId === surface.id)
+    ) {
       this.appState.setDetailsPanel({ kind: "closed" });
     }
 

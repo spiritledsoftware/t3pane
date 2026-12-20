@@ -328,7 +328,7 @@ export function createAppState() {
   const [rightPanelMaximized, setRightPanelMaximized] = createSignal(false);
   const [singleMainView, setSingleMainViewSignal] = createSignal<SurfaceKind>("thread");
   const [focusedRegion, setFocusedRegionSignal] = createSignal<"sidebar" | "main" | "right">("main");
-  const [focusedSurfaceId, setFocusedSurfaceId] = createSignal<string>("main-thread");
+  const [focusedSurfaceId, setFocusedSurfaceIdSignal] = createSignal<string>("main-thread");
   const [detailsPanel, setDetailsPanel] = createSignal<DetailsPanelState>({ kind: "closed" });
 
   const closeDetailsPopover = () => {
@@ -352,6 +352,16 @@ export function createAppState() {
         closeDetailsPopover();
       }
       setFocusedRegionSignal(next);
+    });
+  };
+
+  const setFocusedSurfaceId = (next: string) => {
+    batch(() => {
+      const cur = detailsPanel();
+      if (cur.kind === "popover" && cur.surfaceId !== next) {
+        setDetailsPanel({ kind: "closed" });
+      }
+      setFocusedSurfaceIdSignal(next);
     });
   };
 
