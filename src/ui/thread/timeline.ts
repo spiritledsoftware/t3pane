@@ -16,12 +16,14 @@ import {
 } from "@t3tools/client-runtime/state/turn-item-presentation";
 import {
   isOrchestrationV2WorkActive,
+  orchestrationV2SubagentDisplayStatus,
   type EnvironmentId,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
   type OrchestrationV2TurnItemStatus,
 } from "@t3tools/contracts";
+import { questionAnswerEntries } from "@t3tools/shared/questionAnswers";
 import type { TuiIcons } from "../theme/icons.ts";
 import { truncateText } from "../context.tsx";
 
@@ -64,6 +66,9 @@ export function filterVisibleTimelineItems(
     ) {
       continue;
     }
+    if (item.type === "user_input_request" && !summarizeUserInputRequestItem(item).resolved) {
+      continue;
+    }
     out.push(entry);
   }
   return out;
@@ -87,8 +92,11 @@ export const WORK_ITEM_TYPES = new Set<OrchestrationV2TurnItem["type"]>([
   "todo_list",
 ]);
 
-export function groupTimelineItems(items: ReadonlyArray<ProjectedVisibleItem>): TimelineBlock[] {
-  const visible = filterVisibleTimelineItems(items);
+export function groupTimelineItems(
+  items: ReadonlyArray<ProjectedVisibleItem>,
+  options?: { readonly prefiltered?: boolean },
+): TimelineBlock[] {
+  const visible = options?.prefiltered ? items : filterVisibleTimelineItems(items);
   const blocks: TimelineBlock[] = [];
   let workBuf: ProjectedVisibleItem[] = [];
 
@@ -133,6 +141,9 @@ export function summarizeWorkGroupStatus(
   ) {
     return { icon: icons.stop, tone: "muted" };
   }
+  if (items.every((entry) => entry.item.status === "idle")) {
+    return { icon: icons.idle, tone: "muted" };
+  }
   return { icon: icons.done, tone: "muted" };
 }
 
@@ -143,7 +154,22 @@ export interface WorkItemSummary {
   readonly filePath?: string;
   readonly isRunning: boolean;
   readonly isFailed: boolean;
-  readonly isCancelled: boolean;
+}
+
+function resolveWorkItemIcon(
+  status: OrchestrationV2TurnItem["status"],
+  icons: TuiIcons,
+  completedIcon: string,
+  spinnerFrame?: string,
+  activeIcon = icons.running,
+): string {
+  if (isOrchestrationV2WorkActive(status)) {
+    return spinnerFrame ?? activeIcon;
+  }
+  if (status === "failed") return icons.error;
+  if (status === "cancelled" || status === "interrupted") return icons.stop;
+  if (status === "idle") return icons.idle;
+  return completedIcon;
 }
 
 export function summarizeWorkItem(
@@ -153,30 +179,22 @@ export function summarizeWorkItem(
 ): WorkItemSummary {
   const isRunning = isOrchestrationV2WorkActive(item.status);
   const isFailed = item.status === "failed";
-  const isCancelled = item.status === "cancelled" || item.status === "interrupted";
-  const stateIcon = isRunning
-    ? (spinnerFrame ?? icons.running)
-    : isFailed
-      ? icons.error
-      : isCancelled
-        ? icons.stop
-        : icons.done;
+  const stateIcon = resolveWorkItemIcon(item.status, icons, icons.done, spinnerFrame);
 
   switch (item.type) {
     case "reasoning": {
       const snippet = item.text ? truncateText(item.text.replace(/\s+/g, " ").trim(), 84) : "";
       return {
-        icon: isRunning
-          ? (spinnerFrame ?? icons.toolReasoning)
-          : isFailed
-            ? icons.error
-            : isCancelled
-              ? icons.stop
-              : icons.toolReasoning,
+        icon: resolveWorkItemIcon(
+          item.status,
+          icons,
+          icons.toolReasoning,
+          spinnerFrame,
+          icons.toolReasoning,
+        ),
         title: snippet ? `Thought · ${snippet}` : "Thinking",
         isRunning,
         isFailed,
-        isCancelled,
       };
     }
     case "command_execution": {
@@ -189,7 +207,6 @@ export function summarizeWorkItem(
         detail: item.output ? truncateText(item.output.trim(), 140) : undefined,
         isRunning,
         isFailed,
-        isCancelled,
       };
     }
     case "file_change": {
@@ -198,13 +215,13 @@ export function summarizeWorkItem(
       const delta = adds || dels ? ` (+${adds} -${dels})` : "";
       const firstPath = item.changes?.[0]?.path ?? item.fileName;
       return {
-        icon: isRunning
-          ? (spinnerFrame ?? icons.toolFileEdit)
-          : isFailed
-            ? icons.error
-            : isCancelled
-              ? icons.stop
-              : icons.toolFileEdit,
+        icon: resolveWorkItemIcon(
+          item.status,
+          icons,
+          icons.toolFileEdit,
+          spinnerFrame,
+          icons.toolFileEdit,
+        ),
         title: `Edit ${truncateText(item.fileName || firstPath || "file", 56)}${delta}`,
         detail:
           (item.changes ?? []).length > 1
@@ -216,7 +233,6 @@ export function summarizeWorkItem(
         filePath: firstPath,
         isRunning,
         isFailed,
-        isCancelled,
       };
     }
     case "file_search":
@@ -225,7 +241,6 @@ export function summarizeWorkItem(
         title: `Search ${truncateText(item.pattern ?? "", 68)}`,
         isRunning,
         isFailed,
-        isCancelled,
       };
     case "web_search":
       return {
@@ -233,7 +248,6 @@ export function summarizeWorkItem(
         title: `Web ${truncateText((item.patterns ?? []).join(", "), 68)}`,
         isRunning,
         isFailed,
-        isCancelled,
       };
     case "dynamic_tool": {
       const name = item.toolName ?? "tool";
@@ -257,28 +271,26 @@ export function summarizeWorkItem(
         filePath: pathMatch,
         isRunning,
         isFailed,
-        isCancelled,
       };
     }
     case "todo_list": {
       const total = item.steps?.length ?? 0;
       const done = (item.steps ?? []).filter((s) => s.status === "completed").length;
       return {
-        icon: isRunning
-          ? (spinnerFrame ?? icons.toolTodo)
-          : isFailed
-            ? icons.error
-            : isCancelled
-              ? icons.stop
-              : icons.toolTodo,
+        icon: resolveWorkItemIcon(
+          item.status,
+          icons,
+          icons.toolTodo,
+          spinnerFrame,
+          icons.toolTodo,
+        ),
         title: `Checklist ${done}/${total}`,
         isRunning,
         isFailed,
-        isCancelled,
       };
     }
     default:
-      return { icon: stateIcon, title: item.type, isRunning, isFailed, isCancelled };
+      return { icon: stateIcon, title: item.type, isRunning, isFailed };
   }
 }
 
@@ -318,40 +330,56 @@ export interface UserInputRequestSummary {
   readonly entries: ReadonlyArray<UserInputQuestionAnswerEntry>;
 }
 
-function formatUserInputAnswerValue(value: unknown): string | null {
-  if (value === undefined || value === null) return null;
-  if (Array.isArray(value)) {
-    const joined = value.map((v) => String(v)).filter(Boolean).join(", ");
-    return joined || null;
-  }
-  const str = String(value).trim();
-  return str || null;
-}
-
 export function summarizeUserInputRequestItem(
   item: Extract<OrchestrationV2TurnItem, { readonly type: "user_input_request" }>,
 ): UserInputRequestSummary {
   const hasAnswer = item.questionAnswer !== undefined;
   const resolved = hasAnswer || !isOrchestrationV2WorkActive(item.status);
-  const answers = item.questionAnswer?.answers ?? {};
-  const questionTextById = item.questionAnswer?.questionTextById ?? {};
+  const questions = item.questions ?? [];
   const entries: UserInputQuestionAnswerEntry[] = [];
-  const seenIds = new Set<string>();
 
-  for (const q of item.questions ?? []) {
-    seenIds.add(q.id);
-    entries.push({
-      ...(q.header ? { header: q.header } : {}),
-      question: q.question,
-      answer: formatUserInputAnswerValue(answers[q.id]),
-    });
-  }
-  for (const [qId, rawVal] of Object.entries(answers)) {
-    if (seenIds.has(qId)) continue;
-    entries.push({
-      question: questionTextById[qId] ?? qId,
-      answer: formatUserInputAnswerValue(rawVal),
-    });
+  if (item.questionAnswer) {
+    const questionById = new Map(questions.map((q) => [q.id, q] as const));
+    const parsedEntries = questionAnswerEntries(item.questionAnswer, questions);
+    const seenIds = new Set<string>();
+    for (const parsed of parsedEntries) {
+      seenIds.add(parsed.id);
+      const q = questionById.get(parsed.id);
+      const attachmentText =
+        parsed.attachments.length > 0
+          ? parsed.attachments.map((att) => att.name).join(", ")
+          : "";
+      const answerParts: string[] = [];
+      if (parsed.noneSelected) {
+        answerParts.push("None selected");
+      } else if (parsed.text) {
+        answerParts.push(parsed.text);
+      }
+      if (attachmentText) {
+        answerParts.push(`[${attachmentText}]`);
+      }
+      entries.push({
+        ...(q?.header ? { header: q.header } : {}),
+        question: parsed.question ?? parsed.id,
+        answer: answerParts.length > 0 ? answerParts.join(" ") : null,
+      });
+    }
+    for (const q of questions) {
+      if (seenIds.has(q.id)) continue;
+      entries.push({
+        ...(q.header ? { header: q.header } : {}),
+        question: q.question,
+        answer: null,
+      });
+    }
+  } else {
+    for (const q of questions) {
+      entries.push({
+        ...(q.header ? { header: q.header } : {}),
+        question: q.question,
+        answer: null,
+      });
+    }
   }
 
   const statusLabel = hasAnswer
@@ -374,7 +402,7 @@ export function resolveSubagentEffectiveStatus(
 ): OrchestrationV2TurnItemStatus {
   if (projectedSubagent) {
     const reconciled = reconcileProjectedSubagentWithShell(projectedSubagent, childShell ?? null);
-    return normalizeSubagentStatus(reconciled.status);
+    return normalizeSubagentStatus(orchestrationV2SubagentDisplayStatus(reconciled));
   }
   return normalizeSubagentStatus(item.status);
 }
@@ -416,42 +444,65 @@ export function resolveSubagentPresentation(
 
 export function resolveSubagentOpenTarget(
   subagent: Pick<OrchestrationV2Subagent, "childThreadId" | "remoteChild">,
+  projectedSubagent:
+    | Pick<OrchestrationV2Subagent, "childThreadId" | "remoteChild">
+    | null
+    | undefined,
   environmentId: EnvironmentId,
   ownConnection: (environmentId: EnvironmentId) => { readonly connected: boolean } | undefined,
   isLinked: (environmentId: EnvironmentId) => boolean,
 ): SubagentThreadTarget | null {
-  return subagentThreadTarget(subagent, environmentId, ownConnection, isLinked);
+  return subagentThreadTarget(
+    {
+      childThreadId: projectedSubagent?.childThreadId ?? subagent.childThreadId,
+      remoteChild: projectedSubagent?.remoteChild ?? subagent.remoteChild,
+    },
+    environmentId,
+    ownConnection,
+    isLinked,
+  );
 }
+
+export type ForkGuardProjection = Pick<
+  OrchestrationV2ThreadProjection,
+  "runs" | "providerThreads" | "providerSessions"
+> & {
+  readonly thread: Pick<OrchestrationV2ThreadProjection["thread"], "id">;
+};
 
 export function canForkAssistantTimelineEntry(
   entry: ProjectedVisibleItem,
-  projection:
-    | Pick<OrchestrationV2ThreadProjection, "runs" | "providerThreads" | "providerSessions">
-    | null
-    | undefined,
+  projection: ForkGuardProjection | null | undefined,
+  sourceProjection?: ForkGuardProjection | null | undefined,
 ): boolean {
   const item = entry.item;
   if (item.type !== "assistant_message" || item.runId === null) {
     return false;
   }
 
+  const targetProjection =
+    projection && projection.thread.id === entry.sourceThreadId
+      ? projection
+      : sourceProjection && sourceProjection.thread.id === entry.sourceThreadId
+        ? sourceProjection
+        : null;
+
   let capabilities = undefined;
-  if (projection) {
-    const run = projection.runs.find((candidate) => candidate.id === item.runId);
+  if (targetProjection) {
+    const run = targetProjection.runs.find((candidate) => candidate.id === item.runId);
     if (run !== undefined && !canForkFromRun(run)) {
       return false;
     }
-    const providerThreadId = run?.providerThreadId ?? item.providerThreadId ?? null;
+    const providerThreadId = item.providerThreadId ?? run?.providerThreadId ?? null;
     const providerThread =
       providerThreadId === null
         ? null
-        : (projection.providerThreads.find((pt) => pt.id === providerThreadId) ?? null);
+        : (targetProjection.providerThreads.find((pt) => pt.id === providerThreadId) ?? null);
     const session =
-      providerThread?.providerSessionId != null
-        ? (projection.providerSessions.find((s) => s.id === providerThread.providerSessionId) ??
-          null)
-        : (projection.providerSessions.findLast(
-            (s) => s.status !== "stopped" && s.status !== "error",
+      providerThread?.providerSessionId == null
+        ? null
+        : (targetProjection.providerSessions.find(
+            (s) => s.id === providerThread.providerSessionId,
           ) ?? null);
     capabilities = session?.capabilities;
   }

@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { deriveLatestContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
+import * as DateTime from "effect/DateTime";
 import { fuzzyFilterRank, fuzzyMatch, splitHighlightSegments } from "../src/ui/fuzzy.ts";
 import {
   buildContextMeter,
@@ -131,6 +133,45 @@ describe("btop / diffnav / Claude Code / Crush TUI visual helpers", () => {
     const unknownMax = buildContextMeter(42_500, null, null, 5);
     expect(unknownMax?.label).toBe("43K tok");
     expect(formatCompactTokenCount(1_250_000)).toBe("1.3M");
+
+    // Post-compaction 0-token snapshot from deriveLatestContextWindowSnapshot renders 0%
+    const t0 = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
+    const t1 = DateTime.makeUnsafe("2026-01-01T00:01:00.000Z");
+    const compactedSnap = deriveLatestContextWindowSnapshot(
+      [
+        {
+          item: {
+            id: "cmp-1",
+            type: "compaction",
+            status: "completed",
+            beforeTokenCount: 180_000,
+            afterTokenCount: 0,
+            completedAt: t1,
+            updatedAt: t1,
+          } as unknown as Parameters<typeof deriveLatestContextWindowSnapshot>[0][number]["item"],
+        },
+      ],
+      {
+        usedTokens: 180_000,
+        maxTokens: 200_000,
+        updatedAt: DateTime.formatIso(t0),
+      },
+      null,
+    );
+    expect(compactedSnap?.usedTokens).toBe(0);
+    expect(
+      buildContextMeter(
+        compactedSnap!.usedTokens,
+        compactedSnap!.maxTokens ?? null,
+        compactedSnap!.usedPercentage ?? null,
+        5,
+      ),
+    ).toEqual({
+      bar: "░░░░░",
+      label: "0%",
+      percent: 0,
+      tone: "success",
+    });
   });
 
   test("splits directory and basename, slices inline diffs, and infers file status", () => {

@@ -7,7 +7,6 @@ import {
   ThreadId,
   type OrchestrationV2ProviderCapabilities,
   type OrchestrationV2Subagent,
-  type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -25,14 +24,17 @@ import {
   summarizeUserInputRequestItem,
   summarizeWorkGroupStatus,
   summarizeWorkItem,
+  type ForkGuardProjection,
   type ProjectedVisibleItem,
 } from "../src/ui/thread/timeline.ts";
 
-const mkEntry = (item: Record<string, unknown>): ProjectedVisibleItem =>
-  ({ item }) as unknown as ProjectedVisibleItem;
+const mkEntry = (
+  item: Record<string, unknown>,
+  sourceThreadId: ThreadId = ThreadId.make("thread-1"),
+): ProjectedVisibleItem => ({ item, sourceThreadId }) as unknown as ProjectedVisibleItem;
 
 describe("transcript filtering parity (session-logic.ts)", () => {
-  test("filters workspace preparation without deferredWork, withdrawn replies, pending queued turns, and folded async answers", () => {
+  test("filters workspace preparation without deferredWork, withdrawn replies, pending queued turns, folded async answers, and unresolved user_input_request", () => {
     const run1 = RunId.make("run-1");
     const run2 = RunId.make("run-2");
     const items: ProjectedVisibleItem[] = [
@@ -80,6 +82,15 @@ describe("transcript filtering parity (session-logic.ts)", () => {
         inputIntent: "queued_turn",
         text: "Next prompt",
         status: "pending",
+      }),
+      // Filtered: unresolved active user_input_request (shown in bottom interrupt dock, never phantom block)
+      mkEntry({
+        id: "uir-pending",
+        runId: run1,
+        type: "user_input_request",
+        requestId: "req-pending",
+        status: "waiting",
+        questions: [{ id: "q1", header: "Mode", question: "Pick mode?", options: [] }],
       }),
       // Kept: answered user_input_request
       mkEntry({
@@ -189,19 +200,40 @@ describe("notification & resolved user_input_request presentation", () => {
     expect(yanked?.text).toContain("Extra details");
   });
 
-  test("summarizes resolved user_input_request Q&A and leaves active unanswered ones unresolved", () => {
+  test("maps option value!==label (including empty string) and renders None selected for optional empty multiSelect", () => {
     const answered = {
       id: "uir-1",
       type: "user_input_request",
       requestId: "req-1",
       status: "completed",
       questions: [
-        { id: "q1", header: "DB", question: "Which database?", options: [] },
-        { id: "q2", header: "Features", question: "Select features", options: [], multiSelect: true },
+        {
+          id: "q1",
+          header: "Tier",
+          question: "Choose tier?",
+          options: [
+            { label: "Standard Tier", value: "1", description: "" },
+            { label: "No Tier", value: "", description: "" },
+          ],
+        },
+        {
+          id: "q2",
+          header: "EmptyVal",
+          question: "Pick empty value?",
+          options: [{ label: "Default None", value: "", description: "" }],
+        },
+        {
+          id: "q3",
+          header: "Extras",
+          question: "Select optional extras",
+          options: [{ label: "Metrics", value: "metrics", description: "" }],
+          multiSelect: true,
+          required: false,
+        },
       ],
       questionAnswer: {
         requestId: "req-1",
-        answers: { q1: "Postgres", q2: ["Auth", "Metrics"] },
+        answers: { q1: "1", q2: "", q3: [] },
         attachmentsByQuestionId: {},
       },
     } as unknown as Extract<OrchestrationV2TurnItem, { readonly type: "user_input_request" }>;
@@ -210,8 +242,9 @@ describe("notification & resolved user_input_request presentation", () => {
     expect(res.resolved).toBe(true);
     expect(res.statusLabel).toBe("Answered");
     expect(res.entries).toEqual([
-      { header: "DB", question: "Which database?", answer: "Postgres" },
-      { header: "Features", question: "Select features", answer: "Auth, Metrics" },
+      { header: "Tier", question: "Choose tier?", answer: "Standard Tier" },
+      { header: "EmptyVal", question: "Pick empty value?", answer: "Default None" },
+      { header: "Extras", question: "Select optional extras", answer: "None selected" },
     ]);
 
     const pending = {
@@ -237,7 +270,7 @@ describe("notification & resolved user_input_request presentation", () => {
 });
 
 describe("work-item & work-group status parity", () => {
-  test("treats waiting as active and distinguishes cancelled/interrupted from completed", () => {
+  test("treats waiting as active and distinguishes cancelled/interrupted/idle from completed", () => {
     const waitingCmd = {
       id: "c-wait",
       type: "command_execution",
@@ -256,6 +289,12 @@ describe("work-item & work-group status parity", () => {
       input: "bun test",
       status: "interrupted",
     } as unknown as OrchestrationV2TurnItem;
+    const idleCmd = {
+      id: "c-idle",
+      type: "command_execution",
+      input: "pending step",
+      status: "idle",
+    } as unknown as OrchestrationV2TurnItem;
     const doneCmd = {
       id: "c-done",
       type: "command_execution",
@@ -272,13 +311,16 @@ describe("work-item & work-group status parity", () => {
 
     const cancelSummary = summarizeWorkItem(cancelledCmd, UNICODE_ICONS, "⠋");
     expect(cancelSummary.isRunning).toBe(false);
-    expect(cancelSummary.isCancelled).toBe(true);
     expect(cancelSummary.icon).toBe(UNICODE_ICONS.stop);
     expect(cancelSummary.icon).not.toBe(UNICODE_ICONS.done);
 
     const intSummary = summarizeWorkItem(interruptedCmd, UNICODE_ICONS, "⠋");
-    expect(intSummary.isCancelled).toBe(true);
     expect(intSummary.icon).toBe(UNICODE_ICONS.stop);
+
+    const idleSummary = summarizeWorkItem(idleCmd, UNICODE_ICONS, "⠋");
+    expect(idleSummary.isRunning).toBe(false);
+    expect(idleSummary.icon).toBe(UNICODE_ICONS.idle);
+    expect(idleSummary.icon).not.toBe(UNICODE_ICONS.done);
 
     const doneSummary = summarizeWorkItem(doneCmd, UNICODE_ICONS);
     expect(doneSummary.icon).toBe(UNICODE_ICONS.done);
@@ -286,6 +328,9 @@ describe("work-item & work-group status parity", () => {
     expect(
       summarizeWorkGroupStatus([mkEntry(cancelledCmd as unknown as Record<string, unknown>)], UNICODE_ICONS),
     ).toEqual({ icon: UNICODE_ICONS.stop, tone: "muted" });
+    expect(
+      summarizeWorkGroupStatus([mkEntry(idleCmd as unknown as Record<string, unknown>)], UNICODE_ICONS),
+    ).toEqual({ icon: UNICODE_ICONS.idle, tone: "muted" });
   });
 });
 
@@ -322,7 +367,7 @@ describe("subagent status & remoteChild parity", () => {
     expect(idle).toMatchObject({ isActive: false, icon: UNICODE_ICONS.idle, tone: "muted" });
   });
 
-  test("reconciles projected subagent status with live child shell", () => {
+  test("reconciles projected subagent status with live child shell and maps parked idle to waiting", () => {
     const t1 = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
     const t2 = DateTime.makeUnsafe("2026-01-01T00:01:00.000Z");
     const item = {
@@ -349,9 +394,23 @@ describe("subagent status & remoteChild parity", () => {
     };
 
     expect(resolveSubagentEffectiveStatus(item, projectedSubagent, childShell)).toBe("running");
+
+    // Parked idle subagent displays as "waiting" (active); unparked idle stays "idle" (non-spinning)
+    const parkedIdle = {
+      ...projectedSubagent,
+      status: "idle",
+      parked: true,
+    } as unknown as OrchestrationV2Subagent;
+    const unparkedIdle = {
+      ...projectedSubagent,
+      status: "idle",
+      parked: false,
+    } as unknown as OrchestrationV2Subagent;
+    expect(resolveSubagentEffectiveStatus(item, parkedIdle, null)).toBe("waiting");
+    expect(resolveSubagentEffectiveStatus(item, unparkedIdle, null)).toBe("idle");
   });
 
-  test("resolves local childThreadId and remoteChild targets via subagentThreadTarget", () => {
+  test("resolves local childThreadId and remoteChild targets via subagentThreadTarget (reconciling projected subagent)", () => {
     const envA = EnvironmentId.make("env-a");
     const envB = EnvironmentId.make("env-b");
     const localChild = ThreadId.make("child-local");
@@ -360,6 +419,7 @@ describe("subagent status & remoteChild parity", () => {
     expect(
       resolveSubagentOpenTarget(
         { childThreadId: localChild, remoteChild: undefined },
+        null,
         envA,
         () => undefined,
         () => false,
@@ -369,6 +429,7 @@ describe("subagent status & remoteChild parity", () => {
     // Direct open when client has its own connected session to remote env
     expect(
       resolveSubagentOpenTarget(
+        { childThreadId: null, remoteChild: undefined },
         {
           childThreadId: null,
           remoteChild: { environmentId: envB, threadId: remoteChild, label: "VPS" },
@@ -386,6 +447,7 @@ describe("subagent status & remoteChild parity", () => {
           childThreadId: null,
           remoteChild: { environmentId: envB, threadId: remoteChild, label: "VPS" },
         },
+        null,
         envA,
         () => undefined,
         (id) => id === envB,
@@ -407,42 +469,85 @@ describe("assistant fork guard parity (threadWorkflows.ts)", () => {
     }) as unknown as OrchestrationV2ProviderCapabilities;
 
   const mkProjection = (
-    runStatus: OrchestrationV2ThreadProjection["runs"][number]["status"],
+    threadId: ThreadId,
+    runStatus: ForkGuardProjection["runs"][number]["status"],
     capabilities?: OrchestrationV2ProviderCapabilities,
-  ) =>
+    providerSessionId: string | null = "ps-1",
+  ): ForkGuardProjection =>
     ({
+      thread: { id: threadId },
       runs: [{ id: RunId.make("run-1"), status: runStatus, providerThreadId: "pt-1" }],
-      providerThreads: [{ id: "pt-1", providerSessionId: "ps-1" }],
+      providerThreads: [{ id: "pt-1", providerSessionId }],
       providerSessions: capabilities
         ? [{ id: "ps-1", status: "ready", capabilities }]
         : [],
-    }) as unknown as Pick<
-      OrchestrationV2ThreadProjection,
-      "runs" | "providerThreads" | "providerSessions"
-    >;
+    }) as unknown as ForkGuardProjection;
 
-  test("blocks fork on streaming/running/pending items, non-forkable runs, and incapable providers", () => {
-    const runningItem = mkEntry({
-      id: "a-run",
-      type: "assistant_message",
-      runId: RunId.make("run-1"),
-      status: "running",
-      text: "Streaming...",
-    });
-    const completedItem = mkEntry({
-      id: "a-done",
-      type: "assistant_message",
-      runId: RunId.make("run-1"),
-      status: "completed",
-      text: "Done.",
-    });
+  test("blocks fork on streaming/running items, non-forkable runs, and incapable providers", () => {
+    const t1 = ThreadId.make("thread-1");
+    const runningItem = mkEntry(
+      {
+        id: "a-run",
+        type: "assistant_message",
+        runId: RunId.make("run-1"),
+        status: "running",
+        text: "Streaming...",
+      },
+      t1,
+    );
+    const completedItem = mkEntry(
+      {
+        id: "a-done",
+        type: "assistant_message",
+        runId: RunId.make("run-1"),
+        status: "completed",
+        text: "Done.",
+      },
+      t1,
+    );
 
-    expect(canForkAssistantTimelineEntry(runningItem, mkProjection("completed", makeCaps(true, false)))).toBe(false);
-    expect(canForkAssistantTimelineEntry(completedItem, mkProjection("running", makeCaps(true, false)))).toBe(false);
-    expect(canForkAssistantTimelineEntry(completedItem, mkProjection("completed", makeCaps(false, false)))).toBe(false);
-    expect(canForkAssistantTimelineEntry(completedItem, mkProjection("completed", makeCaps(true, false)))).toBe(true);
-    expect(canForkAssistantTimelineEntry(completedItem, mkProjection("waiting", makeCaps(false, true)))).toBe(true);
+    expect(canForkAssistantTimelineEntry(runningItem, mkProjection(t1, "completed", makeCaps(true, false)))).toBe(false);
+    expect(canForkAssistantTimelineEntry(completedItem, mkProjection(t1, "running", makeCaps(true, false)))).toBe(false);
+    expect(canForkAssistantTimelineEntry(completedItem, mkProjection(t1, "completed", makeCaps(false, false)))).toBe(false);
+    expect(canForkAssistantTimelineEntry(completedItem, mkProjection(t1, "completed", makeCaps(true, false)))).toBe(true);
+    expect(canForkAssistantTimelineEntry(completedItem, mkProjection(t1, "waiting", makeCaps(false, true)))).toBe(true);
     // Portable fallback when session capabilities are absent
-    expect(canForkAssistantTimelineEntry(completedItem, mkProjection("completed", undefined))).toBe(true);
+    expect(canForkAssistantTimelineEntry(completedItem, mkProjection(t1, "completed", undefined))).toBe(true);
+  });
+
+  test("keeps portable fallback for detached providerSessionId even when a later incapable session is attached, and isolates inherited turns", () => {
+    const parentId = ThreadId.make("thread-parent");
+    const childId = ThreadId.make("thread-child");
+
+    const completedParentItem = mkEntry(
+      {
+        id: "a-parent",
+        type: "assistant_message",
+        runId: RunId.make("run-1"),
+        status: "completed",
+        text: "Parent turn.",
+      },
+      parentId,
+    );
+
+    // Detached providerThread (providerSessionId === null) should NOT fall back to an unrelated incapable session
+    const detachedWithIncapableSession = mkProjection(
+      parentId,
+      "completed",
+      makeCaps(false, false),
+      null,
+    );
+    expect(canForkAssistantTimelineEntry(completedParentItem, detachedWithIncapableSession)).toBe(true);
+
+    // Inherited turn in a forked child thread: child projection has an incapable session,
+    // but entry.sourceThreadId !== childProjection.thread.id so child's session must not block it
+    const childProjection = mkProjection(childId, "completed", makeCaps(false, false));
+    expect(canForkAssistantTimelineEntry(completedParentItem, childProjection)).toBe(true);
+
+    // When explicit sourceProjection is provided for the inherited turn, its capabilities apply
+    const incapableParentProjection = mkProjection(parentId, "completed", makeCaps(false, false));
+    expect(
+      canForkAssistantTimelineEntry(completedParentItem, childProjection, incapableParentProjection),
+    ).toBe(false);
   });
 });

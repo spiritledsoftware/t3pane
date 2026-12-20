@@ -3,7 +3,7 @@ import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { For, Show, createMemo } from "solid-js";
+import { For, Show, createEffect, createMemo } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import {
   toneColor,
@@ -12,6 +12,11 @@ import {
   useT3Ui,
 } from "../context.tsx";
 import { QuietAction, ToastStack } from "../components/Primitives.tsx";
+import {
+  resolveSubagentEffectiveStatus,
+  resolveSubagentOpenTarget,
+  resolveSubagentPresentation,
+} from "../thread/timeline.ts";
 
 export interface DetailsPopoverGeometry {
   readonly width: number;
@@ -390,30 +395,117 @@ export function DetailsSurface(props: {
 
           {/* 5. Subagents / Delegated Children */}
           <Show when={(subagents()?.subagents.length ?? 0) > 0}>
-            <box flexDirection="column" border={["bottom"]} borderColor={c().sidebarBorder} paddingBottom={1}>
-              <text fg={c().sidebarMutedForeground}>
-                <strong>SUBAGENTS</strong>
-              </text>
-              <For each={(subagents()?.subagents ?? []).slice(0, 8)}>
-                {(sub) => (
-                  <text
-                    fg={sub.childThreadId ? c().accent : c().textMuted}
-                    onMouseDown={() => {
-                      const e = envId();
-                      if (!e || !sub.childThreadId) return;
-                      dismiss();
-                      void ui.surfaceManager.openSurface("thread", {
-                        id: `subagent-${sub.childThreadId}`,
-                        params: { environmentId: e, threadId: sub.childThreadId },
-                        title: `Subagent (${sub.driver})`,
-                      });
-                    }}
-                  >
-                    {`${ui.icons().subagent} ${sub.driver} (${sub.status})`}
+            {(() => {
+              const catalogState = useDynamicAtom(
+                ui.runtime.registry,
+                () => ui.runtime.atoms.catalog?.catalogValueAtom ?? null,
+                null,
+              );
+              const peerLinkNamesRes = useDynamicAtom(
+                ui.runtime.registry,
+                () => {
+                  const e = envId();
+                  if (!e || !ui.runtime.atoms.peerLinks?.names) return null;
+                  return ui.runtime.atoms.peerLinks.names({ environmentId: e, input: {} });
+                },
+                AsyncResult.initial(),
+              );
+              const linkedEnvIds = createMemo(() => {
+                const res = peerLinkNamesRes();
+                return res._tag === "Success"
+                  ? new Set(res.value.links.map((link) => link.environmentId))
+                  : null;
+              });
+              const threadShellsByKey = createMemo(
+                () =>
+                  new Map(
+                    ui.allThreads().map((t) => [`${t.environmentId}:${t.thread.id}`, t.thread] as const),
+                  ),
+              );
+              createEffect(() => {
+                const e = envId();
+                if (!e || !ui.runtime.atoms.peerLinks?.refreshNamesLacking) return;
+                const wanted = (subagents()?.subagents ?? [])
+                  .map((s) => s.remoteChild?.environmentId)
+                  .filter((id): id is EnvironmentId => id !== undefined);
+                if (wanted.length > 0) {
+                  ui.runtime.atoms.peerLinks.refreshNamesLacking(ui.runtime.registry, e, wanted);
+                }
+              });
+              const ownConnectionForEnv = (targetEnvId: EnvironmentId) => {
+                const entry = catalogState()?.entries.get(targetEnvId);
+                if (!entry || !entry.enabled || entry.unsupportedReason !== undefined) {
+                  return undefined;
+                }
+                const connRes = ui.runtime.registry.get(
+                  ui.runtime.atoms.catalog.stateAtom(targetEnvId),
+                );
+                const connected =
+                  AsyncResult.isSuccess(connRes) && connRes.value.phase === "connected";
+                return { connected };
+              };
+              return (
+                <box flexDirection="column" border={["bottom"]} borderColor={c().sidebarBorder} paddingBottom={1}>
+                  <text fg={c().sidebarMutedForeground}>
+                    <strong>SUBAGENTS</strong>
                   </text>
-                )}
-              </For>
-            </box>
+                  <For each={(subagents()?.subagents ?? []).slice(0, 8)}>
+                    {(sub) => {
+                      const target = createMemo(() => {
+                        const e = envId();
+                        if (!e) return null;
+                        return resolveSubagentOpenTarget(
+                          sub,
+                          null,
+                          e,
+                          ownConnectionForEnv,
+                          (id) => linkedEnvIds()?.has(id) ?? false,
+                        );
+                      });
+                      const pres = createMemo(() => {
+                        const e = envId();
+                        const childShell =
+                          sub.childThreadId !== null && e
+                            ? (threadShellsByKey().get(`${e}:${sub.childThreadId}`) ?? null)
+                            : sub.remoteChild
+                              ? (threadShellsByKey().get(
+                                  `${sub.remoteChild.environmentId}:${sub.remoteChild.threadId}`,
+                                ) ?? null)
+                              : null;
+                        const effectiveStatus = resolveSubagentEffectiveStatus(sub, sub, childShell);
+                        return resolveSubagentPresentation(effectiveStatus, ui.icons());
+                      });
+                      return (
+                        <text
+                          fg={target() ? toneColor(ui.theme(), pres().tone) : c().textMuted}
+                          onMouseDown={() => {
+                            const t = target();
+                            if (!t) return;
+                            dismiss();
+                            void ui.surfaceManager.openSurface("thread", {
+                              id: `subagent-${t.threadId}`,
+                              params: {
+                                environmentId: t.environmentId,
+                                threadId: t.threadId,
+                                ...(t.linked
+                                  ? {
+                                      viaEnvironmentId: t.linked.viaEnvironmentId,
+                                      linkedLabel: t.linked.label,
+                                    }
+                                  : {}),
+                              },
+                              title: `Subagent (${sub.driver})${t.linked ? ` · ${t.linked.label}` : ""}`,
+                            });
+                          }}
+                        >
+                          {`${pres().icon} ${sub.driver} (${pres().status})${sub.remoteChild ? ` · ${sub.remoteChild.label}` : ""}`}
+                        </text>
+                      );
+                    }}
+                  </For>
+                </box>
+              );
+            })()}
           </Show>
 
           {/* 6. Usage Limits */}
