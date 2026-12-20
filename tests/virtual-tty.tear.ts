@@ -8,6 +8,7 @@ import {
   FrameType,
   decodeJsonPayload,
   type ExecExternalPayload,
+  type ExecResultPayload,
 } from "../src/attach/protocol.ts";
 import { createSocketRenderer, type VirtualTtyConnection } from "../src/daemon/virtualTty.ts";
 
@@ -16,12 +17,18 @@ type VttyAct =
   | { op: "finish-exec"; index: 0 | 1 }
   | { op: "resize"; cols: number; rows: number }
   | { op: "feed-input" }
-  | { op: "destroy" };
+  | { op: "destroy" }
+  | { op: "destroy-during-suspend" };
 
 interface VttyReply {
   readonly op: VttyAct["op"];
   readonly settled?: boolean;
-  readonly error?: string;
+}
+
+interface ExecEntry {
+  resolved: boolean;
+  result?: ExecResultPayload;
+  promise: Promise<void>;
 }
 
 interface VttyApp {
@@ -31,16 +38,20 @@ interface VttyApp {
   readonly clientSock: net.Socket;
   readonly tty: VirtualTtyConnection;
   readonly receivedExecs: ExecExternalPayload[];
-  readonly activeExecPromises: Map<string, { resolved: boolean; promise: Promise<void> }>;
+  readonly finishedExecIds: Set<string>;
+  readonly activeExecPromises: Map<string, ExecEntry>;
   suspendInFlight: number;
+  resumeInFlight: number;
   concurrentSuspendDetected: boolean;
-  suspendCount: number;
-  resumeCount: number;
   isSuspended: boolean;
   resumedWhileExecPending: boolean;
   resumedAfterDestroy: boolean;
   execWrittenAfterDestroy: boolean;
+  destroyOnNextSuspend: boolean;
+  pendingDestroyPromise: Promise<void> | null;
   execRejections: string[];
+  unexpectedExecErrorCount: number;
+  destroySettledWithoutErrorCount: number;
   destroyed: boolean;
 }
 
@@ -54,7 +65,37 @@ interface VttySnap {
   readonly resumedAfterDestroy: boolean;
   readonly execWrittenAfterDestroy: boolean;
   readonly execRejectionCount: number;
+  readonly unexpectedExecErrorCount: number;
+  readonly destroySettledWithoutErrorCount: number;
   readonly unresolvedAfterDestroy: number;
+}
+
+function startTrackedExec(app: VttyApp, tag: string): ExecEntry {
+  const key = `${tag}-${app.activeExecPromises.size}`;
+  const entry: ExecEntry = { resolved: false, promise: Promise.resolve() };
+  entry.promise = app.tty
+    .runExternalCommand(["/usr/bin/true"], "/tmp")
+    .then(
+      (res) => {
+        entry.resolved = true;
+        entry.result = res;
+        if (!app.destroyed) {
+          if (res.exitCode !== 0 || Boolean(res.error)) {
+            app.unexpectedExecErrorCount++;
+          }
+        } else if (!res.id || !app.finishedExecIds.has(res.id)) {
+          if (res.exitCode === 0 || !res.error) {
+            app.destroySettledWithoutErrorCount++;
+          }
+        }
+      },
+      (err) => {
+        app.execRejections.push(err instanceof Error ? err.message : String(err));
+        entry.resolved = true;
+      },
+    );
+  app.activeExecPromises.set(key, entry);
+  return entry;
 }
 
 const vttyHost = host<VttyApp, VttyAct, VttyReply, VttySnap>({
@@ -103,16 +144,20 @@ const vttyHost = host<VttyApp, VttyAct, VttyReply, VttySnap>({
       clientSock,
       tty,
       receivedExecs,
+      finishedExecIds: new Set(),
       activeExecPromises: new Map(),
       suspendInFlight: 0,
+      resumeInFlight: 0,
       concurrentSuspendDetected: false,
-      suspendCount: 0,
-      resumeCount: 0,
       isSuspended: false,
       resumedWhileExecPending: false,
       resumedAfterDestroy: false,
       execWrittenAfterDestroy: false,
+      destroyOnNextSuspend: false,
+      pendingDestroyPromise: null,
       execRejections: [],
+      unexpectedExecErrorCount: 0,
+      destroySettledWithoutErrorCount: 0,
       destroyed: false,
     };
 
@@ -132,13 +177,18 @@ const vttyHost = host<VttyApp, VttyAct, VttyReply, VttySnap>({
     // Observe renderer.suspend and renderer.resume without altering timing so OpenTUI's real async transitions run verbatim
     const origSuspend = tty.renderer.suspend.bind(tty.renderer);
     tty.renderer.suspend = async () => {
-      if (app.suspendInFlight > 0 || app.isSuspended) {
+      if (app.suspendInFlight > 0 || app.resumeInFlight > 0 || app.isSuspended) {
         app.concurrentSuspendDetected = true;
       }
       app.suspendInFlight++;
-      app.suspendCount++;
       try {
-        await origSuspend();
+        const suspendPromise = origSuspend();
+        if (app.destroyOnNextSuspend) {
+          app.destroyOnNextSuspend = false;
+          app.destroyed = true;
+          app.pendingDestroyPromise = app.tty.destroy();
+        }
+        await suspendPromise;
         app.isSuspended = true;
       } finally {
         app.suspendInFlight--;
@@ -153,9 +203,13 @@ const vttyHost = host<VttyApp, VttyAct, VttyReply, VttySnap>({
       if (app.receivedExecs.length > 0) {
         app.resumedWhileExecPending = true;
       }
-      app.resumeCount++;
-      app.isSuspended = false;
-      await origResume();
+      app.resumeInFlight++;
+      try {
+        await origResume();
+      } finally {
+        app.resumeInFlight--;
+        app.isSuspended = false;
+      }
     };
 
     return app;
@@ -163,20 +217,7 @@ const vttyHost = host<VttyApp, VttyAct, VttyReply, VttySnap>({
   async act(app, a): Promise<VttyReply> {
     switch (a.op) {
       case "start-exec": {
-        const key = `${a.tag}-${app.activeExecPromises.size}`;
-        const entry = { resolved: false, promise: Promise.resolve() };
-        entry.promise = app.tty
-          .runExternalCommand(["/usr/bin/true"], "/tmp")
-          .then(
-            () => {
-              entry.resolved = true;
-            },
-            (err) => {
-              app.execRejections.push(err instanceof Error ? err.message : String(err));
-              entry.resolved = true;
-            },
-          );
-        app.activeExecPromises.set(key, entry);
+        const entry = startTrackedExec(app, a.tag);
         // Yield briefly so EXEC_EXTERNAL flushes over the loopback socket
         await new Promise((r) => setTimeout(r, 15));
         return { op: a.op, settled: entry.resolved };
@@ -186,6 +227,7 @@ const vttyHost = host<VttyApp, VttyAct, VttyReply, VttySnap>({
         if (idx < 0) return { op: a.op, settled: false };
         const [req] = app.receivedExecs.splice(idx, 1);
         if (!req) return { op: a.op, settled: false };
+        app.finishedExecIds.add(req.id);
         app.tty.handleExecResult({ id: req.id, exitCode: 0 });
         await new Promise((r) => setTimeout(r, 15));
         return { op: a.op, settled: true };
@@ -202,6 +244,20 @@ const vttyHost = host<VttyApp, VttyAct, VttyReply, VttySnap>({
         // Wait briefly to verify all in-flight runExternalCommand promises settle cleanly
         await new Promise((r) => setTimeout(r, 20));
         return { op: a.op };
+      case "destroy-during-suspend": {
+        app.destroyOnNextSuspend = true;
+        const entry = startTrackedExec(app, "mid-suspend");
+        await entry.promise;
+        if (app.pendingDestroyPromise) {
+          await app.pendingDestroyPromise;
+          app.pendingDestroyPromise = null;
+        } else if (!app.destroyed) {
+          app.destroyed = true;
+          await app.tty.destroy();
+        }
+        await new Promise((r) => setTimeout(r, 20));
+        return { op: a.op, settled: entry.resolved };
+      }
     }
   },
   observe(app) {
@@ -219,6 +275,8 @@ const vttyHost = host<VttyApp, VttyAct, VttyReply, VttySnap>({
       resumedAfterDestroy: app.resumedAfterDestroy,
       execWrittenAfterDestroy: app.execWrittenAfterDestroy,
       execRejectionCount: app.execRejections.length,
+      unexpectedExecErrorCount: app.unexpectedExecErrorCount,
+      destroySettledWithoutErrorCount: app.destroySettledWithoutErrorCount,
       unresolvedAfterDestroy: app.destroyed ? unresolved : 0,
     };
   },
@@ -252,6 +310,9 @@ export default test<VttyAct, undefined, { v: typeof vttyHost }>({
       choice<VttyAct>({ op: "feed-input" }),
       choice<VttyAct>({ op: "destroy" }),
     ];
+    if (s.pendingExecCount === 0) {
+      list.push(choice<VttyAct>({ op: "destroy-during-suspend" }, 2));
+    }
     if (s.receivedExecCount > 0) {
       list.push(choice<VttyAct>({ op: "finish-exec", index: 0 }, 3));
     }
@@ -268,7 +329,7 @@ export default test<VttyAct, undefined, { v: typeof vttyHost }>({
     assert(
       !s.concurrentSuspendDetected,
       "never-concurrent-suspend",
-      "renderer.suspend() was invoked while another suspend transition or external command was active",
+      "renderer.suspend() was invoked while another transition or external command was active",
     );
     assert(
       !s.resumedWhileExecPending,
@@ -289,6 +350,16 @@ export default test<VttyAct, undefined, { v: typeof vttyHost }>({
       s.execRejectionCount === 0,
       "never-reject-external-exec",
       `${s.execRejectionCount} runExternalCommand call(s) rejected with an uncaught error`,
+    );
+    assert(
+      s.unexpectedExecErrorCount === 0,
+      "no-unexpected-exec-errors",
+      `${s.unexpectedExecErrorCount} non-destroyed external command(s) resolved with an error`,
+    );
+    assert(
+      s.destroySettledWithoutErrorCount === 0,
+      "destroy-settles-with-error-result",
+      `${s.destroySettledWithoutErrorCount} command(s) interrupted by destroy() settled without an error result`,
     );
     assert(
       s.unresolvedAfterDestroy === 0,
