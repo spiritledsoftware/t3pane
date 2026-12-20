@@ -15,13 +15,11 @@ const VALID_PATCH = `---
 Fix scrollback viewport clamping on resize.
 `;
 
-const VALID_MINOR_WITH_METADATA = `---
+const VALID_MINOR = `---
 "t3pane": minor
-_:
-  pr: 7
 ---
 
-Add configurable TUI keybindings and Leader Key.
+Add configurable TUI keybindings and Leader Key (#7).
 `;
 
 describe("parseNameStatusZ", () => {
@@ -49,11 +47,23 @@ describe("parseNameStatusZ", () => {
 });
 
 describe("validateChangesetContent", () => {
-  test("accepts standard patch/minor/major changesets and optional _ metadata", () => {
+  test("accepts standard patch/minor/major changesets", () => {
     expect(validateChangesetContent(".changeset/fix.md", VALID_PATCH)).toBeNull();
-    expect(
-      validateChangesetContent(".changeset/feat.md", VALID_MINOR_WITH_METADATA),
-    ).toBeNull();
+    expect(validateChangesetContent(".changeset/feat.md", VALID_MINOR)).toBeNull();
+  });
+
+  test("rejects _ metadata blocks unsupported by changesets/action@v1", () => {
+    const withMeta = `---
+"t3pane": minor
+_:
+  pr: 7
+---
+
+Add feature.
+`;
+    expect(validateChangesetContent(".changeset/meta.md", withMeta)?.message).toContain(
+      'Unknown or unsupported frontmatter key "_"',
+    );
   });
 
   test("rejects empty files, missing frontmatter, and empty frontmatter", () => {
@@ -86,7 +96,7 @@ Oops invalid bump type.
 None bump should not satisfy user-facing check.
 `;
     expect(validateChangesetContent(".changeset/wrong-pkg.md", wrongPkg)?.message).toContain(
-      'Unknown or private package "t3pane-workspace"',
+      'Unknown or unsupported frontmatter key "t3pane-workspace"',
     );
     expect(validateChangesetContent(".changeset/wrong-bump.md", wrongBump)?.message).toContain(
       'Invalid bump type "fix"',
