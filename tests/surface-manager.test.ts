@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
+import type net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import type { HelloPayload } from "../src/attach/protocol.ts";
 import { SurfaceManager } from "../src/daemon/surfaceManager.ts";
+import type { VirtualTtyConnection } from "../src/daemon/virtualTty.ts";
 import { NoneMuxProvider } from "../src/mux/providers/none.ts";
 import {
   MuxUnsupportedError,
@@ -106,7 +109,47 @@ const dummyRuntime = {
   async dispose() {},
 } as unknown as T3ClientRuntime;
 
-function createNativeManager() {
+function createFakeSocket() {
+  let destroyed = false;
+  let ended = false;
+  const socket = {
+    get destroyed() {
+      return destroyed;
+    },
+    get writable() {
+      return !destroyed && !ended;
+    },
+    write() {
+      return true;
+    },
+    end() {
+      ended = true;
+      return socket;
+    },
+    destroy() {
+      destroyed = true;
+      return socket;
+    },
+  };
+  return socket as unknown as net.Socket;
+}
+
+function createFakeHello(surfaceId: string): HelloPayload {
+  return {
+    surfaceId,
+    cols: 120,
+    rows: 40,
+    pid: process.pid,
+    env: {},
+  };
+}
+
+function createNativeManager(options?: {
+  readonly createRendererFn?: (
+    socket: net.Socket,
+    hello: HelloPayload,
+  ) => Promise<VirtualTtyConnection>;
+}) {
   const mux = new FakeAsyncMuxProvider();
   const appState = createAppState();
   let quitCalled = false;
@@ -117,6 +160,7 @@ function createNativeManager() {
     socketPath: "/tmp/unused.sock",
     cliEntryPath: "/unused/cli.ts",
     mountFn: async () => {},
+    createRendererFn: options?.createRendererFn as never,
     originPaneId: mux.originPaneId,
     onQuit: async () => {
       quitCalled = true;
@@ -215,6 +259,68 @@ describe("SurfaceManager native split lifecycle", () => {
       visited.add(appState.focusedSurfaceId());
     }
     expect(visited.has("diff")).toBe(true);
+  });
+
+  test("reopening a surface with a dead pane while old socket disconnects keeps new pane tracked", async () => {
+    let oldTtyDestroyed = false;
+    const { sm, mux } = createNativeManager({
+      createRendererFn: async () =>
+        ({
+          renderer: { on() {} },
+          async destroy() {
+            await new Promise((resolve) => setTimeout(resolve, 1));
+            oldTtyDestroyed = true;
+          },
+        }) as unknown as VirtualTtyConnection,
+    });
+
+    const first = await sm.openSurface("diff");
+    expect(first?.paneId).toBeTruthy();
+    const oldPaneId = first!.paneId!;
+
+    const oldSocket = createFakeSocket();
+    const attached = await sm.attachClient(oldSocket, createFakeHello("diff"));
+    expect(attached?.socket).toBe(oldSocket);
+
+    // Simulate the old mux pane dying externally before reopen
+    mux.livePanes.delete(oldPaneId);
+
+    const [reopened] = await Promise.all([
+      sm.openSurface("diff"),
+      sm.handleClientDisconnect("diff", oldSocket),
+    ]);
+
+    expect(oldTtyDestroyed).toBe(true);
+    expect(reopened).not.toBeNull();
+    expect(reopened!.paneId).toBeTruthy();
+    expect(reopened!.paneId).not.toBe(oldPaneId);
+    expect(sm.getSurface("diff")?.paneId).toBe(reopened!.paneId);
+    assertNoOrphanedOrDuplicatePanes(sm, mux);
+  });
+
+  test("late attachClient after quitAll returns null without registering a surface or leaking a renderer", async () => {
+    let rendererCreated = 0;
+    let rendererDestroyed = 0;
+    const { sm } = createNativeManager({
+      createRendererFn: async () => {
+        rendererCreated++;
+        return {
+          renderer: { on() {} },
+          async destroy() {
+            rendererDestroyed++;
+          },
+        } as unknown as VirtualTtyConnection;
+      },
+    });
+
+    await sm.quitAll();
+
+    const lateSocket = createFakeSocket();
+    const result = await sm.attachClient(lateSocket, createFakeHello("diff"));
+    expect(result).toBeNull();
+    expect(sm.listSurfaces()).toHaveLength(0);
+    expect(rendererCreated).toBe(0);
+    expect(rendererDestroyed).toBe(0);
   });
 });
 

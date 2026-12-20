@@ -108,15 +108,21 @@ const dummyRuntime = {
 
 type NativeAct =
   | { op: "materialize" }
-  | { op: "open"; kind: "diff" | "files" | "preview"; floating?: boolean }
+  | { op: "open"; kind: "diff" | "files"; floating?: boolean }
   | { op: "open-overlay" }
   | { op: "close-overlay" }
-  | { op: "close"; surfaceId: "diff" | "files" | "preview" | "overlay" | "sidebar" }
+  | { op: "close"; surfaceId: "diff" | "files" | "overlay" }
   | { op: "open-terminal" }
   | { op: "focus-next" }
   | { op: "fail-next-float" }
   | { op: "detach-all" }
   | { op: "quit-all" };
+
+interface NativeReply {
+  readonly op: NativeAct["op"];
+  readonly focusedSurfaceId: string;
+  readonly nonFloatingOpen: ReadonlyArray<string>;
+}
 
 interface NativeApp {
   readonly sm: SurfaceManager;
@@ -134,11 +140,12 @@ interface NativeSnap {
     readonly paneId: string | null;
   }>;
   readonly livePanes: ReadonlyArray<FakeMuxPane>;
+  readonly focusedSurfaceId: string;
   readonly overlayKind: string;
   readonly quitCalled: boolean;
 }
 
-const nativeHost = host<NativeApp, NativeAct, null, NativeSnap>({
+const nativeHost = host<NativeApp, NativeAct, NativeReply | null, NativeSnap>({
   open() {
     const mux = new FakeAsyncMuxProvider();
     const appState = createAppState();
@@ -183,9 +190,18 @@ const nativeHost = host<NativeApp, NativeAct, null, NativeSnap>({
       case "open-terminal":
         await app.sm.openTerminal({ cwd: "/tmp", isLocalEnvironment: true });
         break;
-      case "focus-next":
+      case "focus-next": {
         await app.sm.focusNextSurface(1);
-        break;
+        const nonFloatingOpen = app.sm
+          .listSurfaces()
+          .filter((s) => s.paneId !== null && app.mux.livePanes.get(s.paneId)?.floating === false)
+          .map((s) => s.id);
+        return {
+          op: "focus-next",
+          focusedSurfaceId: app.appState.focusedSurfaceId(),
+          nonFloatingOpen,
+        };
+      }
       case "fail-next-float":
         app.mux.failNextFloat = true;
         break;
@@ -208,6 +224,7 @@ const nativeHost = host<NativeApp, NativeAct, null, NativeSnap>({
         paneId: s.paneId,
       })),
       livePanes: [...app.mux.livePanes.values()],
+      focusedSurfaceId: app.appState.focusedSurfaceId(),
       overlayKind: app.appState.overlay().kind,
       quitCalled: app.quitCalled,
     };
@@ -240,6 +257,18 @@ export const nativeSurfaceManagerTest = test<NativeAct, undefined, { sm: typeof 
   },
   act(w, a) {
     w.hosts.sm.send(a);
+  },
+  reply(_w, sent, reply) {
+    if (sent.action.op === "focus-next" && reply) {
+      const r = reply as NativeReply;
+      if (r.nonFloatingOpen.length >= 2) {
+        assert(
+          r.nonFloatingOpen.includes(r.focusedSurfaceId),
+          "focus-next-targets-non-floating-surface",
+          `focusNextSurface focused ${r.focusedSurfaceId} which is not in open non-floating surfaces [${r.nonFloatingOpen.join(", ")}]`,
+        );
+      }
+    }
   },
   check(w) {
     const snap = w.snapshots.sm;
@@ -292,7 +321,7 @@ export const nativeSurfaceManagerTest = test<NativeAct, undefined, { sm: typeof 
 type SingleAct =
   | {
       op: "open";
-      kind: "diff" | "files" | "terminal" | "preview" | "settings" | "thread" | "sidebar" | "details";
+      kind: "diff" | "files" | "terminal" | "settings" | "thread" | "sidebar" | "details";
     }
   | { op: "close" }
   | { op: "cycle-right" }
@@ -410,9 +439,9 @@ export const singlePaneSurfaceManagerTest = test<SingleAct, undefined, { sm: typ
     }
     if (s.focusedRegion === "details") {
       assert(
-        s.detailsRailOpen && s.singleMainView === "thread",
+        s.detailsRailOpen && s.singleMainView === "thread" && s.singleRightSurface === null,
         "focused-details-is-visible",
-        `focusedRegion is details while detailsRailOpen=${s.detailsRailOpen} and singleMainView=${s.singleMainView}`,
+        `focusedRegion is details while detailsRailOpen=${s.detailsRailOpen}, singleMainView=${s.singleMainView}, and singleRightSurface=${String(s.singleRightSurface)}`,
       );
     }
   },

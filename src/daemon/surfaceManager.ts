@@ -378,8 +378,22 @@ export class SurfaceManager {
         this.appState.setFocusedSurfaceId(existing.id);
         return existing;
       } catch {
-        // Stale pane ID -> reopen below
+        // Stale pane ID -> tear down old socket/renderer before reopening so a late
+        // handleClientDisconnect(id, oldSocket) cannot wipe the newly spawned pane.
         existing.paneId = null;
+        const oldSock = existing.socket;
+        const oldTty = existing.tty;
+        existing.socket = null;
+        existing.tty = null;
+        if (oldTty) {
+          await oldTty.destroy();
+        }
+        if (oldSock && !oldSock.destroyed && oldSock.writable) {
+          try {
+            oldSock.write(encodeJsonFrame(FrameType.DETACH, { reason: "replaced" }));
+            oldSock.end();
+          } catch {}
+        }
       }
     }
 
@@ -810,7 +824,7 @@ export class SurfaceManager {
    * Attach a newly connected `t3pane attach` socket to a registered surface (creating its isolated OpenTUI renderer).
    */
   async attachClient(socket: net.Socket, hello: HelloPayload): Promise<SurfaceRecord | null> {
-    if (socket.destroyed || !socket.writable) {
+    if (this.isQuit || socket.destroyed || !socket.writable) {
       return null;
     }
 
@@ -850,6 +864,7 @@ export class SurfaceManager {
     }
 
     const isStale = () =>
+      this.isQuit ||
       socket.destroyed ||
       !socket.writable ||
       surface.socket !== socket ||
@@ -964,6 +979,13 @@ export class SurfaceManager {
     surface.tty = null;
     surface.paneId = null;
 
+    if (!surface.primary) {
+      if (surface.kind !== "overlay") {
+        this.appState.recordClosedView(surface.kind);
+      }
+      this.surfaces.delete(surface.id);
+    }
+
     if (tty) await tty.destroy();
     if (sock && !sock.destroyed) {
       try {
@@ -973,12 +995,6 @@ export class SurfaceManager {
     }
     if (paneId) {
       await this.mux.closePane(paneId).catch(() => {});
-    }
-    if (!surface.primary) {
-      if (surface.kind !== "overlay") {
-        this.appState.recordClosedView(surface.kind);
-      }
-      this.surfaces.delete(surface.id);
     }
   }
 
@@ -993,8 +1009,13 @@ export class SurfaceManager {
     for (const surface of snapshot) {
       const tty = surface.tty;
       const sock = surface.socket;
+      const paneId = surface.paneId;
       surface.tty = null;
       surface.socket = null;
+      surface.paneId = null;
+      if (!surface.primary) {
+        this.surfaces.delete(surface.id);
+      }
       if (tty) await tty.destroy();
       if (sock && !sock.destroyed) {
         try {
@@ -1003,16 +1024,14 @@ export class SurfaceManager {
         } catch {}
       }
       if (!surface.primary) {
-        if (surface.paneId) {
-          await this.mux.closePane(surface.paneId).catch(() => {});
+        if (paneId) {
+          await this.mux.closePane(paneId).catch(() => {});
         }
-        this.surfaces.delete(surface.id);
       } else {
         // Close spawned sidebar pane so reattach cleanly recreates `[Sidebar | Thread]`
-        if (surface.id === "sidebar" && surface.paneId) {
-          await this.mux.closePane(surface.paneId).catch(() => {});
+        if (surface.id === "sidebar" && paneId) {
+          await this.mux.closePane(paneId).catch(() => {});
         }
-        surface.paneId = null;
       }
     }
   }
