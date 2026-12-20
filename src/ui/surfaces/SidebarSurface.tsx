@@ -363,7 +363,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     return out;
   });
 
-  // Sync rendered jump targets (1..9) with T3UiProvider so global Alt+1..9 matches sidebar hints.
+  // Sync rendered jump targets (1..9) into shared appState so Alt+1..9 from any native split pane matches sidebar hints.
   createEffect(() => {
     const targets: ScopedThreadRef[] = [];
     for (const row of rows()) {
@@ -371,9 +371,9 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
         targets.push({ environmentId: row.item.environmentId, threadId: row.item.thread.id });
       }
     }
-    ui.setSidebarJumpTargets(targets);
+    ui.appState.setSidebarJumpTargets(ui.surface.id, targets);
   });
-  onCleanup(() => ui.setSidebarJumpTargets(null));
+  onCleanup(() => ui.appState.clearSidebarJumpTargets(ui.surface.id));
 
   // Primitive boolean memos derived strictly from rendered rows() so timers run zero-cost when idle,
   // never restart on unrelated snapshot updates, and stay off for collapsed/hidden/narrow rows.

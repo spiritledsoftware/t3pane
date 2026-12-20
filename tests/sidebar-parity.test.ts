@@ -1129,9 +1129,66 @@ describe("SidebarSurface, DetailsSurface, and context parity", () => {
       expect(capturedUi).not.toBeNull();
       const ui = capturedUi!;
 
+      // snoozeWakeClock() must advance with wall-clock Date.now() even when no snooze wake timer fired
+      const mountClock = ui.snoozeWakeClock();
+      await Bun.sleep(25);
+      const afterDriftNow = Date.now();
+      expect(ui.snoozeWakeClock()).toBeGreaterThanOrEqual(afterDriftNow);
+      expect(ui.snoozeWakeClock()).toBeGreaterThan(mountClock);
+
       // Collapse the active group: jump #2 must skip the hidden Grouped A and land on Busy Runner / Second Active!
       appState.setCollapsedGroups(new Set(["grp-col"]));
       await Bun.sleep(50);
+
+      // Mount a separate T3UiProvider (simulating ThreadSurface in native split-pane mode) sharing appState
+      const peerTty = await createSocketRenderer(fakeSocket, {
+        surfaceId: "main-thread",
+        cols: 80,
+        rows: 24,
+        pid: process.pid,
+        env: {},
+      });
+      const peerSurface: SurfaceRecord = {
+        id: "main-thread",
+        kind: "thread",
+        primary: false,
+        floating: false,
+        params: {},
+        paneId: null,
+        socket: null,
+        tty: peerTty,
+        title: "Thread",
+      };
+      let peerUi: T3UiContextValue | null = null;
+      function PeerCapture() {
+        peerUi = useT3Ui();
+        return null;
+      }
+      try {
+        await render(
+          () =>
+            createComponent(T3UiProvider, {
+              managerContext: { runtime: stubRuntime, appState, mux, surfaceManager },
+              surface: peerSurface,
+              get children() {
+                return createComponent(PeerCapture, {});
+              },
+            }),
+          peerTty.renderer,
+        );
+        await Bun.sleep(40);
+        expect(peerUi).not.toBeNull();
+
+        // Dispatching thread.jump.2 from the peer pane must follow the sidebar's rendered rows (skipping collapsed Grouped A)
+        await peerUi!.dispatchCommand("thread.jump.2");
+        expect(appState.activeThread()?.threadId).not.toBe(ThreadId.make("t-grp-1"));
+
+        // Owner-guarded cleanup: clearing a stale/different sidebar owner ID must not clobber the active sidebar's targets
+        appState.clearSidebarJumpTargets("old-sidebar");
+        expect(appState.sidebarJumpTargets()).not.toBeNull();
+      } finally {
+        await peerTty.destroy();
+      }
 
       await ui.dispatchCommand("thread.jump.1");
       expect(appState.activeThread()?.threadId).toBe(ThreadId.make("t-pin"));

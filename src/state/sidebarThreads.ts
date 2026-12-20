@@ -84,6 +84,24 @@ export function presentSidebarThreads<T extends SidebarThreadEntry>(
   }));
 }
 
+function indexPresentedThreads<T extends SidebarThreadEntry>(
+  entries: ReadonlyArray<PresentedSidebarThread<T>>,
+): {
+  readonly shells: EnvironmentThreadShell[];
+  readonly byKey: Map<string, PresentedSidebarThread<T>>;
+} {
+  const shells: EnvironmentThreadShell[] = [];
+  const byKey = new Map<string, PresentedSidebarThread<T>>();
+  for (const entry of entries) {
+    shells.push(entry.presented);
+    byKey.set(
+      threadKey({ environmentId: entry.item.environmentId, threadId: entry.item.thread.id }),
+      entry,
+    );
+  }
+  return { shells, byKey };
+}
+
 function mapPartitioned<T extends SidebarThreadEntry>(
   shells: ReadonlyArray<EnvironmentThreadShell>,
   byKey: ReadonlyMap<string, PresentedSidebarThread<T>>,
@@ -111,15 +129,7 @@ export function partitionPresentedSidebarThreads<T extends SidebarThreadEntry>(
 ): SidebarThreadPartition<T> {
   const nowIso = new Date(options?.nowMs ?? Date.now()).toISOString();
   const boring = options?.boringSidebar === true;
-  const shells: EnvironmentThreadShell[] = [];
-  const byKey = new Map<string, PresentedSidebarThread<T>>();
-  for (const entry of entries) {
-    shells.push(entry.presented);
-    byKey.set(
-      threadKey({ environmentId: entry.item.environmentId, threadId: entry.item.thread.id }),
-      entry,
-    );
-  }
+  const { shells, byKey } = indexPresentedThreads(entries);
 
   const partitioned = partitionThreadList({
     threads: shells,
@@ -179,15 +189,7 @@ export function pageSettledThreads<T extends SidebarThreadEntry>(
   limit: number,
 ): ReadonlyArray<PresentedSidebarThread<T>> {
   const sliced = settled.length > limit ? settled.slice(0, limit) : settled;
-  const byKey = new Map<string, PresentedSidebarThread<T>>();
-  const shells: EnvironmentThreadShell[] = [];
-  for (const entry of sliced) {
-    shells.push(entry.presented);
-    byKey.set(
-      threadKey({ environmentId: entry.item.environmentId, threadId: entry.item.thread.id }),
-      entry,
-    );
-  }
+  const { shells, byKey } = indexPresentedThreads(sliced);
   return mapPartitioned(adjacentGroupMembers(shells), byKey);
 }
 

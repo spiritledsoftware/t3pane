@@ -13,7 +13,6 @@ import {
   type OrchestrationV2ThreadShell,
   type ProjectId,
   type RuntimeMode,
-  type ScopedThreadRef,
   type ServerConfig,
 } from "@t3tools/contracts";
 import type { ThemeDefinition } from "@t3tools/shared/themePalettes";
@@ -63,11 +62,12 @@ import {
 import { filterListedThreads, stepListedThread } from "../state/threadVisibility.ts";
 import {
   computeNextSnoozeWakeDelayMs,
+  partitionPresentedSidebarThreads,
+  presentSidebarThreads,
   resolveArchiveActionState,
-  resolveNextSnoozeWakeAt,
+  resolveNextSnoozeWakeAtFromPresented,
   resolveSnoozeActionState,
   resolveThreadPullRequestSummary,
-  sortListedThreadsForSidebar,
 } from "../state/sidebarThreads.ts";
 import {
   buildThreadStatusContext,
@@ -187,7 +187,6 @@ export interface T3UiContextValue extends SurfaceManagerContext {
     scoped: Pick<ScopedThread, "environmentId" | "thread">,
   ) => ThreadStatusBadge;
   readonly listedThreads: Accessor<ReadonlyArray<ScopedThread>>;
-  readonly setSidebarJumpTargets: (targets: ReadonlyArray<ScopedThreadRef> | null) => void;
   readonly snoozeThread: (
     presented: EnvironmentThreadShell,
     durationMs: number,
@@ -331,20 +330,24 @@ export const T3UiProvider: ParentComponent<{
   );
 
   // Hoisted one-shot snooze wake clock shared across SidebarSurface, DetailsSurface, OverlaySurface,
-  // listedThreads, and thread.jump.1..9. Uses `{ equals: false }` so an early-firing setTimeout
-  // within the same millisecond still re-evaluates and never stalls.
-  const [snoozeWakeClock, setSnoozeWakeClock] = createSignal(Date.now(), { equals: false });
+  // listedThreads, and thread.jump.1..9. Exposes `Math.max(Date.now(), snoozeWakeTick())` so reactive
+  // readers subscribe to wake ticks AND always observe fresh wall-clock time without freezing at mount.
+  const [snoozeWakeTick, setSnoozeWakeTick] = createSignal(Date.now(), { equals: false });
+  const snoozeWakeClock = () => Math.max(Date.now(), snoozeWakeTick());
+
+  const presentedListedThreads = createMemo(() =>
+    presentSidebarThreads(filterListedThreads(allThreads()), threadStatusContext()),
+  );
+
   const nextSnoozeWakeAt = createMemo(() =>
-    resolveNextSnoozeWakeAt(filterListedThreads(allThreads()), {
-      context: threadStatusContext(),
-      nowMs: snoozeWakeClock(),
-    }),
+    resolveNextSnoozeWakeAtFromPresented(presentedListedThreads(), snoozeWakeClock()),
   );
   createEffect(() => {
-    const delay = computeNextSnoozeWakeDelayMs(nextSnoozeWakeAt(), snoozeWakeClock());
+    const nowMs = Math.max(Date.now(), snoozeWakeTick());
+    const delay = computeNextSnoozeWakeDelayMs(nextSnoozeWakeAt(), nowMs);
     if (delay === null) return;
     const timer = setTimeout(() => {
-      setSnoozeWakeClock(Date.now());
+      setSnoozeWakeTick(Date.now());
     }, delay);
     onCleanup(() => clearTimeout(timer));
   });
@@ -359,15 +362,11 @@ export const T3UiProvider: ParentComponent<{
     });
 
   const listedThreads = createMemo<ReadonlyArray<ScopedThread>>(() =>
-    sortListedThreadsForSidebar(filterListedThreads(allThreads()), {
-      context: threadStatusContext(),
+    partitionPresentedSidebarThreads(presentedListedThreads(), {
       nowMs: snoozeWakeClock(),
       boringSidebar: appState.preferences().boringSidebar,
-    }),
+    }).ordered.map((entry) => entry.item),
   );
-
-  const [sidebarJumpTargets, setSidebarJumpTargets] =
-    createSignal<ReadonlyArray<ScopedThreadRef> | null>(null);
 
   const snoozeThread = (
     presented: EnvironmentThreadShell,
@@ -1165,7 +1164,7 @@ export const T3UiProvider: ParentComponent<{
 
     if (command.startsWith("thread.jump.")) {
       const idx = Number(command.slice("thread.jump.".length)) - 1;
-      const targets = sidebarJumpTargets();
+      const targets = appState.sidebarJumpTargets();
       const target =
         targets !== null
           ? targets[idx]
@@ -1975,7 +1974,6 @@ export const T3UiProvider: ParentComponent<{
     snoozeWakeClock,
     resolveThreadBadge,
     listedThreads,
-    setSidebarJumpTargets,
     snoozeThread,
     unsnoozeThread,
     archiveThread,
