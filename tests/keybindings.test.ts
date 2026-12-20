@@ -608,6 +608,240 @@ describe("tui-keybindings.json JSONC persistence, migration, comment preservatio
     expect(state.getSurfaceReferenceHint("diff")?.filePath).toBe("src/a.ts");
     expect(state.getSurfaceReferenceHint("files")).toBeNull();
   });
+
+  test("canonical Key Sequence matching across unbind, replaceSlot, reset, and <leader> aliases", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-kb-canonical-"));
+    const kbPath = path.join(tmpDir, "tui-keybindings.json");
+    try {
+      // 1. Unbinding "enter" removes an existing "return" Keybinding Rule
+      fs.writeFileSync(kbPath, "// User overrides\n[\n]\n", "utf8");
+      expect(
+        upsertUserKeybindingRule(
+          { key: "return", command: "sidebar.toggle" },
+          { filePath: kbPath },
+        ).ok,
+      ).toBe(true);
+      const unbindEnter = unbindKeybindingRule(
+        { key: "enter", isDefault: false },
+        { filePath: kbPath },
+      );
+      expect(unbindEnter.ok).toBe(true);
+      expect(unbindEnter.rules).toEqual([]);
+      const compiledAfterEnterUnbind = compileKeybindingTable(unbindEnter.rules ?? [], "space");
+      expect(
+        stepKeySequence([], fakeKey({ name: "return" }), compiledAfterEnterUnbind.rules, ctx()),
+      ).toEqual({ kind: "none" });
+
+      // 2. Unbinding "?" removes an existing "shift+/" Keybinding Rule and tombstones default "?"
+      expect(
+        upsertUserKeybindingRule(
+          { key: "shift+/", command: "settings.open" },
+          { filePath: kbPath },
+        ).ok,
+      ).toBe(true);
+      const unbindQuestion = unbindKeybindingRule(
+        { key: "?", isDefault: true },
+        { filePath: kbPath },
+      );
+      expect(unbindQuestion.ok).toBe(true);
+      expect(unbindQuestion.rules).toEqual([{ key: "?", command: null }]);
+      const compiledAfterQuestionUnbind = compileKeybindingTable(
+        unbindQuestion.rules ?? [],
+        "space",
+      );
+      expect(
+        stepKeySequence(
+          [],
+          fakeKey({ name: "/", shift: true, sequence: "?" }),
+          compiledAfterQuestionUnbind.rules,
+          ctx(),
+        ),
+      ).toEqual({ kind: "none" });
+
+      // 3. replaceSlot matches aliases (whitespace, modifier order, <leader> token) without leaving stale rules
+      fs.writeFileSync(
+        kbPath,
+        `[\n  // Preserve comment\n  { "key": "<Leader>  Shift+/", "command": "settings.open", "when": "leaderReady" },\n  { "key": "shift+ctrl+q", "command": "session.quit" },\n]\n`,
+        "utf8",
+      );
+      const replacedLeader = upsertUserKeybindingRule(
+        { key: "<leader> k", command: "settings.open", when: "leaderReady" },
+        {
+          filePath: kbPath,
+          replaceSlot: { key: "<leader> ?", when: "leaderReady", isDefault: true },
+        },
+      );
+      expect(replacedLeader.ok).toBe(true);
+      expect(replacedLeader.rules?.some((r) => r.key.includes("Shift+/"))).toBe(false);
+      expect(replacedLeader.rules?.some((r) => r.key === "<leader> ?" && r.command === null)).toBe(
+        true,
+      );
+      expect(fs.readFileSync(kbPath, "utf8")).toContain("// Preserve comment");
+
+      // Replacing a default slot with an alias of the same canonical Key Sequence does not emit a redundant tombstone
+      const replacedSameSlot = upsertUserKeybindingRule(
+        { key: "ctrl+shift+q", command: "session.detach" },
+        {
+          filePath: kbPath,
+          replaceSlot: { key: "shift+ctrl+q", isDefault: true },
+        },
+      );
+      expect(replacedSameSlot.ok).toBe(true);
+      expect(
+        replacedSameSlot.rules?.filter((r) => r.key.toLowerCase().includes("q")),
+      ).toEqual([{ key: "ctrl+shift+q", command: "session.detach" }]);
+
+      // 4. resetCommandKeybindingOverrides removes default tombstones written with alias Key Sequences
+      fs.writeFileSync(
+        kbPath,
+        `// Keep header comment\n[\n  { "key": "shift+/", "command": null, "when": "!editableFocus && !overlayOpen" },\n  { "key": "g   d", "command": null, "when": "!editableFocus && !overlayOpen" },\n]\n`,
+        "utf8",
+      );
+      const resetKeymap = resetCommandKeybindingOverrides("keymap.open", { filePath: kbPath });
+      expect(resetKeymap.ok).toBe(true);
+      expect(resetKeymap.rules).toEqual([
+        { key: "g   d", command: null, when: "!editableFocus && !overlayOpen" },
+      ]);
+      const resetDiff = resetCommandKeybindingOverrides("diff.toggle", { filePath: kbPath });
+      expect(resetDiff.ok).toBe(true);
+      expect(resetDiff.rules).toEqual([]);
+      expect(fs.readFileSync(kbPath, "utf8")).toContain("// Keep header comment");
+
+      // 5. Invalid bare-uppercase Chords never collide with valid lowercase Key Sequences
+      fs.writeFileSync(
+        kbPath,
+        `[\n  { "key": "G", "command": "diff.toggle" },\n  { "key": "g", "command": "files.toggle" },\n  { "key": "enter G", "command": "settings.open" },\n  { "key": "return g", "command": "sidebar.toggle" }\n]\n`,
+        "utf8",
+      );
+      const unbindLowerG = unbindKeybindingRule(
+        { key: "g", isDefault: false },
+        { filePath: kbPath },
+      );
+      expect(unbindLowerG.ok).toBe(true);
+      expect(unbindLowerG.rules).toEqual([
+        { key: "G", command: "diff.toggle" },
+        { key: "enter G", command: "settings.open" },
+        { key: "return g", command: "sidebar.toggle" },
+      ]);
+
+      const unbindUpperG = unbindKeybindingRule(
+        { key: "G", isDefault: false },
+        { filePath: kbPath },
+      );
+      expect(unbindUpperG.ok).toBe(true);
+      expect(unbindUpperG.rules).toEqual([
+        { key: "enter G", command: "settings.open" },
+        { key: "return g", command: "sidebar.toggle" },
+      ]);
+
+      const unbindReturnLowerG = unbindKeybindingRule(
+        { key: "enter g", isDefault: false },
+        { filePath: kbPath },
+      );
+      expect(unbindReturnLowerG.ok).toBe(true);
+      expect(unbindReturnLowerG.rules).toEqual([{ key: "enter G", command: "settings.open" }]);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("upserting an existing Keybinding Rule moves it to the end for last-rule-wins precedence while preserving JSONC comments", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-kb-order-"));
+    const kbPath = path.join(tmpDir, "tui-keybindings.json");
+    try {
+      fs.writeFileSync(
+        kbPath,
+        `// Top-level JSONC comment\n[\n  // Existing g d rule\n  { "key": "g   d", "command": "files.toggle" },\n  // Suppress g Chord Prefix\n  { "key": "g", "command": null }\n]\n`,
+        "utf8",
+      );
+
+      // Re-upserting "g d" must move it after the "g" Chord Prefix tombstone so it executes immediately
+      const reupserted = upsertUserKeybindingRule(
+        { key: "g d", command: "settings.open" },
+        { filePath: kbPath },
+      );
+      expect(reupserted.ok).toBe(true);
+      expect(reupserted.rules).toEqual([
+        { key: "g", command: null },
+        { key: "g d", command: "settings.open" },
+      ]);
+
+      const afterText = fs.readFileSync(kbPath, "utf8");
+      expect(afterText).toContain("// Top-level JSONC comment");
+      expect(loadTuiKeybindingsFile({ filePath: kbPath, allowLegacyMigration: false }).ok).toBe(
+        true,
+      );
+
+      // Updating a rule that is already last updates in place and preserves its preceding comment
+      fs.writeFileSync(
+        kbPath,
+        `// Top-level JSONC comment\n[\n  { "key": "g", "command": null },\n  // Custom g d rule\n  { "key": "g d", "command": "files.toggle" }\n]\n`,
+        "utf8",
+      );
+      const updatedInPlace = upsertUserKeybindingRule(
+        { key: "g d", command: "settings.open" },
+        { filePath: kbPath },
+      );
+      expect(updatedInPlace.ok).toBe(true);
+      expect(updatedInPlace.rules).toEqual([
+        { key: "g", command: null },
+        { key: "g d", command: "settings.open" },
+      ]);
+      const inPlaceText = fs.readFileSync(kbPath, "utf8");
+      expect(inPlaceText).toContain("// Top-level JSONC comment");
+      expect(inPlaceText).toContain("// Custom g d rule");
+
+      // Re-saving the tail rule onto an alias of the same canonical slot via replaceSlot preserves its comment
+      fs.writeFileSync(
+        kbPath,
+        `// Top-level JSONC comment\n[\n  { "key": "g", "command": null },\n  // Tail alias rule\n  { "key": "shift+/", "command": "files.toggle" }\n]\n`,
+        "utf8",
+      );
+      const replacedTailInPlace = upsertUserKeybindingRule(
+        { key: "?", command: "settings.open" },
+        {
+          filePath: kbPath,
+          replaceSlot: { key: "shift+/", isDefault: true },
+        },
+      );
+      expect(replacedTailInPlace.ok).toBe(true);
+      expect(replacedTailInPlace.rules).toEqual([
+        { key: "g", command: null },
+        { key: "?", command: "settings.open" },
+      ]);
+      const replacedTailText = fs.readFileSync(kbPath, "utf8");
+      expect(replacedTailText).toContain("// Top-level JSONC comment");
+      expect(replacedTailText).toContain("// Tail alias rule");
+
+      const { rules } = compileKeybindingTable(reupserted.rules ?? [], "space");
+      const step1 = stepKeySequence([], fakeKey({ name: "g" }), rules, ctx());
+      expect(step1.kind).toBe("prefix");
+      if (step1.kind === "prefix") {
+        expect(stepKeySequence(step1.pendingChords, fakeKey({ name: "d" }), rules, ctx())).toEqual({
+          kind: "command",
+          command: "settings.open",
+        });
+      }
+
+      // Also verify deduplicating multiple alias entries in a hand-edited file moves the single result to the end
+      fs.writeFileSync(
+        kbPath,
+        `[\n  { "key": "shift+/", "command": "diff.toggle" },\n  { "key": "return", "command": "sidebar.toggle" },\n  { "key": "?", "command": "files.toggle" }\n]\n`,
+        "utf8",
+      );
+      const deduped = upsertUserKeybindingRule(
+        { key: "?", command: "settings.open" },
+        { filePath: kbPath },
+      );
+      expect(deduped.ok).toBe(true);
+      expect(deduped.rules).toEqual([
+        { key: "return", command: "sidebar.toggle" },
+        { key: "?", command: "settings.open" },
+      ]);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("Keymap Cheatsheet prefix shadowing alignment", () => {
