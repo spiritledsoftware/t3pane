@@ -20,7 +20,6 @@ import {
   deriveUsageSummaryView,
   formatModelCost,
   limitUsageTone,
-  sampleSparklineSeries,
 } from "../src/state/usageSurface.ts";
 
 const ENV_ID = EnvironmentId.make("env-local");
@@ -192,8 +191,14 @@ describe("deriveUsageSummaryView", () => {
     const view = deriveUsageSummaryView({
       environmentId: ENV_ID,
       summary,
-      resolution: "hour",
-      timeZone: "America/New_York",
+      window: {
+        sinceDay: UsageDay.make("2026-10-31"),
+        untilDay: UsageDay.make("2026-11-01"),
+        sinceTime: "2026-10-31T12:00:00.000Z",
+        untilTime: "2026-11-01T12:00:00.000Z",
+        timeZone: "America/New_York",
+        resolution: "hour",
+      },
       metric: "cost",
     });
 
@@ -210,6 +215,95 @@ describe("deriveUsageSummaryView", () => {
     expect(view.activitySeries[2]!.label).toContain("EST");
     // Reverse-chronological table rows
     expect(view.activityTableRows[0]!.key).toBe("2026-11-01T06:00:00.000Z");
+  });
+
+  test("zero-fills sparse 24h window across all 24 enumerated hours and disambiguates spring-forward endpoints", () => {
+    // March 8, 2026 is US spring-forward in America/New_York:
+    // First enumerated hour 2026-03-07T15:00:00.000Z is 10:00 EST (Mar 7)
+    // Last enumerated hour 2026-03-08T14:00:00.000Z is 10:00 EDT (Mar 8)
+    // Only the first hour and one mid-window hour have usage; the last hour has zero usage.
+    const summary = makeSummary({
+      timeZone: "America/New_York",
+      sinceDay: UsageDay.make("2026-03-07"),
+      untilDay: UsageDay.make("2026-03-08"),
+      buckets: [
+        makeBucket({
+          day: UsageDay.make("2026-03-07"),
+          hourStart: "2026-03-07T15:00:00.000Z",
+          costUsd: 2.5,
+        }),
+        makeBucket({
+          day: UsageDay.make("2026-03-08"),
+          hourStart: "2026-03-08T00:00:00.000Z",
+          costUsd: 4.0,
+        }),
+      ],
+    });
+
+    const view = deriveUsageSummaryView({
+      environmentId: ENV_ID,
+      summary,
+      window: {
+        sinceDay: UsageDay.make("2026-03-07"),
+        untilDay: UsageDay.make("2026-03-08"),
+        sinceTime: "2026-03-07T15:00:00.000Z",
+        untilTime: "2026-03-08T15:00:00.000Z",
+        timeZone: "America/New_York",
+        resolution: "hour",
+      },
+      metric: "cost",
+    });
+
+    // Sparkline covers all 24 enumerated hours with zeros for idle hours
+    expect(view.sparklineValues).toHaveLength(24);
+    expect(view.sparklineValues[0]).toBe(2.5);
+    expect(view.sparklineValues[1]).toBe(0);
+    expect(view.sparklineValues[9]).toBe(4.0);
+    expect(view.sparklineValues[23]).toBe(0);
+
+    // Table stays focused on active buckets
+    expect(view.activityTableRows).toHaveLength(2);
+    // Spring-forward endpoint collision detected from full enumerated window even though last hour is sparse
+    expect(view.activitySeries[0]!.label).toContain("Mar 7");
+    expect(view.activitySeries[0]!.label).toContain("10:00");
+  });
+
+  test("zero-fills sparse 90d window across all 90 enumerated days while bounding table rows", () => {
+    const summary = makeSummary({
+      sinceDay: UsageDay.make("2026-03-01"),
+      untilDay: UsageDay.make("2026-05-29"),
+      buckets: [
+        makeBucket({
+          day: UsageDay.make("2026-03-01"),
+          costUsd: 3.0,
+        }),
+        makeBucket({
+          day: UsageDay.make("2026-05-29"),
+          costUsd: 7.5,
+        }),
+      ],
+    });
+
+    const view = deriveUsageSummaryView({
+      environmentId: ENV_ID,
+      summary,
+      window: {
+        sinceDay: UsageDay.make("2026-03-01"),
+        untilDay: UsageDay.make("2026-05-29"),
+        timeZone: "UTC",
+        resolution: "day",
+      },
+      metric: "cost",
+      maxActivityRows: 14,
+    });
+
+    expect(view.sparklineValues).toHaveLength(90);
+    expect(view.sparklineValues[0]).toBe(3.0);
+    expect(view.sparklineValues[45]).toBe(0);
+    expect(view.sparklineValues[89]).toBe(7.5);
+    expect(view.activityTableRows).toHaveLength(2);
+    expect(view.activityTableRows[0]!.key).toBe("2026-05-29");
+    expect(view.activityTableRows[1]!.key).toBe("2026-03-01");
   });
 
   test("preserves full bucket series for sparkline without truncating to 14 entries", () => {
@@ -232,8 +326,12 @@ describe("deriveUsageSummaryView", () => {
     const view = deriveUsageSummaryView({
       environmentId: ENV_ID,
       summary,
-      resolution: "day",
-      timeZone: "UTC",
+      window: {
+        sinceDay: UsageDay.make("2026-05-01"),
+        untilDay: UsageDay.make("2026-05-25"),
+        timeZone: "UTC",
+        resolution: "day",
+      },
       metric: "cost",
       maxActivityRows: 14,
     });
@@ -246,18 +344,6 @@ describe("deriveUsageSummaryView", () => {
     expect(view.activityTableRows).toHaveLength(14);
     expect(view.activityTableRows[0]!.key).toBe("2026-05-25");
     expect(view.activityTableRows[13]!.key).toBe("2026-05-12");
-  });
-
-  test("sampleSparklineSeries preserves full series under maxWidth and bins full window above maxWidth", () => {
-    const series = Array.from({ length: 30 }, (_, i) => i + 1);
-    expect(sampleSparklineSeries(series, 30)).toEqual(series);
-    expect(sampleSparklineSeries(series, 40)).toEqual(series);
-
-    const binned = sampleSparklineSeries(series, 10);
-    expect(binned).toHaveLength(10);
-    // First bin sums [1, 2, 3] = 6, last bin sums [28, 29, 30] = 87
-    expect(binned[0]).toBe(6);
-    expect(binned[9]).toBe(87);
   });
 
   test("excludes missing sources and deduplicates physical sources via sourceIdentity", () => {
@@ -318,8 +404,12 @@ describe("deriveUsageSummaryView", () => {
     const view = deriveUsageSummaryView({
       environmentId: ENV_ID,
       summary,
-      resolution: "day",
-      timeZone: "UTC",
+      window: {
+        sinceDay: UsageDay.make("2026-05-01"),
+        untilDay: UsageDay.make("2026-05-10"),
+        timeZone: "UTC",
+        resolution: "day",
+      },
       metric: "cost",
     });
 
@@ -352,8 +442,12 @@ describe("deriveUsageSummaryView", () => {
     const view = deriveUsageSummaryView({
       environmentId: ENV_ID,
       summary,
-      resolution: "day",
-      timeZone: "UTC",
+      window: {
+        sinceDay: UsageDay.make("2026-05-01"),
+        untilDay: UsageDay.make("2026-05-10"),
+        timeZone: "UTC",
+        resolution: "day",
+      },
       metric: "cost",
     });
 
@@ -525,7 +619,7 @@ describe("deriveUsageLimitRows", () => {
     expect(weeklyRow.usedPercent).toBe(100);
   });
 
-  test("hides Cursor duplicate totalPercentUsed window per displayLimitWindows", () => {
+  test("hides Cursor duplicate totalPercentUsed window when auto + api windows exist", () => {
     const serverConfig: Pick<ServerConfig, "providers" | "usageLimitSources"> = {
       providers: [
         makeProvider({
@@ -552,6 +646,86 @@ describe("deriveUsageLimitRows", () => {
     });
 
     expect(rows.map((r) => r.windowLabel)).toEqual(["Cursor Models", "Other Models"]);
+  });
+
+  test("hides Cursor duplicate totalPercentUsed and suppresses label to null in 2-window hasDuplicateCursorTotal case", () => {
+    const serverConfig: Pick<ServerConfig, "providers" | "usageLimitSources"> = {
+      providers: [
+        makeProvider({
+          instanceId: ProviderInstanceId.make("cursor-dup-total"),
+          driver: ProviderDriverKind.make("cursor"),
+          displayName: "Cursor",
+          usageLimits: {
+            checkedAt: "2026-05-10T11:55:00.000Z",
+            windows: [
+              {
+                id: "totalPercentUsed",
+                kind: "monthly",
+                label: "Overall",
+                usedPercent: 40,
+                resetsAt: "2026-06-01T00:00:00.000Z",
+              },
+              {
+                id: "autoPercentUsed",
+                kind: "monthly",
+                label: "Auto",
+                usedPercent: 40,
+                resetsAt: "2026-06-01T00:00:00.000Z",
+              },
+            ],
+          },
+        }),
+      ],
+      usageLimitSources: [],
+    };
+
+    const rows = deriveUsageLimitRows({
+      environmentId: ENV_ID,
+      serverConfig,
+      now: NOW,
+    });
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.label).toBe("Cursor");
+    expect(rows[0]!.windowLabel).toBeNull();
+    expect(rows[0]!.usedPercent).toBe(40);
+  });
+
+  test("rounds usedPercent consistently with remainingPercent at 70%/90% tone boundaries", () => {
+    const serverConfig: Pick<ServerConfig, "providers" | "usageLimitSources"> = {
+      providers: [
+        makeProvider({
+          instanceId: ProviderInstanceId.make("claude-boundaries"),
+          displayName: "Claude Code",
+          usageLimits: {
+            checkedAt: "2026-05-10T11:55:00.000Z",
+            windows: [
+              { id: "five_hour", kind: "session", label: "Session", usedPercent: 69.6 },
+              { id: "seven_day", kind: "weekly", label: "Weekly", usedPercent: 89.6 },
+            ],
+          },
+        }),
+      ],
+      usageLimitSources: [],
+    };
+
+    const rows = deriveUsageLimitRows({
+      environmentId: ENV_ID,
+      serverConfig,
+      now: NOW,
+    });
+
+    const sessionRow = rows.find((r) => r.windowLabel === "Session")!;
+    expect(sessionRow.usedPercent).toBe(70);
+    expect(sessionRow.remainingPercent).toBe(30);
+    expect(sessionRow.tone).toBe("warning");
+    expect(sessionRow.icon).toBe("warning");
+
+    const weeklyRow = rows.find((r) => r.windowLabel === "Weekly")!;
+    expect(weeklyRow.usedPercent).toBe(90);
+    expect(weeklyRow.remainingPercent).toBe(10);
+    expect(weeklyRow.tone).toBe("error");
+    expect(weeklyRow.icon).toBe("error");
   });
 
   test("maps limit usage thresholds to Symbol-Plus-Color tones and icons", () => {

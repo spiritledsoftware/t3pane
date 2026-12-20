@@ -10,6 +10,7 @@ import {
   inferDiffFileStatus,
   renderFractionalBar,
   renderSparkline,
+  sampleSparklineSeries,
   sliceInlineDiff,
   splitDirAndBase,
 } from "../src/ui/visuals.ts";
@@ -62,6 +63,18 @@ describe("btop / diffnav / Claude Code / Crush TUI visual helpers", () => {
     expect(renderSparkline([1, 2, 3, 4, 5, 6], 3)).toHaveLength(3);
     // Guards NaN/Infinity values cleanly
     expect(renderSparkline([Number.NaN, Number.POSITIVE_INFINITY, 2, 4])).toBe("  ▅█");
+  });
+
+  test("sampleSparklineSeries preserves full series under maxWidth and bins full window above maxWidth", () => {
+    const series = Array.from({ length: 30 }, (_, i) => i + 1);
+    expect(sampleSparklineSeries(series, 30)).toEqual(series);
+    expect(sampleSparklineSeries(series, 40)).toEqual(series);
+
+    const binned = sampleSparklineSeries(series, 10);
+    expect(binned).toHaveLength(10);
+    // First bin sums [1, 2, 3] = 6, last bin sums [28, 29, 30] = 87
+    expect(binned[0]).toBe(6);
+    expect(binned[9]).toBe(87);
   });
 
   test("renders fractional eighth-block horizontal bars", () => {

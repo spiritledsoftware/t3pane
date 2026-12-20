@@ -10,6 +10,8 @@ import {
   type UsageSummaryInput,
 } from "@t3tools/contracts";
 import {
+  enumerateDays,
+  enumerateHourStarts,
   formatDateTimeShort,
   formatHourShort,
   makeWindow,
@@ -21,6 +23,7 @@ import {
   cursorUsageWindowDetails,
   displayLimitWindows,
   remainingPercent,
+  usageLimitDisplayPercent,
   type LimitPresentations,
 } from "@t3tools/shared/usageLimits";
 import {
@@ -35,6 +38,11 @@ import type { UsageWindow } from "./appState.ts";
 export type UsageMetric = "cost" | "tokens";
 export type LimitUsageTone = "success" | "warning" | "error";
 export type LimitUsageIcon = "done" | "warning" | "error";
+
+export type UsageWindowRange = Pick<
+  UsageSummaryInput,
+  "sinceDay" | "untilDay" | "sinceTime" | "untilTime" | "timeZone" | "resolution"
+>;
 
 export interface UsageTotalsView {
   readonly costUsd: number;
@@ -79,11 +87,11 @@ export interface UsageSummaryView {
   readonly totals: UsageTotalsView;
   readonly providers: readonly UsageProviderRow[];
   readonly models: readonly UsageModelRow[];
-  /** Full chronological bucket series (oldest -> newest) for sparklines and charts. */
+  /** Chronological active bucket series (oldest -> newest). */
   readonly activitySeries: readonly UsageActivityRow[];
-  /** Bounded reverse-chronological rows (newest -> oldest) for the activity table. */
+  /** Bounded reverse-chronological active rows (newest -> oldest) for the activity table. */
   readonly activityTableRows: readonly UsageActivityRow[];
-  /** Full-window numeric series aligned with `activitySeries` for the selected metric. */
+  /** Full-window zero-filled numeric series across all enumerated hours/days for sparklines. */
   readonly sparklineValues: readonly number[];
 }
 
@@ -91,7 +99,7 @@ export interface UsageLimitRow {
   readonly key: string;
   readonly label: string;
   readonly subtitle: string;
-  readonly windowLabel: string;
+  readonly windowLabel: string | null;
   readonly usedPercent: number;
   readonly remainingPercent: number;
   readonly resetsAt?: string | undefined;
@@ -113,7 +121,7 @@ const EMPTY_TOTALS: UsageTotalsView = {
   modelCount: 0,
 };
 
-export function usageWindowSpec(win: UsageWindow): {
+function usageWindowSpec(win: UsageWindow): {
   readonly days: number;
   readonly resolution: UsageResolution;
 } {
@@ -149,20 +157,18 @@ export function buildUsageSummaryInput(
  * land on the same wall-clock hour (e.g. across spring-forward), includes the date on those
  * two endpoints so they remain distinguishable.
  */
-export function formatActivityHourLabel(
+function formatActivityHourLabel(
   hourStart: string,
   hours: readonly string[],
   timeZone: string,
-  hour12 = false,
-  locale?: string,
 ): string {
-  const format = (hour: string) => formatHourShort(hour, timeZone, hour12, locale);
+  const format = (hour: string) => formatHourShort(hour, timeZone, false);
   const first = hours[0];
   const last = hours.at(-1);
   const endsCollide =
     first !== undefined && last !== undefined && first !== last && format(first) === format(last);
   return endsCollide && (hourStart === first || hourStart === last)
-    ? formatDateTimeShort(hourStart, timeZone, hour12, locale)
+    ? formatDateTimeShort(hourStart, timeZone, false)
     : format(hourStart);
 }
 
@@ -183,30 +189,14 @@ export function formatUsageTokens(n: number): string {
   return String(Math.round(n));
 }
 
-/**
- * Downsamples a full-window series into `maxWidth` contiguous bins when the series is wider
- * than the target sparkline width, preserving the entire time window instead of truncating
- * older buckets.
- */
-export function sampleSparklineSeries(
-  values: readonly number[],
-  maxWidth?: number,
-): readonly number[] {
-  if (values.length === 0 || maxWidth === undefined || maxWidth <= 0 || values.length <= maxWidth) {
-    return values;
-  }
-  const bins: number[] = [];
-  for (let i = 0; i < maxWidth; i++) {
-    const start = Math.floor((i * values.length) / maxWidth);
-    const end = Math.max(start + 1, Math.floor(((i + 1) * values.length) / maxWidth));
-    let sum = 0;
-    for (let j = start; j < end && j < values.length; j++) {
-      const v = values[j]!;
-      if (Number.isFinite(v) && v > 0) sum += v;
-    }
-    bins.push(sum);
-  }
-  return bins;
+function compareByUsageMetric(
+  left: { readonly costUsd: number; readonly totalTokens: number },
+  right: { readonly costUsd: number; readonly totalTokens: number },
+  metric: UsageMetric,
+): number {
+  return metric === "tokens"
+    ? right.totalTokens - left.totalTokens || right.costUsd - left.costUsd
+    : right.costUsd - left.costUsd || right.totalTokens - left.totalTokens;
 }
 
 function sortProviders(
@@ -214,11 +204,7 @@ function sortProviders(
   metric: UsageMetric,
 ): readonly UsageProviderRow[] {
   return [...providers]
-    .sort((left, right) =>
-      metric === "tokens"
-        ? right.totalTokens - left.totalTokens || right.costUsd - left.costUsd
-        : right.costUsd - left.costUsd || right.totalTokens - left.totalTokens,
-    )
+    .sort((left, right) => compareByUsageMetric(left, right, metric))
     .map((p) => ({
       provider: p.provider,
       costUsd: p.costUsd,
@@ -233,11 +219,7 @@ function sortModels(
   metric: UsageMetric,
 ): readonly UsageModelRow[] {
   return [...models]
-    .sort((left, right) =>
-      metric === "tokens"
-        ? right.totalTokens - left.totalTokens || right.costUsd - left.costUsd
-        : right.costUsd - left.costUsd || right.totalTokens - left.totalTokens,
-    )
+    .sort((left, right) => compareByUsageMetric(left, right, metric))
     .map((m) => ({
       key: `${m.provider} · ${m.model}`,
       provider: m.provider,
@@ -250,17 +232,14 @@ function sortModels(
 }
 
 /**
- * Derives totals, provider/model breakdowns, full-window chronological activity series,
- * sparkline values, and bounded table rows from a `UsageSummary` via `mergeUsage`.
+ * Derives totals, provider/model breakdowns, active activity rows, and a full-window
+ * zero-filled sparkline series from a `UsageSummary` via `mergeUsage`.
  */
 export function deriveUsageSummaryView(input: {
   readonly environmentId: EnvironmentId;
-  readonly environmentLabel?: string;
   readonly summary: UsageSummary | null;
-  readonly resolution: UsageResolution;
-  readonly timeZone: string;
+  readonly window: UsageWindowRange;
   readonly metric: UsageMetric;
-  readonly hour12?: boolean;
   readonly maxActivityRows?: number;
 }): UsageSummaryView {
   if (!input.summary) {
@@ -278,39 +257,68 @@ export function deriveUsageSummaryView(input: {
     [
       {
         environmentId: input.environmentId,
-        label: input.environmentLabel ?? String(input.environmentId),
+        label: String(input.environmentId),
         summary: input.summary,
       },
     ],
     USAGE_CONTRACT_VERSION,
   );
 
-  const useHourly = input.resolution === "hour" && merged.hourly.length > 0;
-  const hourStarts = useHourly ? merged.hourly.map((entry) => entry.hourStart) : [];
-  const activitySeries: readonly UsageActivityRow[] = useHourly
-    ? merged.hourly.map((entry) => ({
-        key: entry.hourStart,
-        label: formatActivityHourLabel(
-          entry.hourStart,
-          hourStarts,
-          input.timeZone,
-          input.hour12 ?? false,
-        ),
-        costUsd: entry.costUsd,
-        tokens: entry.totalTokens,
-      }))
-    : merged.daily.map((entry) => ({
-        key: entry.day,
-        label: entry.day,
-        costUsd: entry.costUsd,
-        tokens: entry.totalTokens,
-      }));
+  const resolution = input.window.resolution ?? "day";
+  const timeZone = input.window.timeZone;
+  const pickMetric = (entry: { readonly costUsd: number; readonly totalTokens: number }) =>
+    input.metric === "tokens" ? entry.totalTokens : entry.costUsd;
+
+  const enumeratedHours =
+    resolution === "hour" &&
+    input.window.sinceTime !== undefined &&
+    input.window.untilTime !== undefined
+      ? enumerateHourStarts(input.window.sinceTime, input.window.untilTime)
+      : [];
+  const useHourly = resolution === "hour" && (enumeratedHours.length > 0 || merged.hourly.length > 0);
+
+  let activitySeries: readonly UsageActivityRow[];
+  let sparklineValues: readonly number[];
+
+  if (useHourly) {
+    const labelHours =
+      enumeratedHours.length > 0 ? enumeratedHours : merged.hourly.map((entry) => entry.hourStart);
+    activitySeries = merged.hourly.map((entry) => ({
+      key: entry.hourStart,
+      label: formatActivityHourLabel(entry.hourStart, labelHours, timeZone),
+      costUsd: entry.costUsd,
+      tokens: entry.totalTokens,
+    }));
+    if (enumeratedHours.length > 0) {
+      const hourlyByStart = new Map(merged.hourly.map((entry) => [entry.hourStart, entry]));
+      sparklineValues = enumeratedHours.map((hourStart) => {
+        const entry = hourlyByStart.get(hourStart);
+        return entry ? pickMetric(entry) : 0;
+      });
+    } else {
+      sparklineValues = merged.hourly.map(pickMetric);
+    }
+  } else {
+    activitySeries = merged.daily.map((entry) => ({
+      key: entry.day,
+      label: entry.day,
+      costUsd: entry.costUsd,
+      tokens: entry.totalTokens,
+    }));
+    const enumeratedDays = enumerateDays(input.window.sinceDay, input.window.untilDay);
+    if (enumeratedDays.length > 0) {
+      const dailyByDay = new Map(merged.daily.map((entry) => [entry.day, entry]));
+      sparklineValues = enumeratedDays.map((day) => {
+        const entry = dailyByDay.get(day);
+        return entry ? pickMetric(entry) : 0;
+      });
+    } else {
+      sparklineValues = merged.daily.map(pickMetric);
+    }
+  }
 
   const maxRows = input.maxActivityRows ?? (useHourly ? 24 : 14);
   const activityTableRows = [...activitySeries].reverse().slice(0, maxRows);
-  const sparklineValues = activitySeries.map((entry) =>
-    input.metric === "tokens" ? entry.tokens : entry.costUsd,
-  );
 
   return {
     totals: {
@@ -349,7 +357,6 @@ export function limitUsageTone(usedPercent: number): {
  */
 export function deriveUsageLimitRows(input: {
   readonly environmentId: EnvironmentId;
-  readonly environmentLabel?: string;
   readonly serverConfig: Pick<ServerConfig, "providers" | "usageLimitSources"> | null;
   readonly now?: number;
 }): readonly UsageLimitRow[] {
@@ -359,7 +366,7 @@ export function deriveUsageLimitRows(input: {
     [
       input.environmentId,
       {
-        entry: { target: { label: input.environmentLabel ?? String(input.environmentId) } },
+        entry: { target: { label: String(input.environmentId) } },
         serverConfig: input.serverConfig,
       },
     ],
@@ -375,16 +382,17 @@ export function deriveUsageLimitRows(input: {
         pool.driver === "cursor" ? cursorUsageWindowDetails(poolWindow.id, pool) : undefined;
       for (const member of poolWindow.members) {
         const account = member.account;
-        const usedPercent = Math.max(0, Math.min(100, member.window.usedPercent));
+        const remaining = remainingPercent(member.window);
+        const usedPercent = usageLimitDisplayPercent(remaining, true);
         const subtitlePrefix = account.sourceLabel ? `${account.sourceLabel} · ` : "";
         const planSuffix = account.plan ? ` (${account.plan})` : "";
         rows.push({
           key: `${pool.driver}:${account.key}:${poolWindow.id}:${member.window.id}`,
           label: account.displayName ?? account.email ?? account.key,
           subtitle: `${subtitlePrefix}${account.driver}${planSuffix}`,
-          windowLabel: cursorDetails?.label ?? member.window.label,
+          windowLabel: cursorDetails !== undefined ? cursorDetails.label : member.window.label,
           usedPercent,
-          remainingPercent: remainingPercent(member.window),
+          remainingPercent: remaining,
           resetsAt: member.window.resetsAt,
           ...limitUsageTone(usedPercent),
         });
@@ -395,14 +403,15 @@ export function deriveUsageLimitRows(input: {
   for (const source of collectHttpQuotaSources(presentations)) {
     for (const qa of source.quotaAccounts ?? []) {
       for (const w of qa.windows) {
-        const usedPercent = Math.max(0, Math.min(100, w.usedPercent));
+        const remaining = remainingPercent(w);
+        const usedPercent = usageLimitDisplayPercent(remaining, true);
         rows.push({
           key: `http:${source.key}:${qa.id}:${w.id}`,
           label: qa.label,
           subtitle: source.label,
           windowLabel: w.label,
           usedPercent,
-          remainingPercent: remainingPercent(w),
+          remainingPercent: remaining,
           resetsAt: w.resetsAt,
           ...limitUsageTone(usedPercent),
         });

@@ -33,6 +33,32 @@ export function renderSparkline(values: ReadonlyArray<number>, maxWidth?: number
 }
 
 /**
+ * Downsamples a full-window series into `maxWidth` contiguous bins when the series is wider
+ * than the target sparkline width, preserving the entire time window instead of truncating
+ * older buckets.
+ */
+export function sampleSparklineSeries(
+  values: ReadonlyArray<number>,
+  maxWidth?: number,
+): ReadonlyArray<number> {
+  if (values.length === 0 || maxWidth === undefined || maxWidth <= 0 || values.length <= maxWidth) {
+    return values;
+  }
+  const bins: number[] = [];
+  for (let i = 0; i < maxWidth; i++) {
+    const start = Math.floor((i * values.length) / maxWidth);
+    const end = Math.max(start + 1, Math.floor(((i + 1) * values.length) / maxWidth));
+    let sum = 0;
+    for (let j = start; j < end && j < values.length; j++) {
+      const v = values[j]!;
+      if (Number.isFinite(v) && v > 0) sum += v;
+    }
+    bins.push(sum);
+  }
+  return bins;
+}
+
+/**
  * Renders a smooth sub-cell horizontal progress bar using Unicode eighth-blocks (`▏▎▍▌▋▊▉█`),
  * giving 8× finer visual resolution than whole-cell `█` bars (inspired by `btop`).
  */

@@ -12,12 +12,18 @@ import {
   formatModelCost,
   formatUsageTokens,
   formatUsageUsd,
-  sampleSparklineSeries,
-  type LimitUsageTone,
+  type UsageMetric,
+  type UsageProviderRow,
 } from "../../state/usageSurface.ts";
-import { formatRelativeTime, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
+import {
+  formatRelativeTime,
+  toneColor,
+  truncateText,
+  useSurfaceKeyContext,
+  useT3Ui,
+} from "../context.tsx";
 import { KeyHintsBar, RailBlock, SurfaceHeader, TabStrip, ToastStack } from "../components/Primitives.tsx";
-import { renderFractionalBar, renderSparkline } from "../visuals.ts";
+import { renderFractionalBar, renderSparkline, sampleSparklineSeries } from "../visuals.ts";
 
 const WINDOWS: ReadonlyArray<UsageWindow> = ["24h", "7d", "30d", "90d"];
 const FALLBACK_ENV_ID = EnvironmentId.make("local");
@@ -33,6 +39,16 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
   const win = () => ui.appState.usageWindow();
   const setWin = ui.appState.setUsageWindow;
   const [refreshTick, setRefreshTick] = createSignal(0);
+
+  const metric = (): UsageMetric => (tab() === "tokens" ? "tokens" : "cost");
+  const metricValue = (row: { readonly costUsd: number; readonly tokens: number }) =>
+    metric() === "tokens" ? row.tokens : row.costUsd;
+  const formatMetricValue = (row: { readonly costUsd: number; readonly tokens: number }) =>
+    metric() === "tokens" ? formatUsageTokens(row.tokens) : formatUsageUsd(row.costUsd);
+  const formatProviderSummary = (row: UsageProviderRow) =>
+    metric() === "tokens"
+      ? `${formatUsageTokens(row.tokens)} (${row.records} turns)`
+      : `${formatUsageUsd(row.costUsd)} (${formatUsageTokens(row.tokens)})`;
 
   useSurfaceKeyContext("usage", () => ({
     active: isFocused(),
@@ -77,9 +93,8 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
     deriveUsageSummaryView({
       environmentId: envId() ?? FALLBACK_ENV_ID,
       summary: summary(),
-      resolution: usageInput().resolution ?? "day",
-      timeZone: usageInput().timeZone,
-      metric: tab() === "tokens" ? "tokens" : "cost",
+      window: usageInput(),
+      metric: metric(),
     }),
   );
 
@@ -123,15 +138,13 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
     }
   });
 
-  const maxProviderVal = createMemo(() => {
-    const list = byProvider();
-    return Math.max(0.0001, ...list.map((p) => (tab() === "tokens" ? p.tokens : p.costUsd)));
-  });
+  const maxProviderVal = createMemo(() =>
+    Math.max(0.0001, ...byProvider().map(metricValue)),
+  );
 
-  const maxActivityVal = createMemo(() => {
-    const list = activityRows();
-    return Math.max(0.0001, ...list.map((d) => (tab() === "tokens" ? d.tokens : d.costUsd)));
-  });
+  const maxActivityVal = createMemo(() =>
+    Math.max(0.0001, ...activityRows().map(metricValue)),
+  );
 
   // Full-window chronological sparkline series (oldest -> newest) inspired by `btop` / `bottom`
   const kpiSparkline = createMemo(() =>
@@ -180,13 +193,6 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
       cells: cells[i]!,
     }));
   });
-
-  const limitToneColor = (tone: LimitUsageTone) =>
-    tone === "error"
-      ? c().error
-      : tone === "warning"
-        ? c().warning
-        : ui.theme().semantic.success;
 
   return (
     <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>
@@ -280,7 +286,7 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
               }
             >
               {/* Stacked multi-color Token Composition bar on Tokens tab (btop style) */}
-              <Show when={tab() === "tokens"}>
+              <Show when={metric() === "tokens"}>
                 <RailBlock railColor={ui.theme().semantic.indigo}>
                   <text fg={c().text}>
                     <strong>Token Composition</strong>
@@ -316,29 +322,24 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
               {/* By Provider Chart */}
               <RailBlock railColor={c().accent}>
                 <text fg={c().text}>
-                  <strong>{tab() === "tokens" ? "Tokens by Provider" : "Spend by Provider"}</strong>
+                  <strong>{metric() === "tokens" ? "Tokens by Provider" : "Spend by Provider"}</strong>
                 </text>
                 <Show
                   when={byProvider().length > 0}
                   fallback={<text fg={c().textMuted}>No usage recorded in this window.</text>}
                 >
                   <For each={byProvider()}>
-                    {(row) => {
-                      const val = () => (tab() === "tokens" ? row.tokens : row.costUsd);
-                      return (
-                        <box flexDirection="row" justifyContent="space-between" width="100%">
-                          <box flexDirection="row" gap={1}>
-                            <text fg={c().text}>{row.provider.padEnd(13)}</text>
-                            <text fg={c().accent}>{renderFractionalBar(val() / maxProviderVal(), 24)}</text>
-                          </box>
-                          <text fg={c().textMuted}>
-                            {tab() === "tokens"
-                              ? `${formatUsageTokens(row.tokens)} (${row.records} turns)`
-                              : `${formatUsageUsd(row.costUsd)} (${formatUsageTokens(row.tokens)})`}
+                    {(row) => (
+                      <box flexDirection="row" justifyContent="space-between" width="100%">
+                        <box flexDirection="row" gap={1}>
+                          <text fg={c().text}>{row.provider.padEnd(13)}</text>
+                          <text fg={c().accent}>
+                            {renderFractionalBar(metricValue(row) / maxProviderVal(), 24)}
                           </text>
                         </box>
-                      );
-                    }}
+                        <text fg={c().textMuted}>{formatProviderSummary(row)}</text>
+                      </box>
+                    )}
                   </For>
                 </Show>
               </RailBlock>
@@ -356,20 +357,17 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
                   </Show>
                 </box>
                 <For each={activityRows()}>
-                  {(d) => {
-                    const val = () => (tab() === "tokens" ? d.tokens : d.costUsd);
-                    return (
-                      <box flexDirection="row" justifyContent="space-between" width="100%">
-                        <box flexDirection="row" gap={1}>
-                          <text fg={c().textMuted}>{d.label.padEnd(12)}</text>
-                          <text fg={ui.theme().semantic.info}>{renderFractionalBar(val() / maxActivityVal(), 26)}</text>
-                        </box>
-                        <text fg={c().text}>
-                          {tab() === "tokens" ? formatUsageTokens(d.tokens) : formatUsageUsd(d.costUsd)}
+                  {(d) => (
+                    <box flexDirection="row" justifyContent="space-between" width="100%">
+                      <box flexDirection="row" gap={1}>
+                        <text fg={c().textMuted}>{d.label.padEnd(12)}</text>
+                        <text fg={ui.theme().semantic.info}>
+                          {renderFractionalBar(metricValue(d) / maxActivityVal(), 26)}
                         </text>
                       </box>
-                    );
-                  }}
+                      <text fg={c().text}>{formatMetricValue(d)}</text>
+                    </box>
+                  )}
                 </For>
               </RailBlock>
 
@@ -411,14 +409,19 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
                     <box flexDirection="column" width="100%">
                       <box flexDirection="row" justifyContent="space-between" width="100%">
                         <text fg={c().text}>
-                          <strong>{truncateText(`${row.label} · ${row.windowLabel}`, 44)}</strong>
+                          <strong>
+                            {truncateText(
+                              row.windowLabel ? `${row.label} · ${row.windowLabel}` : row.label,
+                              44,
+                            )}
+                          </strong>
                         </text>
-                        <text fg={limitToneColor(row.tone)}>
-                          {`${ui.icons()[row.icon]} ${Math.round(row.usedPercent)}% used${row.resetsAt ? ` · resets ${formatRelativeTime(row.resetsAt)}` : ""}`}
+                        <text fg={toneColor(ui.theme(), row.tone)}>
+                          {`${ui.icons()[row.icon]} ${row.usedPercent}% used${row.resetsAt ? ` · resets ${formatRelativeTime(row.resetsAt)}` : ""}`}
                         </text>
                       </box>
                       <box flexDirection="row" justifyContent="space-between" width="100%">
-                        <text fg={limitToneColor(row.tone)}>
+                        <text fg={toneColor(ui.theme(), row.tone)}>
                           {renderFractionalBar(row.usedPercent / 100, 32)}
                         </text>
                         <text fg={c().textMuted}>{truncateText(row.subtitle, 28)}</text>
