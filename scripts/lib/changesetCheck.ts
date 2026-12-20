@@ -190,20 +190,10 @@ export function validateChangesetContent(
   let releaseCount = 0;
 
   for (const [key, value] of entries) {
-    if (key === "_") {
-      if (value != null && !isPlainRecord(value)) {
-        return {
-          file,
-          message: 'Frontmatter "_" metadata must be a YAML mapping when present.',
-        };
-      }
-      continue;
-    }
-
     if (!PUBLISHED_PACKAGES.has(key)) {
       return {
         file,
-        message: `Unknown or private package "${key}" in frontmatter. Use "t3pane".`,
+        message: `Unknown or unsupported frontmatter key "${key}". Use only "t3pane".`,
       };
     }
 
