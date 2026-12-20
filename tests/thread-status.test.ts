@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import type { SupervisorConnectionState } from "@t3tools/client-runtime/connection";
+import {
+  AVAILABLE_CONNECTION_STATE,
+  type SupervisorConnectionState,
+} from "@t3tools/client-runtime/connection";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import {
@@ -541,36 +544,84 @@ describe("resolveThreadStatusBadge", () => {
 
     const cases = [
       {
+        name: "AVAILABLE_CONNECTION_STATE -> Connecting",
+        state: AVAILABLE_CONNECTION_STATE,
+        expectedKind: "connecting" as const,
+        expectedLabel: "Connecting",
+        expectedIcon: UNICODE_ICONS.connecting,
+      },
+      {
+        name: "connecting attempt 1 -> Connecting",
         state: { phase: "connecting", attempt: 1, lastFailure: null } as unknown as SupervisorConnectionState,
         expectedKind: "connecting" as const,
         expectedLabel: "Connecting",
         expectedIcon: UNICODE_ICONS.connecting,
       },
       {
+        name: "connecting attempt > 1 -> Reconnecting",
+        state: { phase: "connecting", attempt: 2, lastFailure: null } as unknown as SupervisorConnectionState,
+        expectedKind: "reconnecting" as const,
+        expectedLabel: "Reconnecting",
+        expectedIcon: UNICODE_ICONS.reconnecting,
+      },
+      {
+        name: "backoff -> Reconnecting",
         state: { phase: "backoff", attempt: 2, lastFailure: null } as unknown as SupervisorConnectionState,
         expectedKind: "reconnecting" as const,
         expectedLabel: "Reconnecting",
         expectedIcon: UNICODE_ICONS.reconnecting,
       },
       {
+        name: "offline -> Offline",
         state: { phase: "offline", attempt: 0, lastFailure: null } as unknown as SupervisorConnectionState,
+        expectedKind: "offline" as const,
+        expectedLabel: "Offline",
+        expectedIcon: UNICODE_ICONS.offline,
+      },
+      {
+        name: "blocked error -> Offline",
+        state: {
+          phase: "blocked",
+          attempt: 1,
+          lastFailure: { reason: "authentication", message: "Denied", traceId: null },
+        } as unknown as SupervisorConnectionState,
+        expectedKind: "offline" as const,
+        expectedLabel: "Offline",
+        expectedIcon: UNICODE_ICONS.offline,
+      },
+      {
+        name: "blocked unsupported -> Offline",
+        state: {
+          phase: "blocked",
+          attempt: 1,
+          lastFailure: { reason: "unsupported", message: "Too old", traceId: null },
+        } as unknown as SupervisorConnectionState,
         expectedKind: "offline" as const,
         expectedLabel: "Offline",
         expectedIcon: UNICODE_ICONS.offline,
       },
     ];
 
+    const subagentCountOnlyWaiting = makeThreadShell({
+      id: ThreadId.make("thread-subagent-count-only"),
+      status: "completed",
+      activeRunId: null,
+      pendingBackgroundTasks: [],
+      runningSubagentCount: 1,
+    });
+
     for (const c of cases) {
       const context = buildThreadStatusContext(
         [
           { environmentId: ENV_LOCAL, thread: runningThread },
           { environmentId: ENV_LOCAL, thread: waitingThread },
+          { environmentId: ENV_LOCAL, thread: subagentCountOnlyWaiting },
           { environmentId: ENV_LOCAL, thread: idleThread },
         ],
         { connectionStatesByEnv: new Map([[ENV_LOCAL, c.state]]) },
       );
 
-      for (const activeOrWaiting of [runningThread, waitingThread]) {
+      for (const activeOrWaiting of [runningThread, waitingThread, subagentCountOnlyWaiting]) {
         const badge = resolveThreadStatusBadge(activeOrWaiting, UNICODE_ICONS, {
           environmentId: ENV_LOCAL,
           context,
@@ -613,9 +664,11 @@ describe("resolveThreadStatusBadge", () => {
         createdAt: DateTime.makeUnsafe(NOW_ISO),
       },
     });
+    const offlineState = { phase: "offline", attempt: 0, lastFailure: null } as unknown as SupervisorConnectionState;
+    const connectedState = { phase: "connected", attempt: 0, lastFailure: null } as unknown as SupervisorConnectionState;
     const offlineContext = buildThreadStatusContext(
       [{ environmentId: ENV_LOCAL, thread: approvalWhileOffline }],
-      { connectionPhasesByEnv: new Map([[ENV_LOCAL, "offline"]]) },
+      { connectionStatesByEnv: new Map([[ENV_LOCAL, offlineState]]) },
     );
     expect(
       resolveThreadStatusBadge(approvalWhileOffline, UNICODE_ICONS, {
@@ -624,6 +677,25 @@ describe("resolveThreadStatusBadge", () => {
         nowMs: NOW_MS,
       }).kind,
     ).toBe("approval");
+
+    // Root dynamic_tool_call is suppressed on thread badges just like auth_refresh
+    const dynamicToolThread = makeThreadShell({
+      status: "running",
+      activeRunId: RunId.make("run-live"),
+      activityRunStatus: "running",
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("req-dtc"),
+        kind: "dynamic_tool_call",
+        blocking: true,
+        createdAt: DateTime.makeUnsafe(NOW_ISO),
+      },
+    });
+    expect(
+      resolveThreadStatusBadge(dynamicToolThread, UNICODE_ICONS, {
+        environmentId: ENV_LOCAL,
+        nowMs: NOW_MS,
+      }).kind,
+    ).toBe("working");
 
     // Remote delegated work is ignored when the remote environment is disconnected
     const parentId = ThreadId.make("parent-local-conn");
@@ -645,9 +717,9 @@ describe("resolveThreadStatusBadge", () => {
         { environmentId: ENV_REMOTE, thread: remoteChild },
       ],
       {
-        connectionPhasesByEnv: new Map([
-          [ENV_LOCAL, "connected"],
-          [ENV_REMOTE, "offline"],
+        connectionStatesByEnv: new Map([
+          [ENV_LOCAL, connectedState],
+          [ENV_REMOTE, offlineState],
         ]),
       },
     );

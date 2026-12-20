@@ -1,4 +1,5 @@
 import {
+  AVAILABLE_CONNECTION_STATE,
   presentConnectionState,
   type EnvironmentConnectionPhase,
   type SupervisorConnectionState,
@@ -7,6 +8,7 @@ import { threadKey } from "@t3tools/client-runtime/state/entities";
 import {
   delegatedChildIsWorking,
   presentThreadShell,
+  resolveThreadConnectionStatus,
   threadFollowsConnection,
   threadRuntimeIsActive,
   type EnvironmentThreadShell,
@@ -84,13 +86,11 @@ export interface ThreadStatusContext {
 
 export interface BuildThreadStatusContextOptions {
   readonly connectionStatesByEnv?: ReadonlyMap<EnvironmentId, SupervisorConnectionState>;
-  readonly connectionPhasesByEnv?: ReadonlyMap<EnvironmentId, EnvironmentConnectionPhase>;
 }
 
 export interface ResolveThreadStatusOptions {
   readonly environmentId?: EnvironmentId;
   readonly context?: ThreadStatusContext;
-  readonly connectionPhase?: EnvironmentConnectionPhase;
   readonly nowMs?: number;
 }
 
@@ -144,7 +144,10 @@ function normalizeShellForPresentation(
     },
     latestRunId: thread.latestRunId ?? thread.activeRunId ?? null,
     activeRunId: thread.activeRunId ?? null,
-    pendingRuntimeRequest: thread.pendingRuntimeRequest ?? null,
+    pendingRuntimeRequest:
+      thread.pendingRuntimeRequest?.kind === "dynamic_tool_call"
+        ? null
+        : (thread.pendingRuntimeRequest ?? null),
     latestUserMessageAt: thread.latestUserMessageAt ?? null,
     hasActionableProposedPlan: thread.hasActionableProposedPlan ?? false,
     pendingBackgroundTasks: thread.pendingBackgroundTasks ?? [],
@@ -154,18 +157,6 @@ function normalizeShellForPresentation(
     settledOverride: thread.settledOverride ?? null,
     settledAt: thread.settledAt ?? null,
     deletedAt: thread.deletedAt ?? null,
-  };
-}
-
-function stripNonApprovalRequestForRollup(
-  thread: OrchestrationV2ThreadShell,
-): OrchestrationV2ThreadShell {
-  if (thread.pendingRuntimeRequest?.kind !== "dynamic_tool_call") {
-    return thread;
-  }
-  return {
-    ...thread,
-    pendingRuntimeRequest: null,
   };
 }
 
@@ -184,12 +175,12 @@ export function buildThreadStatusContext(
   const connectionPhases = new Map<EnvironmentId, EnvironmentConnectionPhase>();
   if (options?.connectionStatesByEnv) {
     for (const [envId, state] of options.connectionStatesByEnv) {
-      connectionPhases.set(envId, presentConnectionState(state).phase);
-    }
-  }
-  if (options?.connectionPhasesByEnv) {
-    for (const [envId, phase] of options.connectionPhasesByEnv) {
-      connectionPhases.set(envId, phase);
+      // Matches presentation.ts: the supervisor never publishes AVAILABLE_CONNECTION_STATE;
+      // an enabled environment starts out connecting rather than offline.
+      connectionPhases.set(
+        envId,
+        state === AVAILABLE_CONNECTION_STATE ? "connecting" : presentConnectionState(state).phase,
+      );
     }
   }
 
@@ -206,9 +197,7 @@ export function buildThreadStatusContext(
 
   for (const entry of entries) {
     if (entry.thread.deletedAt != null || entry.thread.archivedAt != null) continue;
-    const normalized = stripNonApprovalRequestForRollup(
-      normalizeShellForPresentation(entry.thread),
-    );
+    const normalized = normalizeShellForPresentation(entry.thread);
     const list = byEnv.get(entry.environmentId);
     if (list) list.push(normalized);
     else byEnv.set(entry.environmentId, [normalized]);
@@ -286,7 +275,7 @@ export function buildThreadStatusContext(
  */
 export function presentThreadForStatus(
   thread: OrchestrationV2ThreadShell,
-  options?: Pick<ResolveThreadStatusOptions, "environmentId" | "context" | "connectionPhase">,
+  options?: Pick<ResolveThreadStatusOptions, "environmentId" | "context">,
 ): EnvironmentThreadShell {
   const environmentId = options?.environmentId ?? DEFAULT_ENV_ID;
   const normalized = normalizeShellForPresentation(thread);
@@ -300,28 +289,28 @@ export function presentThreadForStatus(
     shell.runtime?.status === "failed";
   // Safety net for shells reporting runningSubagentCount > 0 without pendingBackgroundTasks
   // when the parent thread itself is neither actively running nor failed.
-  const runtime =
-    !ownState && (normalized.runningSubagentCount ?? 0) > 0
-      ? {
-          status: "idle" as const,
-          activeRunId: normalized.activeRunId,
-          providerInstanceId: normalized.providerInstanceId,
-          providerName: null,
-          lastError: normalized.lastError ?? null,
-          lastErrorClass: normalized.lastErrorClass ?? null,
-          lastErrorCode: normalized.lastErrorCode ?? null,
-          usageLimitResetAt: normalized.usageLimitResetAt ?? null,
-          updatedAt: shell.updatedAt,
-        }
-      : shell.runtime;
-  const connectionPhase =
-    options?.connectionPhase ?? options?.context?.connectionPhases?.get(environmentId);
+  const syntheticWaiting = !ownState && (normalized.runningSubagentCount ?? 0) > 0;
+  const runtime = syntheticWaiting
+    ? {
+        status: "idle" as const,
+        activeRunId: normalized.activeRunId,
+        providerInstanceId: normalized.providerInstanceId,
+        providerName: null,
+        lastError: normalized.lastError ?? null,
+        lastErrorClass: normalized.lastErrorClass ?? null,
+        lastErrorCode: normalized.lastErrorCode ?? null,
+        usageLimitResetAt: normalized.usageLimitResetAt ?? null,
+        updatedAt: shell.updatedAt,
+      }
+    : shell.runtime;
+  const connectionPhase = options?.context?.connectionPhases?.get(environmentId);
   const followsConnection =
     connectionPhase !== undefined &&
-    threadFollowsConnection({
+    (threadFollowsConnection({
       runtime,
       pendingBackgroundTasks: shell.pendingBackgroundTasks,
-    });
+    }) ||
+      syntheticWaiting);
   return {
     ...shell,
     runtime,
@@ -353,8 +342,20 @@ export function resolveThreadStatusKind(
       return "preparing";
     case "working":
       return shell.goal?.status === "active" ? "goal" : "working";
-    case "waiting":
+    case "waiting": {
+      if (
+        shell.connectionPhase !== undefined &&
+        (shell.runningSubagentCount ?? 0) > 0 &&
+        shell.pendingBackgroundTasks.length === 0
+      ) {
+        const fallbackConn = resolveThreadConnectionStatus({
+          ...shell,
+          pendingBackgroundTasks: [{ taskId: "", kind: "subagent" }],
+        });
+        if (fallbackConn !== null) return fallbackConn;
+      }
       return "waiting";
+    }
     case "limited":
       return "limited";
     case "failed":
@@ -465,6 +466,11 @@ export function resolveThreadStatusBadge(
   return formatThreadStatusBadge(kind, icons);
 }
 
+/** Whether a status kind represents an environment connection phase (`connecting`, `reconnecting`, `offline`). */
+export function isThreadStatusConnectionPhase(kind: ThreadStatusKind): boolean {
+  return kind === "connecting" || kind === "reconnecting" || kind === "offline";
+}
+
 /** Whether a status kind represents an actively spinning turn. */
 export function isThreadStatusSpinning(kind: ThreadStatusKind): boolean {
   return kind === "working" || kind === "goal" || kind === "preparing";
@@ -488,9 +494,7 @@ export function shouldShowSidebarStatusLabel(
     badge.urgent ||
     isThreadStatusSpinning(badge.kind) ||
     badge.kind === "waiting" ||
-    badge.kind === "connecting" ||
-    badge.kind === "reconnecting" ||
-    badge.kind === "offline"
+    isThreadStatusConnectionPhase(badge.kind)
   );
 }
 
@@ -514,9 +518,7 @@ export function isThreadActiveTriage(
   return (
     isThreadWorking(shell) ||
     kind === "waiting" ||
-    kind === "connecting" ||
-    kind === "reconnecting" ||
-    kind === "offline" ||
+    isThreadStatusConnectionPhase(kind) ||
     kind === "approval" ||
     kind === "input" ||
     kind === "action" ||

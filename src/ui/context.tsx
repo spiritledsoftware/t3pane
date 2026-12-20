@@ -3,6 +3,7 @@ import type { SupervisorConnectionState } from "@t3tools/client-runtime/connecti
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentShellState } from "@t3tools/client-runtime/state/shell";
 import {
   CommandId,
   MessageId,
@@ -69,7 +70,11 @@ import {
   resolveSnoozeActionState,
   resolveThreadPullRequestSummary,
 } from "../state/sidebarThreads.ts";
-import { createOscTrackerState, stepOscTracker } from "../state/oscStatus.ts";
+import {
+  createOscTrackerState,
+  formatThreadOscTitle,
+  stepOscTrackerBatch,
+} from "../state/oscStatus.ts";
 import {
   buildThreadStatusContext,
   isThreadSettled,
@@ -273,6 +278,14 @@ export const T3UiProvider: ParentComponent<{
   const shellSnapshotsByEnv = useDynamicAtom<ReadonlyMap<EnvironmentId, OrchestrationV2ShellSnapshot>>(
     runtime.registry,
     () => runtime.atoms.allShellSnapshotsAtom ?? null,
+    new Map(),
+  );
+
+  const shellSnapshotStatusesByEnv = useDynamicAtom<
+    ReadonlyMap<EnvironmentId, EnvironmentShellState["status"]>
+  >(
+    runtime.registry,
+    () => runtime.atoms.allShellSnapshotStatusesAtom ?? null,
     new Map(),
   );
 
@@ -583,8 +596,7 @@ export const T3UiProvider: ParentComponent<{
     });
   };
 
-  // Dynamic OSC 2 pane titles + OSC 9/777 approval & completion notifications
-  let oscTrackerState = createOscTrackerState();
+  // Per-pane OSC 2 titles (derived from this pane's active or pinned thread)
   let lastEmittedTitle = "";
   createEffect(() => {
     const tty = props.surface.tty;
@@ -602,12 +614,11 @@ export const T3UiProvider: ParentComponent<{
     const pinnedThreadId = props.surface.params?.threadId;
     const isPinnedThreadPane =
       props.surface.kind === "thread" && Boolean(pinnedEnvId && pinnedThreadId);
-    const active = activeThreadShell();
     const target = isPinnedThreadPane
       ? (allThreads().find(
           (t) => t.environmentId === pinnedEnvId && t.thread.id === pinnedThreadId,
         ) ?? null)
-      : active;
+      : activeThreadShell();
     const presented = target
       ? presentThreadForStatus(target.thread, {
           environmentId: target.environmentId,
@@ -615,40 +626,57 @@ export const T3UiProvider: ParentComponent<{
         })
       : null;
 
-    const result = stepOscTracker({
+    const nextTitle = formatThreadOscTitle(presented, props.surface.title, snoozeWakeClock());
+    if (nextTitle !== lastEmittedTitle) {
+      lastEmittedTitle = nextTitle;
+      tty.writeRaw(buildOscTitle(nextTitle));
+    }
+  });
+
+  // Single-owner OSC 9/777 desktop notifications across all listed threads.
+  // Only the primary thread or single-shell surface owns notifications so secondary,
+  // pinned, and subagent split panes never double-fire.
+  const isNotificationOwner =
+    props.surface.primary &&
+    (props.surface.kind === "single-shell" || props.surface.kind === "thread");
+  let oscTrackerState = createOscTrackerState();
+  createEffect(() => {
+    if (!isNotificationOwner) return;
+    const tty = props.surface.tty;
+    if (!tty) return;
+
+    const statuses = shellSnapshotStatusesByEnv();
+    const liveEnvironmentIds = new Set<string>();
+    for (const envId of shellSnapshotsByEnv().keys()) {
+      const status = statuses.get(envId);
+      if (status === undefined || status === "live") {
+        liveEnvironmentIds.add(envId);
+      }
+    }
+    if (liveEnvironmentIds.size === 0) return;
+
+    const livePresentedThreads = presentedListedThreads()
+      .filter((entry) => liveEnvironmentIds.has(entry.item.environmentId))
+      .map((entry) => entry.presented);
+
+    const result = stepOscTrackerBatch({
       state: oscTrackerState,
-      thread: presented,
-      fallbackTitle: props.surface.title,
+      threads: livePresentedThreads,
       nowMs: snoozeWakeClock(),
+      pruneEnvironmentIds: liveEnvironmentIds,
     });
     oscTrackerState = result.nextState;
 
-    if (result.title !== lastEmittedTitle) {
-      lastEmittedTitle = result.title;
-      tty.writeRaw(buildOscTitle(result.title));
-    }
-
-    // In native split-pane mode each pane mounts its own T3UiProvider. Only emit desktop
-    // notifications from single-shell, the primary thread pane, or a pinned secondary
-    // thread pane showing a different thread than the primary pane.
-    const sameAsActive =
-      isPinnedThreadPane &&
-      active !== null &&
-      active.environmentId === pinnedEnvId &&
-      active.thread.id === pinnedThreadId;
-    const canEmitNotification =
-      props.surface.kind === "single-shell" ||
-      props.surface.primary ||
-      (isPinnedThreadPane && !sameAsActive);
-
-    if (canEmitNotification && result.notification) {
+    if (result.notifications.length > 0) {
       const useOsc777 = Boolean(tty.env.GHOSTTY_RESOURCES_DIR || tty.env.VTE_VERSION);
-      tty.writeRaw(
-        buildOscNotification(result.notification.message, {
-          title: "t3pane",
-          useOsc777,
-        }),
-      );
+      for (const notification of result.notifications) {
+        tty.writeRaw(
+          buildOscNotification(notification.message, {
+            title: "t3pane",
+            useOsc777,
+          }),
+        );
+      }
     }
   });
 

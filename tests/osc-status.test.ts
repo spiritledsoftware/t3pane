@@ -19,13 +19,17 @@ import { createAppState } from "../src/state/appState.ts";
 import {
   createOscTrackerState,
   deriveThreadOscStatus,
+  formatThreadOscTitle,
   stepOscTracker,
+  stepOscTrackerBatch,
 } from "../src/state/oscStatus.ts";
 import {
   buildThreadStatusContext,
   presentThreadForStatus,
+  resolveThreadStatusBadge,
 } from "../src/state/threadStatus.ts";
 import { mountSurface } from "../src/ui/mountSurface.tsx";
+import { UNICODE_ICONS } from "../src/ui/theme/icons.ts";
 
 const ENV_LOCAL = EnvironmentId.make("env-local");
 const NOW_ISO = "2026-12-20T12:00:00.000Z";
@@ -92,7 +96,7 @@ function makeThreadShell(
   };
 }
 
-describe("deriveThreadOscStatus & stepOscTracker", () => {
+describe("deriveThreadOscStatus, stepOscTracker & stepOscTrackerBatch", () => {
   test("does not fire a bogus Turn completed notification when switching from a running thread to an idle or already-done thread", () => {
     const runningThread = presentThreadForStatus(
       makeThreadShell({
@@ -252,96 +256,174 @@ describe("deriveThreadOscStatus & stepOscTracker", () => {
     });
   });
 
-  test("excludes auth_refresh and dynamic_tool_call from Approval needed titles and notifications", () => {
+  test("suppresses notifications on first sighting for pending approval/input, notifies back-to-back request IDs, and notifies completion once answered", () => {
+    const id = ThreadId.make("thread-approvals");
+    const approval1 = presentThreadForStatus(
+      makeThreadShell({
+        id,
+        title: "Deploy prod",
+        status: "running",
+        activeRunId: RunId.make("run-1"),
+        activityRunStatus: "running",
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("req-1"),
+          kind: "command",
+          blocking: true,
+          createdAt: DateTime.makeUnsafe(NOW_ISO),
+        },
+      }),
+      { environmentId: ENV_LOCAL },
+    );
+    const approval2 = presentThreadForStatus(
+      makeThreadShell({
+        id,
+        title: "Deploy prod",
+        status: "running",
+        activeRunId: RunId.make("run-1"),
+        activityRunStatus: "running",
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("req-2"),
+          kind: "command",
+          blocking: true,
+          createdAt: DateTime.makeUnsafe(NOW_ISO),
+        },
+      }),
+      { environmentId: ENV_LOCAL },
+    );
+    const done = presentThreadForStatus(
+      makeThreadShell({
+        id,
+        title: "Deploy prod",
+        status: "completed",
+        activeRunId: null,
+        pendingRuntimeRequest: null,
+      }),
+      { environmentId: ENV_LOCAL },
+    );
+
+    let state = createOscTrackerState();
+
+    // First sighting of pending approval establishes baseline without notifying, while showing title
+    const r1 = stepOscTracker({ state, thread: approval1, fallbackTitle: "Thread", nowMs: NOW_MS });
+    state = r1.nextState;
+    expect(r1.title).toBe("? Approval needed — Deploy prod · t3pane");
+    expect(r1.notification).toBeNull();
+
+    // Same request ID on next tick: still no notification
+    const r1Dup = stepOscTracker({ state, thread: approval1, fallbackTitle: "Thread", nowMs: NOW_MS });
+    state = r1Dup.nextState;
+    expect(r1Dup.notification).toBeNull();
+
+    // Back-to-back approval with a NEW request ID notifies!
+    const r2 = stepOscTracker({ state, thread: approval2, fallbackTitle: "Thread", nowMs: NOW_MS });
+    state = r2.nextState;
+    expect(r2.notification).toEqual({
+      kind: "approval",
+      message: "Approval needed: Deploy prod",
+    });
+
+    // Answering the approval and completing notifies Turn completed (inProgress preserved from baseline)
+    const r3 = stepOscTracker({ state, thread: done, fallbackTitle: "Thread", nowMs: NOW_MS });
+    expect(r3.notification).toEqual({
+      kind: "completed",
+      message: "Turn completed: Deploy prod",
+    });
+  });
+
+  test("excludes auth_refresh and dynamic_tool_call (root and subagent) from Approval needed badges, titles, and notifications", () => {
     for (const kind of ["auth_refresh", "dynamic_tool_call"] as const) {
-      const thread = presentThreadForStatus(
-        makeThreadShell({
-          title: "Background auth",
-          status: "running",
-          activeRunId: RunId.make("run-1"),
-          activityRunStatus: "running",
-          pendingRuntimeRequest: {
-            id: RuntimeRequestId.make(`req-${kind}`),
-            kind,
-            blocking: true,
-            createdAt: DateTime.makeUnsafe(NOW_ISO),
-          },
-        }),
-        { environmentId: ENV_LOCAL },
-      );
+      const raw = makeThreadShell({
+        title: "Background auth",
+        status: "running",
+        activeRunId: RunId.make("run-1"),
+        activityRunStatus: "running",
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make(`req-${kind}`),
+          kind,
+          blocking: true,
+          createdAt: DateTime.makeUnsafe(NOW_ISO),
+        },
+      });
+      const thread = presentThreadForStatus(raw, { environmentId: ENV_LOCAL });
+
+      expect(resolveThreadStatusBadge(raw, UNICODE_ICONS, { environmentId: ENV_LOCAL, nowMs: NOW_MS }).kind).toBe("working");
 
       const status = deriveThreadOscStatus(thread, NOW_MS);
       expect(status.approvalNeeded).toBe(false);
       expect(status.running).toBe(true);
 
-      const res = stepOscTracker({
-        state: createOscTrackerState(),
-        thread,
-        fallbackTitle: "Thread",
-        nowMs: NOW_MS,
-      });
+      let state = createOscTrackerState();
+      // Prime as idle, then transition to running + request
+      const idle = presentThreadForStatus(
+        makeThreadShell({ title: "Background auth", status: "completed" }),
+        { environmentId: ENV_LOCAL },
+      );
+      state = stepOscTracker({ state, thread: idle, fallbackTitle: "Thread", nowMs: NOW_MS }).nextState;
+      const res = stepOscTracker({ state, thread, fallbackTitle: "Thread", nowMs: NOW_MS });
       expect(res.title).toBe("⠋ Background auth — t3pane");
       expect(res.notification).toBeNull();
     }
 
-    // Subagent dynamic_tool_call also does not roll up as an approval
-    const parentId = ThreadId.make("parent-dtc");
-    const childId = ThreadId.make("child-dtc");
-    const parent = makeThreadShell({
-      id: parentId,
-      title: "Coordinator",
-      status: "completed",
-      pendingBackgroundTasks: [{ taskId: "sub-dtc", kind: "subagent", childThreadId: childId }],
-      runningSubagentCount: 1,
-    });
-    const child = makeThreadShell({
-      id: childId,
-      creationSource: "mcp",
-      status: "running",
-      activeRunId: RunId.make("run-child"),
-      activityRunStatus: "running",
-      lineage: {
-        parentThreadId: parentId,
-        relationshipToParent: "subagent",
-        rootThreadId: parentId,
-      },
-      pendingRuntimeRequest: {
-        id: RuntimeRequestId.make("req-child-dtc"),
-        kind: "dynamic_tool_call",
-        blocking: true,
-        createdAt: DateTime.makeUnsafe(NOW_ISO),
-      },
-    });
-    const ctx = buildThreadStatusContext([
-      { environmentId: ENV_LOCAL, thread: parent },
-      { environmentId: ENV_LOCAL, thread: child },
-    ]);
-    const presentedParent = presentThreadForStatus(parent, {
-      environmentId: ENV_LOCAL,
-      context: ctx,
-    });
-    const res = stepOscTracker({
-      state: createOscTrackerState(),
-      thread: presentedParent,
-      fallbackTitle: "Thread",
-      nowMs: NOW_MS,
-    });
-    expect(res.status?.approvalNeeded).toBe(false);
-    expect(res.title).toBe("Coordinator — t3pane");
-    expect(res.notification).toBeNull();
+    // Subagent auth_refresh and dynamic_tool_call also do not roll up as approvals
+    for (const childKind of ["auth_refresh", "dynamic_tool_call"] as const) {
+      const parentId = ThreadId.make(`parent-${childKind}`);
+      const childId = ThreadId.make(`child-${childKind}`);
+      const parent = makeThreadShell({
+        id: parentId,
+        title: "Coordinator",
+        status: "completed",
+        pendingBackgroundTasks: [{ taskId: "sub-1", kind: "subagent", childThreadId: childId }],
+        runningSubagentCount: 1,
+      });
+      const child = makeThreadShell({
+        id: childId,
+        creationSource: "mcp",
+        status: "running",
+        activeRunId: RunId.make("run-child"),
+        activityRunStatus: "running",
+        lineage: {
+          parentThreadId: parentId,
+          relationshipToParent: "subagent",
+          rootThreadId: parentId,
+        },
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make(`req-child-${childKind}`),
+          kind: childKind,
+          blocking: true,
+          createdAt: DateTime.makeUnsafe(NOW_ISO),
+        },
+      });
+      const ctx = buildThreadStatusContext([
+        { environmentId: ENV_LOCAL, thread: parent },
+        { environmentId: ENV_LOCAL, thread: child },
+      ]);
+      const presentedParent = presentThreadForStatus(parent, {
+        environmentId: ENV_LOCAL,
+        context: ctx,
+      });
+      const res = stepOscTracker({
+        state: createOscTrackerState(),
+        thread: presentedParent,
+        fallbackTitle: "Thread",
+        nowMs: NOW_MS,
+      });
+      expect(res.status?.approvalNeeded).toBe(false);
+      expect(res.title).toBe("Coordinator — t3pane");
+      expect(res.notification).toBeNull();
+    }
   });
 
-  test("triggers Approval/Input needed titles and notifications for rolled-up subagent requests and needsUserAction waits", () => {
+  test("triggers Approval/Input needed titles and notifications for rolled-up subagent approval, rolled-up subagent user_input, and needsUserAction waits", () => {
     const parentId = ThreadId.make("parent-rollup");
     const childId = ThreadId.make("child-rollup");
-    const parent = makeThreadShell({
+    const baseParent = makeThreadShell({
       id: parentId,
       title: "Deploy service",
       status: "completed",
       pendingBackgroundTasks: [{ taskId: "sub-1", kind: "subagent", childThreadId: childId }],
       runningSubagentCount: 1,
     });
-    const childApproval = makeThreadShell({
+    const childRunning = makeThreadShell({
       id: childId,
       creationSource: "mcp",
       status: "running",
@@ -352,6 +434,9 @@ describe("deriveThreadOscStatus & stepOscTracker", () => {
         relationshipToParent: "subagent",
         rootThreadId: parentId,
       },
+    });
+    const childApproval = makeThreadShell({
+      ...childRunning,
       pendingRuntimeRequest: {
         id: RuntimeRequestId.make("req-sub-approval"),
         kind: "command",
@@ -359,17 +444,39 @@ describe("deriveThreadOscStatus & stepOscTracker", () => {
         createdAt: DateTime.makeUnsafe(NOW_ISO),
       },
     });
+    const childUserInput = makeThreadShell({
+      ...childRunning,
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("req-sub-input"),
+        kind: "user_input",
+        blocking: true,
+        userOnly: true,
+        createdAt: DateTime.makeUnsafe(NOW_ISO),
+      },
+    });
 
+    // Baseline: parent waiting on running child (no pending request yet)
+    const baselineCtx = buildThreadStatusContext([
+      { environmentId: ENV_LOCAL, thread: baseParent },
+      { environmentId: ENV_LOCAL, thread: childRunning },
+    ]);
+    let state = createOscTrackerState();
+    state = stepOscTracker({
+      state,
+      thread: presentThreadForStatus(baseParent, { environmentId: ENV_LOCAL, context: baselineCtx }),
+      fallbackTitle: "Thread",
+      nowMs: NOW_MS,
+    }).nextState;
+
+    // Transition to rolled-up subagent approval
     const approvalCtx = buildThreadStatusContext([
-      { environmentId: ENV_LOCAL, thread: parent },
+      { environmentId: ENV_LOCAL, thread: baseParent },
       { environmentId: ENV_LOCAL, thread: childApproval },
     ]);
-    const presentedApproval = presentThreadForStatus(parent, {
+    const presentedApproval = presentThreadForStatus(baseParent, {
       environmentId: ENV_LOCAL,
       context: approvalCtx,
     });
-
-    let state = createOscTrackerState();
     const r1 = stepOscTracker({
       state,
       thread: presentedApproval,
@@ -384,18 +491,51 @@ describe("deriveThreadOscStatus & stepOscTracker", () => {
     });
 
     // Deduplicates repeated snapshots for the same pending approval
-    const r2 = stepOscTracker({
+    const r1Dup = stepOscTracker({
       state,
       thread: presentedApproval,
       fallbackTitle: "Thread",
       nowMs: NOW_MS,
     });
-    expect(r2.notification).toBeNull();
+    expect(r1Dup.notification).toBeNull();
 
-    // needsUserAction background wait triggers Input needed
-    const userActionThread = presentThreadForStatus(
+    // Transition to rolled-up subagent user_input
+    const inputCtx = buildThreadStatusContext([
+      { environmentId: ENV_LOCAL, thread: baseParent },
+      { environmentId: ENV_LOCAL, thread: childUserInput },
+    ]);
+    const presentedInput = presentThreadForStatus(baseParent, {
+      environmentId: ENV_LOCAL,
+      context: inputCtx,
+    });
+    const r2 = stepOscTracker({
+      state,
+      thread: presentedInput,
+      fallbackTitle: "Thread",
+      nowMs: NOW_MS,
+    });
+    state = r2.nextState;
+    expect(r2.title).toBe("? Input needed — Deploy service · t3pane");
+    expect(r2.notification).toEqual({
+      kind: "input",
+      message: "Input needed: Deploy service",
+    });
+
+    // needsUserAction background wait triggers Input needed on transition
+    const oauthId = ThreadId.make("thread-user-action");
+    const oauthRunning = presentThreadForStatus(
       makeThreadShell({
-        id: ThreadId.make("thread-user-action"),
+        id: oauthId,
+        title: "Complete OAuth",
+        status: "running",
+        activeRunId: RunId.make("run-oauth"),
+        activityRunStatus: "running",
+      }),
+      { environmentId: ENV_LOCAL },
+    );
+    const oauthAction = presentThreadForStatus(
+      makeThreadShell({
+        id: oauthId,
         title: "Complete OAuth",
         status: "completed",
         pendingBackgroundTasks: [
@@ -404,12 +544,8 @@ describe("deriveThreadOscStatus & stepOscTracker", () => {
       }),
       { environmentId: ENV_LOCAL },
     );
-    const r3 = stepOscTracker({
-      state,
-      thread: userActionThread,
-      fallbackTitle: "Thread",
-      nowMs: NOW_MS,
-    });
+    state = stepOscTracker({ state, thread: oauthRunning, fallbackTitle: "Thread", nowMs: NOW_MS }).nextState;
+    const r3 = stepOscTracker({ state, thread: oauthAction, fallbackTitle: "Thread", nowMs: NOW_MS });
     expect(r3.title).toBe("? Input needed — Complete OAuth · t3pane");
     expect(r3.notification).toEqual({
       kind: "input",
@@ -417,7 +553,7 @@ describe("deriveThreadOscStatus & stepOscTracker", () => {
     });
   });
 
-  test("suppresses unread checkmark titles and Turn completed notifications on unvisited, interrupted, cancelled, quiet, snoozed, and background-waiting threads", () => {
+  test("suppresses unread checkmark titles and Turn completed notifications on unvisited, interrupted, cancelled, stop-requested, quiet, snoozed, and background-waiting threads", () => {
     const cases: Array<{
       readonly name: string;
       readonly overrides: Partial<OrchestrationV2ThreadShell>;
@@ -425,6 +561,7 @@ describe("deriveThreadOscStatus & stepOscTracker", () => {
       { name: "unvisited", overrides: { status: "completed", lastVisitedAt: null } },
       { name: "interrupted", overrides: { status: "interrupted" } },
       { name: "cancelled", overrides: { status: "cancelled" } },
+      { name: "stop-requested", overrides: { status: "completed", latestRunStopRequested: true } },
       { name: "quiet", overrides: { status: "completed", latestRunQuiet: true } },
       {
         name: "snoozed",
@@ -473,10 +610,76 @@ describe("deriveThreadOscStatus & stepOscTracker", () => {
       expect(res.notification).toBeNull();
     }
   });
+
+  test("stepOscTrackerBatch notifies immediately when an unselected background thread transitions Working -> Waiting -> Done and avoids duplicates on switch", () => {
+    const fgId = ThreadId.make("thread-fg");
+    const bgId = ThreadId.make("thread-bg");
+    const fgIdle = presentThreadForStatus(
+      makeThreadShell({
+        id: fgId,
+        title: "Foreground",
+        status: "completed",
+        lastVisitedAt: DateTime.makeUnsafe("2026-12-20T11:50:00.000Z"),
+      }),
+      { environmentId: ENV_LOCAL },
+    );
+    const bgWorking = presentThreadForStatus(
+      makeThreadShell({
+        id: bgId,
+        title: "Background job",
+        status: "running",
+        activeRunId: RunId.make("run-bg"),
+        activityRunStatus: "running",
+      }),
+      { environmentId: ENV_LOCAL },
+    );
+    const bgWaiting = presentThreadForStatus(
+      makeThreadShell({
+        id: bgId,
+        title: "Background job",
+        status: "completed",
+        activeRunId: null,
+        pendingBackgroundTasks: [{ taskId: "sub-bg", kind: "subagent" }],
+        runningSubagentCount: 1,
+      }),
+      { environmentId: ENV_LOCAL },
+    );
+    const bgDone = presentThreadForStatus(
+      makeThreadShell({
+        id: bgId,
+        title: "Background job",
+        status: "completed",
+        activeRunId: null,
+        pendingBackgroundTasks: [],
+        runningSubagentCount: 0,
+      }),
+      { environmentId: ENV_LOCAL },
+    );
+
+    let state = createOscTrackerState();
+    const b1 = stepOscTrackerBatch({ state, threads: [fgIdle, bgWorking], nowMs: NOW_MS });
+    state = b1.nextState;
+    expect(b1.notifications).toEqual([]);
+
+    const b2 = stepOscTrackerBatch({ state, threads: [fgIdle, bgWaiting], nowMs: NOW_MS });
+    state = b2.nextState;
+    expect(b2.notifications).toEqual([]);
+
+    const b3 = stepOscTrackerBatch({ state, threads: [fgIdle, bgDone], nowMs: NOW_MS });
+    state = b3.nextState;
+    expect(b3.notifications).toEqual([
+      { kind: "completed", message: "Turn completed: Background job" },
+    ]);
+
+    // Switching focus to bgDone afterward produces ✓ title and zero duplicate notifications
+    expect(formatThreadOscTitle(bgDone, "Thread", NOW_MS)).toBe("✓ Background job — t3pane");
+    const b4 = stepOscTrackerBatch({ state, threads: [fgIdle, bgDone], nowMs: NOW_MS });
+    expect(b4.notifications).toEqual([]);
+  });
 });
 
 describe("T3UiProvider OSC emission integration", () => {
-  test("tracks OSC notifications per thread on thread switch and does not double-fire on secondary panes", async () => {
+  test("notifies once from primary pane across all listed threads, suppresses thread-switch false positives, and emits zero duplicate notifications on secondary/pinned panes", async () => {
     const registry = AtomRegistry.make();
     const projectId = ProjectId.make("proj-1");
     const runningId = ThreadId.make("thread-running-osc");
@@ -515,6 +718,7 @@ describe("T3UiProvider OSC emission integration", () => {
         ],
       ]),
     );
+    const snapshotStatusesAtom = Atom.make(new Map([[ENV_LOCAL, "live" as const]]));
 
     const stubRuntime = {
       discovered: null,
@@ -523,6 +727,7 @@ describe("T3UiProvider OSC emission integration", () => {
       atoms: {
         catalog: { catalogValueAtom: catalogAtom },
         allShellSnapshotsAtom: snapshotsAtom,
+        allShellSnapshotStatusesAtom: snapshotStatusesAtom,
         allServerConfigsAtom: Atom.make(new Map()),
         allConnectionStatesAtom: Atom.make(new Map()),
         server: { configValueAtom: () => Atom.make(null) },
@@ -554,41 +759,75 @@ describe("T3UiProvider OSC emission integration", () => {
       onQuit: async () => {},
     });
 
-    const rawWrites: string[] = [];
+    const primaryWrites: string[] = [];
+    const secondaryWrites: string[] = [];
     const fakeSocket = {
       destroyed: false,
       writable: true,
       write: () => true,
     } as unknown as net.Socket;
-    const tty = await createSocketRenderer(fakeSocket, {
-      surfaceId: "thread",
+
+    const primaryTty = await createSocketRenderer(fakeSocket, {
+      surfaceId: "thread-primary",
       cols: 60,
       rows: 20,
       pid: process.pid,
       env: {},
     });
-    const trackedTty = {
-      ...tty,
+    const secondaryTty = await createSocketRenderer(fakeSocket, {
+      surfaceId: "thread-pinned",
+      cols: 60,
+      rows: 20,
+      pid: process.pid,
+      env: {},
+    });
+
+    const trackedPrimaryTty = {
+      ...primaryTty,
       writeRaw(data: string | Buffer) {
-        rawWrites.push(typeof data === "string" ? data : data.toString("utf8"));
-        tty.writeRaw(data);
+        primaryWrites.push(typeof data === "string" ? data : data.toString("utf8"));
+        primaryTty.writeRaw(data);
+      },
+    };
+    const trackedSecondaryTty = {
+      ...secondaryTty,
+      writeRaw(data: string | Buffer) {
+        secondaryWrites.push(typeof data === "string" ? data : data.toString("utf8"));
+        secondaryTty.writeRaw(data);
       },
     };
 
-    const surface: SurfaceRecord = {
-      id: "thread",
+    const primarySurface: SurfaceRecord = {
+      id: "thread-primary",
       kind: "thread",
       primary: true,
       floating: false,
       params: {},
       paneId: null,
       socket: null,
-      tty: trackedTty,
+      tty: trackedPrimaryTty,
       title: "Thread",
+    };
+    const secondaryPinnedSurface: SurfaceRecord = {
+      id: "thread-pinned",
+      kind: "thread",
+      primary: false,
+      floating: false,
+      params: { environmentId: ENV_LOCAL, threadId: runningId },
+      paneId: null,
+      socket: null,
+      tty: trackedSecondaryTty,
+      title: "Pinned Thread",
     };
 
     try {
-      await mountSurface(tty.renderer, surface, {
+      await mountSurface(primaryTty.renderer, primarySurface, {
+        runtime: stubRuntime,
+        appState,
+        mux,
+        surfaceManager,
+      });
+      await mountSurface(secondaryTty.renderer, secondaryPinnedSurface, {
         runtime: stubRuntime,
         appState,
         mux,
@@ -596,16 +835,53 @@ describe("T3UiProvider OSC emission integration", () => {
       });
       await Bun.sleep(100);
 
-      expect(rawWrites.some((w) => w.includes("⠋ Active build — t3pane"))).toBe(true);
+      expect(primaryWrites.some((w) => w.includes("⠋ Active build — t3pane"))).toBe(true);
+      expect(secondaryWrites.some((w) => w.includes("⠋ Active build — t3pane"))).toBe(true);
 
-      // Switch from running thread to idle thread: must update title without firing Turn completed
+      // Switch primary pane from running thread to idle thread: updates title, zero Turn completed
       appState.selectThread(ENV_LOCAL, idleId, false);
       await Bun.sleep(100);
 
-      expect(rawWrites.some((w) => w.includes("Idle notes — t3pane"))).toBe(true);
-      expect(rawWrites.some((w) => w.includes("Turn completed"))).toBe(false);
+      expect(primaryWrites.some((w) => w.includes("Idle notes — t3pane"))).toBe(true);
+      expect(primaryWrites.some((w) => w.includes("Turn completed"))).toBe(false);
+      expect(secondaryWrites.some((w) => w.includes("Turn completed"))).toBe(false);
+
+      // Now the unselected background thread completes: primary pane notifies ONCE, secondary emits ZERO notifications
+      const completedRunningThread = makeThreadShell({
+        id: runningId,
+        projectId,
+        title: "Active build",
+        status: "completed",
+        activeRunId: null,
+        activityRunStatus: null,
+      });
+      registry.set(
+        snapshotsAtom,
+        new Map([
+          [
+            ENV_LOCAL,
+            {
+              projects: [{ id: projectId, title: "t3pane", workspaceRoot: "/t3pane", scripts: [] }],
+              threads: [completedRunningThread, idleThread],
+            },
+          ],
+        ]),
+      );
+      await Bun.sleep(120);
+
+      const primaryCompletionNotifs = primaryWrites.filter((w) =>
+        w.includes("Turn completed: Active build"),
+      );
+      const secondaryCompletionNotifs = secondaryWrites.filter((w) =>
+        w.includes("Turn completed"),
+      );
+      expect(primaryCompletionNotifs).toHaveLength(1);
+      expect(secondaryCompletionNotifs).toHaveLength(0);
+      // Secondary pinned pane still updated its own OSC 2 title to ✓
+      expect(secondaryWrites.some((w) => w.includes("✓ Active build — t3pane"))).toBe(true);
     } finally {
-      await tty.destroy();
+      await primaryTty.destroy();
+      await secondaryTty.destroy();
       await stubRuntime.dispose();
     }
   });
