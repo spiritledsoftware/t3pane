@@ -1346,7 +1346,7 @@ export function ThreadSurface(props: {
   );
 
   const canForceStop = createMemo(
-    () => effectiveServerConfig()?.environment.capabilities.threadForceStop === true,
+    () => effectiveServerConfig()?.environment?.capabilities?.threadForceStop === true,
   );
 
   const hasActiveTimelineWork = createMemo(() => {

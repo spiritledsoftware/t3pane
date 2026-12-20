@@ -2165,7 +2165,8 @@ export const T3UiProvider: ParentComponent<{
               ? deriveThreadStructureRuntime(target.projection)?.activeRunId
               : null)) != null;
         const canForceStop =
-          resolveConfigForEnv(ref.environmentId)?.environment.capabilities.threadForceStop === true;
+          resolveConfigForEnv(ref.environmentId)?.environment?.capabilities?.threadForceStop ===
+          true;
         await executeStopThreadTurn({
           runStop,
           canForceStop,
