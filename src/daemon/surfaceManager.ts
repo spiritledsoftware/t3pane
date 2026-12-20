@@ -45,6 +45,7 @@ export class SurfaceManager {
   private readonly socketPath: string;
   private readonly cliEntryPath: string;
   private readonly mountFn: SurfaceMountFn;
+  private readonly createRendererFn: typeof createSocketRenderer;
   private readonly onQuit: () => Promise<void>;
   private originPaneId: string | null = null;
   private seq = 1;
@@ -56,6 +57,7 @@ export class SurfaceManager {
     readonly socketPath: string;
     readonly cliEntryPath: string;
     readonly mountFn: SurfaceMountFn;
+    readonly createRendererFn?: typeof createSocketRenderer;
     readonly onQuit: () => Promise<void>;
     readonly originPaneId?: string | null;
   }) {
@@ -65,6 +67,7 @@ export class SurfaceManager {
     this.socketPath = options.socketPath;
     this.cliEntryPath = options.cliEntryPath;
     this.mountFn = options.mountFn;
+    this.createRendererFn = options.createRendererFn ?? createSocketRenderer;
     this.onQuit = options.onQuit;
     this.originPaneId = options.originPaneId ?? null;
   }
@@ -689,7 +692,11 @@ export class SurfaceManager {
   /**
    * Attach a newly connected `t3pane attach` socket to a registered surface (creating its isolated OpenTUI renderer).
    */
-  async attachClient(socket: net.Socket, hello: HelloPayload): Promise<SurfaceRecord> {
+  async attachClient(socket: net.Socket, hello: HelloPayload): Promise<SurfaceRecord | null> {
+    if (socket.destroyed || !socket.writable) {
+      return null;
+    }
+
     let surface = this.surfaces.get(hello.surfaceId);
     if (!surface) {
       const inferredKind: SurfaceKind =
@@ -710,19 +717,49 @@ export class SurfaceManager {
     }
 
     // If a previous attach client was connected to the same surface ID, detach it cleanly first
-    if (surface.tty) {
-      await surface.tty.destroy();
-      surface.tty = null;
+    const prevSocket = surface.socket;
+    const prevTty = surface.tty;
+    surface.socket = socket;
+    surface.tty = null;
+
+    if (prevTty) {
+      await prevTty.destroy();
     }
-    if (surface.socket && surface.socket !== socket) {
+    if (prevSocket && prevSocket !== socket) {
       try {
-        surface.socket.write(encodeJsonFrame(FrameType.DETACH, { reason: "replaced" }));
-        surface.socket.end();
+        prevSocket.write(encodeJsonFrame(FrameType.DETACH, { reason: "replaced" }));
+        prevSocket.end();
       } catch {}
     }
 
-    surface.socket = socket;
-    const tty = await createSocketRenderer(socket, hello);
+    const isStale = () =>
+      socket.destroyed ||
+      !socket.writable ||
+      surface.socket !== socket ||
+      this.surfaces.get(surface.id) !== surface;
+
+    const abortAttach = async (ttyToDestroy?: VirtualTtyConnection) => {
+      if (ttyToDestroy) {
+        if (surface.tty === ttyToDestroy) {
+          surface.tty = null;
+        }
+        await ttyToDestroy.destroy();
+      }
+      await this.handleClientDisconnect(surface.id, socket);
+    };
+
+    if (isStale()) {
+      await abortAttach();
+      return null;
+    }
+
+    const tty = await this.createRendererFn(socket, hello);
+
+    if (isStale()) {
+      await abortAttach(tty);
+      return null;
+    }
+
     surface.tty = tty;
 
     tty.renderer.on("focus", () => {
@@ -730,12 +767,22 @@ export class SurfaceManager {
       this.runtime.notifyWakeup("application-focused");
     });
 
-    await this.mountFn(tty.renderer, surface, {
-      runtime: this.runtime,
-      appState: this.appState,
-      mux: this.mux,
-      surfaceManager: this,
-    });
+    try {
+      await this.mountFn(tty.renderer, surface, {
+        runtime: this.runtime,
+        appState: this.appState,
+        mux: this.mux,
+        surfaceManager: this,
+      });
+    } catch (err) {
+      await abortAttach(tty);
+      throw err;
+    }
+
+    if (isStale()) {
+      await abortAttach(tty);
+      return null;
+    }
 
     return surface;
   }
