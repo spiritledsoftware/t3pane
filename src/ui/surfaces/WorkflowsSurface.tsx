@@ -2,7 +2,13 @@ import { useKeyboard } from "@opentui/solid";
 import { AsyncResult } from "effect/reactivity";
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
-import { formatRelativeTime, truncateText, useT3Ui } from "../context.tsx";
+import {
+  deriveWorkflowNodePresentation,
+  deriveWorkflowRunFeed,
+  resolveWorkflowLinkedThread,
+  type WorkflowsViewMode,
+} from "../../state/secondarySurfaces.ts";
+import { formatRelativeTime, toneColor, truncateText, useT3Ui } from "../context.tsx";
 import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TabStrip, ToastStack } from "../components/Primitives.tsx";
 
 export function WorkflowsSurface(props: {
@@ -13,7 +19,7 @@ export function WorkflowsSurface(props: {
   const c = () => ui.theme().colors;
   const isFocused = () => props.standalone || props.focused === true;
 
-  const [viewMode, setViewMode] = createSignal<"all" | "queue">("all");
+  const [viewMode, setViewMode] = createSignal<WorkflowsViewMode>("all");
   const [selectedIdx, setSelectedIdx] = createSignal(0);
 
   const envId = () => ui.primaryEnvId();
@@ -33,33 +39,14 @@ export function WorkflowsSurface(props: {
     return r._tag === "Success" ? r.value : null;
   });
 
-  const runs = createMemo(() => {
-    const snap = snapshot();
-    if (!snap) return [];
-    const list = snap.runs;
-    if (viewMode() === "queue") {
-      const qRunIds = new Set(snap.questions.map((q) => q.runId));
-      return list.filter(
-        (r) => qRunIds.has(r.runId) || r.status === "paused" || r.status === "waiting",
-      );
-    }
-    return list;
-  });
+  const nodes = createMemo(() => deriveWorkflowRunFeed(snapshot(), viewMode()));
 
-  const selectedRun = () => runs()[selectedIdx()] ?? null;
-
-  const linkedThreadIdForRun = (runId: string): string | null => {
-    const q = snapshot()?.questions.find((item) => item.runId === runId);
-    if (q?.thread?.threadId) return q.thread.threadId;
-    const run = runs().find((r) => r.runId === runId);
-    if (run?.subject?.kind === "thread" && run.subject.key) return run.subject.key;
-    return null;
-  };
+  const selectedNode = () => nodes()[selectedIdx()] ?? null;
 
   useKeyboard((key) => {
     if (key.defaultPrevented || ui.pendingChords().length > 0) return;
     if (!isFocused() || ui.appState.overlay().kind !== "none") return;
-    const list = runs();
+    const list = nodes();
     if (key.name === "down" || key.name === "j") {
       if (list.length > 0) setSelectedIdx((i) => Math.min(list.length - 1, i + 1));
     } else if (key.name === "up" || key.name === "k") {
@@ -71,37 +58,20 @@ export function WorkflowsSurface(props: {
       setViewMode("queue");
       setSelectedIdx(0);
     } else if (key.name === "return") {
-      const run = selectedRun();
-      const e = envId();
-      const tid = run ? linkedThreadIdForRun(run.runId) : null;
-      if (tid && e) {
-        ui.appState.selectThread(e, tid as import("@t3tools/contracts").ThreadId);
+      const node = selectedNode();
+      const target = node ? resolveWorkflowLinkedThread(node, envId()) : null;
+      if (target) {
+        ui.appState.selectThread(target.environmentId, target.threadId);
         void ui.surfaceManager.openSurface("thread");
       }
     }
   });
 
-  const statusColor = (status: string) => {
-    if (status === "completed") return ui.theme().semantic.success;
-    if (status === "failed" || status === "cancelled" || status === "stopped") return c().error;
-    if (status === "running") return ui.theme().semantic.info;
-    return c().warning;
-  };
-
-  const statusIcon = (status: string) => {
-    const ic = ui.icons();
-    if (status === "completed") return ic.done;
-    if (status === "failed" || status === "cancelled" || status === "stopped") return ic.error;
-    if (status === "running") return ic.running;
-    if (status === "skipped") return ic.idle;
-    return ic.warning;
-  };
-
   return (
     <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>
       <SurfaceHeader
         title={`${ui.icons().workflow} Workflows`}
-        subtitle={`${runs().length} run(s) · ${snapshot()?.questions.length ?? 0} awaiting input`}
+        subtitle={`${nodes().length} run(s) · ${snapshot()?.questions.length ?? 0} awaiting input`}
         active={isFocused()}
         right={
           <TabStrip
@@ -110,7 +80,10 @@ export function WorkflowsSurface(props: {
               { id: "queue" as const, label: "Needs You", keyHint: "2" },
             ]}
             active={viewMode()}
-            onSelect={(id) => setViewMode(id)}
+            onSelect={(id) => {
+              setViewMode(id);
+              setSelectedIdx(0);
+            }}
           />
         }
       />
@@ -127,7 +100,7 @@ export function WorkflowsSurface(props: {
         >
           <scrollbox flexGrow={1} width="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }}>
             <Show
-              when={runs().length > 0}
+              when={nodes().length > 0}
               fallback={
                 <box padding={1}>
                   <text fg={c().textMuted}>
@@ -136,9 +109,10 @@ export function WorkflowsSurface(props: {
                 </box>
               }
             >
-              <For each={runs()}>
-                {(run, idx) => {
+              <For each={nodes()}>
+                {(node, idx) => {
                   const active = () => selectedIdx() === idx();
+                  const pres = () => deriveWorkflowNodePresentation(node);
                   return (
                     <box
                       flexDirection="column"
@@ -148,15 +122,15 @@ export function WorkflowsSurface(props: {
                       onMouseDown={() => setSelectedIdx(idx())}
                     >
                       <box flexDirection="row" justifyContent="space-between">
-                        <text fg={statusColor(run.status)}>
+                        <text fg={toneColor(ui.theme(), pres().tone)}>
                           <strong>
-                            {`${statusIcon(run.status)} ${truncateText(run.title || run.workflow, 24)}`}
+                            {`${ui.icons()[pres().icon]} ${truncateText(node.run.title || node.run.workflow, 24)}`}
                           </strong>
                         </text>
-                        <text fg={c().textMuted}>{formatRelativeTime(run.updatedAt)}</text>
+                        <text fg={c().textMuted}>{formatRelativeTime(node.run.updatedAt)}</text>
                       </box>
                       <text fg={c().sidebarMutedForeground}>
-                        {`${run.status} · ${run.workflow}@v${run.version}`}
+                        {`${pres().word} · ${node.run.workflow}@v${node.run.version}`}
                       </text>
                     </box>
                   );
@@ -169,7 +143,7 @@ export function WorkflowsSurface(props: {
         {/* Right Run Detail */}
         <scrollbox flexGrow={1} height="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }} verticalScrollbarOptions={{ visible: true }}>
           <Show
-            when={selectedRun()}
+            when={selectedNode()}
             fallback={
               <box padding={2} flexDirection="column" gap={1}>
                 <text fg={c().text}>
@@ -185,8 +159,10 @@ export function WorkflowsSurface(props: {
               </box>
             }
           >
-            {(run) => {
-              const linkedTid = () => linkedThreadIdForRun(run().runId);
+            {(node) => {
+              const run = () => node().run;
+              const pres = () => deriveWorkflowNodePresentation(node());
+              const linkedTarget = () => resolveWorkflowLinkedThread(node(), envId());
               const resultText = () =>
                 run().result === null
                   ? null
@@ -199,7 +175,9 @@ export function WorkflowsSurface(props: {
                     <text fg={c().text}>
                       <strong>{run().title || run().workflow}</strong>
                     </text>
-                    <text fg={statusColor(run().status)}>{run().status.toUpperCase()}</text>
+                    <text fg={toneColor(ui.theme(), pres().tone)}>
+                      {`${ui.icons()[pres().icon]} ${pres().word.toUpperCase()}`}
+                    </text>
                   </box>
                   <text fg={c().textMuted}>
                     {`${run().workflow}@v${run().version} · run ${run().runId.slice(0, 12)}`}
@@ -211,19 +189,16 @@ export function WorkflowsSurface(props: {
                       </text>
                     )}
                   </Show>
-                  <Show when={linkedTid()}>
-                    {(tid) => (
+                  <Show when={linkedTarget()}>
+                    {(target) => (
                       <QuietAction
                         keyHint="Enter"
                         label="Open Linked Thread"
                         color={c().accent}
                         bold={true}
                         onPress={() => {
-                          const e = envId();
-                          if (e) {
-                            ui.appState.selectThread(e, tid() as import("@t3tools/contracts").ThreadId);
-                            void ui.surfaceManager.openSurface("thread");
-                          }
+                          ui.appState.selectThread(target().environmentId, target().threadId);
+                          void ui.surfaceManager.openSurface("thread");
                         }}
                       />
                     )}

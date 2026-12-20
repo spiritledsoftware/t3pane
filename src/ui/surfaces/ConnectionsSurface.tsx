@@ -3,7 +3,11 @@ import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { useAtom, useDynamicAtom } from "../../runtime/solidBridge.ts";
-import { truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
+import {
+  deriveEnvironmentConnectionStatus,
+  derivePeerLinkPresentation,
+} from "../../state/secondarySurfaces.ts";
+import { toneColor, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { KeyHintsBar, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
 
 type ConnectionsTab = "environments" | "peers" | "access";
@@ -20,13 +24,13 @@ function EnvironmentRow(props: {
   const ui = useT3Ui();
   const c = () => ui.theme().colors;
   const connStateRes = useAtom(ui.runtime.registry, ui.runtime.atoms.catalog.stateAtom(props.envId));
-  const phase = () => (connStateRes()._tag === "Success" ? (connStateRes() as { readonly value: { readonly phase: string } }).value.phase : "connecting");
-  const dotColor = () => {
-    const p = phase();
-    if (p === "connected" || p === "ready") return ui.theme().semantic.success;
-    if (p === "blocked" || p === "failed") return c().error;
-    return c().warning;
-  };
+  const status = createMemo(() => {
+    const res = connStateRes();
+    return deriveEnvironmentConnectionStatus(
+      AsyncResult.isSuccess(res) ? res.value : null,
+      props.enabled,
+    );
+  });
 
   return (
     <box
@@ -49,7 +53,9 @@ function EnvironmentRow(props: {
         <text fg={c().textMuted}>{props.envId}</text>
       </box>
       <box flexDirection="row" gap={2}>
-        <text fg={dotColor()}>{`${ui.icons().running} ${phase()}`}</text>
+        <text fg={toneColor(ui.theme(), status().tone)}>
+          {`${ui.icons()[status().icon]} ${status().label}`}
+        </text>
         <text fg={props.enabled ? ui.theme().semantic.success : c().textMuted}>
           {props.enabled ? "enabled" : "disabled"}
         </text>
@@ -390,37 +396,34 @@ export function ConnectionsSurface(props: {
               }
             >
               <For each={peers()}>
-                {(peer, idx) => (
-                  <box
-                    flexDirection="column"
-                    paddingLeft={1}
-                    paddingRight={1}
-                    backgroundColor={selectedIdx() === idx() ? c().sidebarRowActive : c().surfaceRaised}
-                    border={true}
-                    borderStyle="rounded"
-                    borderColor={selectedIdx() === idx() ? c().accent : c().border}
-                    onMouseDown={() => setSelectedIdx(idx())}
-                  >
-                    <box flexDirection="row" justifyContent="space-between">
-                      <text fg={c().text}>
-                        <strong>{`${ui.icons().link} ${peer.label}`}</strong>
-                      </text>
-                      <text
-                        fg={
-                          peer.status === "reachable"
-                            ? ui.theme().semantic.success
-                            : c().error
-                        }
-                      >
-                        {`${peer.status === "reachable" ? ui.icons().done : ui.icons().error} ${peer.status} · ${peer.access}`}
-                      </text>
+                {(peer, idx) => {
+                  const pres = () => derivePeerLinkPresentation(peer);
+                  return (
+                    <box
+                      flexDirection="column"
+                      paddingLeft={1}
+                      paddingRight={1}
+                      backgroundColor={selectedIdx() === idx() ? c().sidebarRowActive : c().surfaceRaised}
+                      border={true}
+                      borderStyle="rounded"
+                      borderColor={selectedIdx() === idx() ? c().accent : c().border}
+                      onMouseDown={() => setSelectedIdx(idx())}
+                    >
+                      <box flexDirection="row" justifyContent="space-between">
+                        <text fg={c().text}>
+                          <strong>{`${ui.icons().link} ${peer.label}`}</strong>
+                        </text>
+                        <text fg={toneColor(ui.theme(), pres().tone)}>
+                          {`${ui.icons()[pres().icon]} ${pres().label} · ${peer.access}`}
+                        </text>
+                      </box>
+                      <text fg={c().textMuted}>{peer.urls.join(", ")}</text>
+                      <Show when={pres().detail}>
+                        {(detail) => <text fg={c().error}>{detail()}</text>}
+                      </Show>
                     </box>
-                    <text fg={c().textMuted}>{peer.urls.join(", ")}</text>
-                    <Show when={peer.lastError}>
-                      <text fg={c().error}>{peer.lastError}</text>
-                    </Show>
-                  </box>
-                )}
+                  );
+                }}
               </For>
             </Show>
           </Show>

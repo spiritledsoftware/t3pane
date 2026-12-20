@@ -5,7 +5,6 @@ import type {
   ClientServerSettingsPatch,
   McpServerConfig,
   ProjectScript,
-  PullRequestMergeMethod,
   RuntimeMode,
   WorktreeSubmodules,
 } from "@t3tools/contracts";
@@ -39,7 +38,15 @@ import {
   parseTuiKeySequence,
   validateLeaderKeyChord,
 } from "../../state/keybindings.ts";
-import { formatRelativeTime, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
+import {
+  clampSelectionIndex,
+  deriveProviderStatusPresentation,
+  formatPullRequestMergeMethod,
+  nextPullRequestMergeMethod,
+  resolveServerSettingFallbacks,
+  sliceVisibleArchivedThreads,
+} from "../../state/secondarySurfaces.ts";
+import { formatRelativeTime, toneColor, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { listAvailableThemes, resolveTuiTheme } from "../theme/palette.ts";
 import type { TuiIcons } from "../theme/icons.ts";
 import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
@@ -77,12 +84,6 @@ const RUNTIME_MODES: ReadonlyArray<RuntimeMode> = [
 ];
 
 const AUTO_SETTLE_DAYS: ReadonlyArray<number | null> = [null, 3, 7, 14, 30];
-const MERGE_METHODS: ReadonlyArray<PullRequestMergeMethod> = [
-  "squash",
-  "merge",
-  "rebase",
-  "fast-forward",
-];
 const SUBMODULE_MODES: ReadonlyArray<WorktreeSubmodules | null> = [
   null,
   "recursive",
@@ -271,6 +272,9 @@ export function SettingsSurface(props: {
   const section = () => ui.appState.settingsSection();
   const prefs = () => ui.appState.preferences();
   const serverSettings = () => ui.activeServerConfig()?.settings ?? null;
+  const resolvedServerSettings = createMemo(() =>
+    resolveServerSettingFallbacks(serverSettings()),
+  );
 
   createEffect(() => {
     void section();
@@ -340,6 +344,17 @@ export function SettingsSurface(props: {
     return r._tag === "Success" ? r.value.threads : [];
   });
 
+  const visibleArchivedThreads = createMemo(() =>
+    sliceVisibleArchivedThreads(archivedThreads()),
+  );
+
+  createEffect(() => {
+    if (section() === "archived") {
+      const clamped = clampSelectionIndex(contentIdx(), visibleArchivedThreads().length);
+      if (clamped !== contentIdx()) setContentIdx(clamped);
+    }
+  });
+
   // Resource telemetry (only active when Diagnostics section is open)
   const telemetryRes = useDynamicAtom(
     ui.runtime.registry,
@@ -372,7 +387,7 @@ export function SettingsSurface(props: {
       case "threads":
         return 9;
       case "archived":
-        return archivedThreads().length;
+        return visibleArchivedThreads().length;
       case "diffs":
         return 5;
       case "worktrees":
@@ -455,6 +470,7 @@ export function SettingsSurface(props: {
 
   const toggleGeneralItem = (idx: number) => {
     const s = serverSettings();
+    const resolved = resolvedServerSettings();
     if (idx === 0) {
       const cur = s?.defaultRuntimeMode ?? prefs().defaultRuntimeMode;
       const next = RUNTIME_MODES[(RUNTIME_MODES.indexOf(cur) + 1) % RUNTIME_MODES.length]!;
@@ -462,16 +478,16 @@ export function SettingsSurface(props: {
       ui.appState.setRuntimeMode(next);
       void patchServerSettings({ defaultRuntimeMode: next }, `Default permission mode: ${next}`);
     } else if (idx === 1) {
-      const next = !(s?.defaultAutoPull ?? false);
+      const next = !resolved.defaultAutoPull;
       void patchServerSettings({ defaultAutoPull: next }, `Auto-pull: ${next ? "ON" : "OFF"}`);
     } else if (idx === 2) {
-      const next = !(s?.workflowsEnabled ?? false);
+      const next = !resolved.workflowsEnabled;
       void patchServerSettings({ workflowsEnabled: next }, `Workflows: ${next ? "ON" : "OFF"}`);
     } else if (idx === 3) {
-      const next = !(s?.guestSharingEnabled ?? false);
+      const next = !resolved.guestSharingEnabled;
       void patchServerSettings({ guestSharingEnabled: next }, `Guest sharing: ${next ? "ON" : "OFF"}`);
     } else if (idx === 4) {
-      const next = !(s?.promptSuggestionsEnabled ?? true);
+      const next = !resolved.promptSuggestionsEnabled;
       void patchServerSettings(
         { promptSuggestionsEnabled: next },
         `Prompt suggestions: ${next ? "ON" : "OFF"}`,
@@ -480,7 +496,7 @@ export function SettingsSurface(props: {
   };
 
   const toggleChatItem = (idx: number) => {
-    const s = serverSettings();
+    const resolved = resolvedServerSettings();
     if (idx === 0) ui.appState.updatePreferences({ showThinking: !prefs().showThinking });
     else if (idx === 1) ui.appState.updatePreferences({ showToolCalls: !prefs().showToolCalls });
     else if (idx === 2) ui.appState.updatePreferences({ sendOnEnter: !prefs().sendOnEnter });
@@ -489,22 +505,23 @@ export function SettingsSurface(props: {
         followUpBehavior: prefs().followUpBehavior === "queue" ? "steer" : "queue",
       });
     } else if (idx === 4) {
-      const next = !(s?.promptSuggestionsEnabled ?? true);
+      const next = !resolved.promptSuggestionsEnabled;
       void patchServerSettings({ promptSuggestionsEnabled: next }, `Prompt suggestions: ${next ? "ON" : "OFF"}`);
     } else if (idx === 5) {
-      const next = !(s?.backgroundCompactionEnabled ?? true);
+      const next = !resolved.backgroundCompactionEnabled;
       void patchServerSettings({ backgroundCompactionEnabled: next }, `Background compaction: ${next ? "ON" : "OFF"}`);
     }
   };
 
   const toggleThreadsItem = (idx: number) => {
     const s = serverSettings();
+    const resolved = resolvedServerSettings();
     if (idx === 0) ui.appState.updatePreferences({ boringSidebar: !prefs().boringSidebar });
     else if (idx === 1) ui.appState.updatePreferences({ workingExpanded: !prefs().workingExpanded });
     else if (idx === 2) ui.appState.updatePreferences({ snoozedExpanded: !prefs().snoozedExpanded });
     else if (idx === 3) ui.appState.updatePreferences({ settledExpanded: !prefs().settledExpanded });
     else if (idx === 4) {
-      const next = !(s?.threadGroupsEnabled ?? true);
+      const next = !resolved.threadGroupsEnabled;
       void patchServerSettings({ threadGroupsEnabled: next }, `Thread groups: ${next ? "ON" : "OFF"}`);
     } else if (idx === 5) {
       const cur = s?.sidebarAutoSettleAfterDays ?? null;
@@ -515,19 +532,19 @@ export function SettingsSurface(props: {
         `Auto-settle after: ${next === null ? "Off" : `${next}d`}`,
       );
     } else if (idx === 6) {
-      const next = !(s?.sidebarAutoSettleKeepPullRequests ?? true);
+      const next = !resolved.sidebarAutoSettleKeepPullRequests;
       void patchServerSettings(
         { sidebarAutoSettleKeepPullRequests: next },
         `Keep open-PR threads unsettled: ${next ? "ON" : "OFF"}`,
       );
     } else if (idx === 7) {
-      const next = !(s?.sidebarAutoSettleOnMerge ?? true);
+      const next = !resolved.sidebarAutoSettleOnMerge;
       void patchServerSettings(
         { sidebarAutoSettleOnMerge: next },
         `Auto-settle on PR merge: ${next ? "ON" : "OFF"}`,
       );
     } else if (idx === 8) {
-      const next = !(s?.autoResumeLimitedThreads ?? false);
+      const next = !resolved.autoResumeLimitedThreads;
       void patchServerSettings(
         { autoResumeLimitedThreads: next },
         `Auto-resume rate-limited threads: ${next ? "ON" : "OFF"}`,
@@ -536,7 +553,7 @@ export function SettingsSurface(props: {
   };
 
   const toggleDiffsItem = (idx: number) => {
-    const s = serverSettings();
+    const resolved = resolvedServerSettings();
     if (idx === 0) {
       ui.appState.updatePreferences({
         diffLayout: prefs().diffLayout === "unified" ? "split" : "unified",
@@ -544,14 +561,16 @@ export function SettingsSurface(props: {
     } else if (idx === 1) {
       ui.appState.updatePreferences({ diffIgnoreWhitespace: !prefs().diffIgnoreWhitespace });
     } else if (idx === 2) {
-      const cur = s?.pullRequestMergeMethod ?? "squash";
-      const next = MERGE_METHODS[(MERGE_METHODS.indexOf(cur) + 1) % MERGE_METHODS.length]!;
-      void patchServerSettings({ pullRequestMergeMethod: next }, `Default PR merge: ${next}`);
+      const next = nextPullRequestMergeMethod(resolved.pullRequestMergeMethod);
+      void patchServerSettings(
+        { pullRequestMergeMethod: next },
+        `Default PR merge: ${formatPullRequestMergeMethod(next)}`,
+      );
     } else if (idx === 3) {
-      const next = !(s?.reviewGuidesEnabled ?? true);
+      const next = !resolved.reviewGuidesEnabled;
       void patchServerSettings({ reviewGuidesEnabled: next }, `AI Review Guides: ${next ? "ON" : "OFF"}`);
     } else if (idx === 4) {
-      const next = !(s?.removeAgentCreditsOnMerge ?? false);
+      const next = !resolved.removeAgentCreditsOnMerge;
       void patchServerSettings(
         { removeAgentCreditsOnMerge: next },
         `Remove agent credits on merge: ${next ? "ON" : "OFF"}`,
@@ -561,19 +580,20 @@ export function SettingsSurface(props: {
 
   const toggleWorktreesItem = (idx: number) => {
     const s = serverSettings();
+    const resolved = resolvedServerSettings();
     if (idx === 0) {
       const current = s?.defaultThreadEnvMode ?? prefs().defaultWorkspaceMode;
       const next = current === "local" ? "worktree" : "local";
       ui.appState.updatePreferences({ defaultWorkspaceMode: next });
       void patchServerSettings({ defaultThreadEnvMode: next }, `Default thread env: ${next}`);
     } else if (idx === 1) {
-      const next = !(s?.newWorktreesStartFromOrigin ?? true);
+      const next = !resolved.newWorktreesStartFromOrigin;
       void patchServerSettings(
         { newWorktreesStartFromOrigin: next },
         `Start new worktrees from origin: ${next ? "ON" : "OFF"}`,
       );
     } else if (idx === 2) {
-      const cur = s?.worktreeSubmodules ?? null;
+      const cur = resolved.worktreeSubmodules;
       const i = SUBMODULE_MODES.indexOf(cur);
       const next = SUBMODULE_MODES[(i + 1) % SUBMODULE_MODES.length] ?? null;
       void patchServerSettings(
@@ -624,7 +644,7 @@ export function SettingsSurface(props: {
         return;
       case "tools":
         if (idx === 0) {
-          const next = !(serverSettings()?.mcpGatewayEnabled ?? true);
+          const next = !resolvedServerSettings().mcpGatewayEnabled;
           void patchServerSettings({ mcpGatewayEnabled: next }, `MCP Gateway: ${next ? "ON" : "OFF"}`);
         } else {
           const entry = mcpEntries()[idx - 1];
@@ -894,7 +914,8 @@ export function SettingsSurface(props: {
 
     // Section-specific hotkeys
     if (section() === "archived") {
-      const target = archivedThreads()[contentIdx()];
+      const list = visibleArchivedThreads();
+      const target = list[clampSelectionIndex(contentIdx(), list.length)];
       const e = envId();
       if (target && e && key.name === "u") {
         void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.unarchive, {
@@ -1196,32 +1217,32 @@ export function SettingsSurface(props: {
                   index={1}
                   label="Auto-Pull Repositories on Open"
                   badge="server"
-                  valueText={boolText(serverSettings()?.defaultAutoPull ?? false)}
-                  valueColor={boolColor(serverSettings()?.defaultAutoPull ?? false)}
+                  valueText={boolText(resolvedServerSettings().defaultAutoPull)}
+                  valueColor={boolColor(resolvedServerSettings().defaultAutoPull)}
                   onActivate={() => toggleGeneralItem(1)}
                 />
                 <SettingRow
                   index={2}
                   label="Enable Workflows"
                   badge="server"
-                  valueText={boolText(serverSettings()?.workflowsEnabled ?? false)}
-                  valueColor={boolColor(serverSettings()?.workflowsEnabled ?? false)}
+                  valueText={boolText(resolvedServerSettings().workflowsEnabled)}
+                  valueColor={boolColor(resolvedServerSettings().workflowsEnabled)}
                   onActivate={() => toggleGeneralItem(2)}
                 />
                 <SettingRow
                   index={3}
                   label="Enable Guest Thread Sharing"
                   badge="server"
-                  valueText={boolText(serverSettings()?.guestSharingEnabled ?? false)}
-                  valueColor={boolColor(serverSettings()?.guestSharingEnabled ?? false)}
+                  valueText={boolText(resolvedServerSettings().guestSharingEnabled)}
+                  valueColor={boolColor(resolvedServerSettings().guestSharingEnabled)}
                   onActivate={() => toggleGeneralItem(3)}
                 />
                 <SettingRow
                   index={4}
                   label="Prompt Suggestions"
                   badge="server"
-                  valueText={boolText(serverSettings()?.promptSuggestionsEnabled ?? true)}
-                  valueColor={boolColor(serverSettings()?.promptSuggestionsEnabled ?? true)}
+                  valueText={boolText(resolvedServerSettings().promptSuggestionsEnabled)}
+                  valueColor={boolColor(resolvedServerSettings().promptSuggestionsEnabled)}
                   onActivate={() => toggleGeneralItem(4)}
                 />
                 <text fg={c().textMuted}>{`TUI Settings: ${getTuiSettingsPath()}`}</text>
@@ -1355,16 +1376,16 @@ export function SettingsSurface(props: {
                   index={4}
                   label="Inline Prompt Suggestions"
                   badge="server"
-                  valueText={boolText(serverSettings()?.promptSuggestionsEnabled ?? true)}
-                  valueColor={boolColor(serverSettings()?.promptSuggestionsEnabled ?? true)}
+                  valueText={boolText(resolvedServerSettings().promptSuggestionsEnabled)}
+                  valueColor={boolColor(resolvedServerSettings().promptSuggestionsEnabled)}
                   onActivate={() => toggleChatItem(4)}
                 />
                 <SettingRow
                   index={5}
                   label="Background Thread Compaction"
                   badge="server"
-                  valueText={boolText(serverSettings()?.backgroundCompactionEnabled ?? true)}
-                  valueColor={boolColor(serverSettings()?.backgroundCompactionEnabled ?? true)}
+                  valueText={boolText(resolvedServerSettings().backgroundCompactionEnabled)}
+                  valueColor={boolColor(resolvedServerSettings().backgroundCompactionEnabled)}
                   onActivate={() => toggleChatItem(5)}
                 />
               </Match>
@@ -1410,8 +1431,8 @@ export function SettingsSurface(props: {
                   index={4}
                   label="Thread Groups"
                   badge="server"
-                  valueText={boolText(serverSettings()?.threadGroupsEnabled ?? true)}
-                  valueColor={boolColor(serverSettings()?.threadGroupsEnabled ?? true)}
+                  valueText={boolText(resolvedServerSettings().threadGroupsEnabled)}
+                  valueColor={boolColor(resolvedServerSettings().threadGroupsEnabled)}
                   onActivate={() => toggleThreadsItem(4)}
                 />
                 <SettingRow
@@ -1429,24 +1450,24 @@ export function SettingsSurface(props: {
                   index={6}
                   label="Keep Open-PR Threads Unsettled"
                   badge="server"
-                  valueText={boolText(serverSettings()?.sidebarAutoSettleKeepPullRequests ?? true)}
-                  valueColor={boolColor(serverSettings()?.sidebarAutoSettleKeepPullRequests ?? true)}
+                  valueText={boolText(resolvedServerSettings().sidebarAutoSettleKeepPullRequests)}
+                  valueColor={boolColor(resolvedServerSettings().sidebarAutoSettleKeepPullRequests)}
                   onActivate={() => toggleThreadsItem(6)}
                 />
                 <SettingRow
                   index={7}
                   label="Auto-Settle Thread on PR Merge"
                   badge="server"
-                  valueText={boolText(serverSettings()?.sidebarAutoSettleOnMerge ?? true)}
-                  valueColor={boolColor(serverSettings()?.sidebarAutoSettleOnMerge ?? true)}
+                  valueText={boolText(resolvedServerSettings().sidebarAutoSettleOnMerge)}
+                  valueColor={boolColor(resolvedServerSettings().sidebarAutoSettleOnMerge)}
                   onActivate={() => toggleThreadsItem(7)}
                 />
                 <SettingRow
                   index={8}
                   label="Auto-Resume Rate-Limited Threads"
                   badge="server"
-                  valueText={boolText(serverSettings()?.autoResumeLimitedThreads ?? false)}
-                  valueColor={boolColor(serverSettings()?.autoResumeLimitedThreads ?? false)}
+                  valueText={boolText(resolvedServerSettings().autoResumeLimitedThreads)}
+                  valueColor={boolColor(resolvedServerSettings().autoResumeLimitedThreads)}
                   onActivate={() => toggleThreadsItem(8)}
                 />
               </Match>
@@ -1454,13 +1475,17 @@ export function SettingsSurface(props: {
               {/* ARCHIVED THREADS */}
               <Match when={section() === "archived"}>
                 <text fg={c().text}>
-                  <strong>{`Archived Threads (${archivedThreads().length})`}</strong>
+                  <strong>
+                    {archivedThreads().length > visibleArchivedThreads().length
+                      ? `Archived Threads (${visibleArchivedThreads().length} of ${archivedThreads().length})`
+                      : `Archived Threads (${archivedThreads().length})`}
+                  </strong>
                 </text>
                 <text fg={c().textMuted}>
                   Tab into list · j/k select · u unarchive · d permanently delete
                 </text>
                 <Show
-                  when={archivedThreads().length > 0}
+                  when={visibleArchivedThreads().length > 0}
                   fallback={
                     <text fg={c().textMuted}>
                       {archivedRes()._tag === "Initial"
@@ -1469,7 +1494,7 @@ export function SettingsSurface(props: {
                     </text>
                   }
                 >
-                  <For each={archivedThreads().slice(0, 60)}>
+                  <For each={visibleArchivedThreads()}>
                     {(th, idx) => (
                       <box
                         flexDirection="row"
@@ -1537,23 +1562,25 @@ export function SettingsSurface(props: {
                   index={2}
                   label="Default Pull Request Merge Method"
                   badge="server"
-                  valueText={serverSettings()?.pullRequestMergeMethod ?? "squash"}
+                  valueText={formatPullRequestMergeMethod(
+                    resolvedServerSettings().pullRequestMergeMethod,
+                  )}
                   onActivate={() => toggleDiffsItem(2)}
                 />
                 <SettingRow
                   index={3}
                   label="AI Pull Request Review Guides"
                   badge="server"
-                  valueText={boolText(serverSettings()?.reviewGuidesEnabled ?? true)}
-                  valueColor={boolColor(serverSettings()?.reviewGuidesEnabled ?? true)}
+                  valueText={boolText(resolvedServerSettings().reviewGuidesEnabled)}
+                  valueColor={boolColor(resolvedServerSettings().reviewGuidesEnabled)}
                   onActivate={() => toggleDiffsItem(3)}
                 />
                 <SettingRow
                   index={4}
                   label="Remove Agent Credits on Merge"
                   badge="server"
-                  valueText={boolText(serverSettings()?.removeAgentCreditsOnMerge ?? false)}
-                  valueColor={boolColor(serverSettings()?.removeAgentCreditsOnMerge ?? false)}
+                  valueText={boolText(resolvedServerSettings().removeAgentCreditsOnMerge)}
+                  valueColor={boolColor(resolvedServerSettings().removeAgentCreditsOnMerge)}
                   onActivate={() => toggleDiffsItem(4)}
                 />
               </Match>
@@ -1574,15 +1601,15 @@ export function SettingsSurface(props: {
                   index={1}
                   label="Start New Worktrees from Origin"
                   badge="server"
-                  valueText={boolText(serverSettings()?.newWorktreesStartFromOrigin ?? true)}
-                  valueColor={boolColor(serverSettings()?.newWorktreesStartFromOrigin ?? true)}
+                  valueText={boolText(resolvedServerSettings().newWorktreesStartFromOrigin)}
+                  valueColor={boolColor(resolvedServerSettings().newWorktreesStartFromOrigin)}
                   onActivate={() => toggleWorktreesItem(1)}
                 />
                 <SettingRow
                   index={2}
                   label="Git Submodules in Worktrees"
                   badge="server"
-                  valueText={serverSettings()?.worktreeSubmodules ?? "default"}
+                  valueText={resolvedServerSettings().worktreeSubmodules ?? "default"}
                   onActivate={() => toggleWorktreesItem(2)}
                 />
               </Match>
@@ -1709,50 +1736,45 @@ export function SettingsSurface(props: {
                   </text>
                 </box>
                 <For each={ui.activeServerConfig()?.providers ?? []}>
-                  {(p, idx) => (
-                    <box
-                      flexDirection="row"
-                      justifyContent="space-between"
-                      paddingLeft={1}
-                      paddingRight={1}
-                      backgroundColor={
-                        paneFocus() === "content" && contentIdx() === idx()
-                          ? c().sidebarRowActive
-                          : c().surfaceRaised
-                      }
-                      border={true}
-                      borderStyle="rounded"
-                      borderColor={
-                        paneFocus() === "content" && contentIdx() === idx()
-                          ? c().accent
-                          : c().border
-                      }
-                      onMouseDown={() => {
-                        setPaneFocus("content");
-                        setContentIdx(idx());
-                      }}
-                    >
-                      <box flexDirection="column">
-                        <text fg={c().text}>
-                          <strong>{`${p.displayName ?? p.instanceId} (${p.driver})`}</strong>
-                        </text>
-                        <text fg={c().textMuted}>
-                          {`${p.models.length} model(s) · auth: ${p.auth.status}`}
+                  {(p, idx) => {
+                    const pres = () => deriveProviderStatusPresentation(p);
+                    return (
+                      <box
+                        flexDirection="row"
+                        justifyContent="space-between"
+                        paddingLeft={1}
+                        paddingRight={1}
+                        backgroundColor={
+                          paneFocus() === "content" && contentIdx() === idx()
+                            ? c().sidebarRowActive
+                            : c().surfaceRaised
+                        }
+                        border={true}
+                        borderStyle="rounded"
+                        borderColor={
+                          paneFocus() === "content" && contentIdx() === idx()
+                            ? c().accent
+                            : c().border
+                        }
+                        onMouseDown={() => {
+                          setPaneFocus("content");
+                          setContentIdx(idx());
+                        }}
+                      >
+                        <box flexDirection="column">
+                          <text fg={c().text}>
+                            <strong>{`${p.displayName ?? p.instanceId} (${p.driver})`}</strong>
+                          </text>
+                          <text fg={c().textMuted}>
+                            {`${p.models.length} model(s) · auth: ${p.auth.status}`}
+                          </text>
+                        </box>
+                        <text fg={toneColor(ui.theme(), pres().tone)}>
+                          {`${ui.icons()[pres().icon]} ${pres().label}`}
                         </text>
                       </box>
-                      <text
-                        fg={
-                          p.status === "ready"
-                            ? ui.theme().semantic.success
-                            : p.status === "error"
-                              ? c().error
-                              : c().warning
-                        }
-                      >
-                        {`${p.enabled ? "●" : "○"} ${p.status}`}
-                      </text>
-                    </box>
-                  )}
+                    );
+                  }}
                 </For>
               </Match>
 
@@ -1776,11 +1798,11 @@ export function SettingsSurface(props: {
                   index={0}
                   label="T3 MCP Gateway"
                   badge="server"
-                  valueText={boolText(serverSettings()?.mcpGatewayEnabled ?? true)}
-                  valueColor={boolColor(serverSettings()?.mcpGatewayEnabled ?? true)}
+                  valueText={boolText(resolvedServerSettings().mcpGatewayEnabled)}
+                  valueColor={boolColor(resolvedServerSettings().mcpGatewayEnabled)}
                   onActivate={() =>
                     void patchServerSettings(
-                      { mcpGatewayEnabled: !(serverSettings()?.mcpGatewayEnabled ?? true) },
+                      { mcpGatewayEnabled: !resolvedServerSettings().mcpGatewayEnabled },
                       "Updated MCP Gateway",
                     )
                   }
