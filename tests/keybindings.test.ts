@@ -265,6 +265,17 @@ describe("Unified sequence resolution, additive layering, tombstones, & when con
       command: "sidebar.toggle",
     });
 
+    // mux.tern Context Key activates only under Tern
+    const { rules: ternRules } = compileKeybindingTable(
+      [{ key: "super+k", command: null, when: "mux.tern" }],
+      "space",
+    );
+    expect(stepKeySequence([], fakeKey({ name: "k", super: true }), ternRules, ctx({ mux: "tern" })).kind).toBe("none");
+    expect(stepKeySequence([], fakeKey({ name: "k", super: true }), ternRules, ctx({ mux: "rex" }))).toEqual({
+      kind: "command",
+      command: "commandPalette.toggle",
+    });
+
     // `<leader> s` is tombstoned and hidden from continuations, while `<leader> f` still works
     const spc = stepKeySequence([], fakeKey({ name: "space" }), rules, ctx());
     expect(spc.kind).toBe("prefix");

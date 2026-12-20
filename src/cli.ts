@@ -27,7 +27,7 @@ function printHelp(): void {
   process.stdout.write(`t3pane — Full-parity Terminal UI for T3 Code
 
 Usage:
-  t3pane [options]                    Launch (auto-splits in Rex/herdr/herdr-app/tmux/zellij)
+  t3pane [options]                    Launch (auto-splits in Rex/Tern/herdr/herdr-app/tmux/zellij)
   t3pane --single [options]           Launch in single-pane mode
   t3pane attach --surface <id>        Attach raw TTY client to a running daemon surface
   t3pane status [--session <name>]    Inspect running t3pane session & surfaces
@@ -37,7 +37,7 @@ Usage:
 
 Options:
   --single                           Force single-pane mode (disable native mux splits)
-  --mux <auto|rex|herdr|herdr-app|tmux|zellij|none>
+  --mux <auto|rex|tern|herdr|herdr-app|tmux|zellij|none>
   --url <http://host:port>           Connect to a specific T3 Code server URL
   --token <bearer-token>             Use an explicit bearer token
   --pair <pairing-token>             Bootstrap auth with a one-time pairing token
@@ -121,6 +121,7 @@ async function main(): Promise<void> {
   const muxArg = (getFlag(args, "--mux") ?? "auto") as
     | "auto"
     | "rex"
+    | "tern"
     | "herdr"
     | "herdr-app"
     | "tmux"

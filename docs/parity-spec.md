@@ -15,12 +15,12 @@ Stock T3 Code presents a 3-region desktop workspace:
 
 ### Native Split-Pane Mode vs Single-Pane Mode
 
-| Stock T3 Region / Overlay | Native Split Mode (Rex, herdr, herdr-app, tmux, zellij) | Single-Pane Mode (`--single` / plain terminal) |
+| Stock T3 Region / Overlay | Native Split Mode (Rex, Tern, herdr, herdr-app, tmux, zellij) | Single-Pane Mode (`--single` / plain terminal) |
 |---|---|---|
 | Sidebar + Active Thread | **Immediate split on launch**: `[Sidebar (28–34 cols) \| Active Thread (rest)]` | Flex horizontal layout `[Sidebar (toggleable Ctrl+B) \| Active Thread \| Optional Right Panel]` |
 | Diffs, Files, PRs, Issues, Extra Thread, Subagent, Workflows, Usage, Settings, Connections, Scheduled Tasks | Opens as an **on-demand native split pane** (or focuses if already open); closing detaches only that surface | Opens inside Right Panel / main route overlay with `Esc` or `Ctrl+W` close |
 | Terminal Drawer | Local env: spawns a **real native multiplexer shell pane** in the thread's worktree `cwd`. Remote/linked env: T3 server-backed PTY surface pane | T3 server-backed PTY drawer (`Ctrl+J`) |
-| Command Palette, File Picker, Content Search, Model/Effort Picker, `@`-mention/Skill/Branch Pickers, Approvals/Questions/Secrets/Confirmations | **Native floating pane** on Rex, zellij, tmux >= 3.7; graceful **in-pane modal overlay** on herdr, herdr-app, tmux < 3.7 | In-pane centered modal overlay |
+| Command Palette, File Picker, Content Search, Model/Effort Picker, `@`-mention/Skill/Branch Pickers, Approvals/Questions/Secrets/Confirmations | **Native floating pane** on Rex, zellij, tmux >= 3.7; graceful **in-pane modal overlay** on Tern, herdr, herdr-app, tmux < 3.7 | In-pane centered modal overlay |
 | Session Lifecycle | Closing secondary pane detaches only that surface. `Ctrl+Q` / Command Palette `Quit` closes all panes of this `t3pane` session. `Detach` closes client panes while leaving daemon warm for instant `t3pane attach`. | `Ctrl+Q` exits cleanly; `Detach` optional when daemonized |
 
 ---

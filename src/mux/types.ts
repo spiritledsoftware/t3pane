@@ -1,4 +1,4 @@
-export type MuxProviderName = "rex" | "herdr" | "herdr-app" | "tmux" | "zellij" | "none";
+export type MuxProviderName = "rex" | "tern" | "herdr" | "herdr-app" | "tmux" | "zellij" | "none";
 
 export type SplitDirection = "left" | "right" | "up" | "down";
 

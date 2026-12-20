@@ -5,8 +5,18 @@ Terminal-native client for T3 Code that renders workspace views inside native te
 ## Language
 
 **Surface**:
-A standalone T3 Code view—such as the thread transcript, sidebar, diff viewer, or embedded terminal—mounted either in its own multiplexer pane or inside the single-pane shell.
-_Avoid_: Panel, tab, window
+A standalone T3 Code view—such as the thread transcript, sidebar, diff viewer, or embedded terminal—mounted either in its own **Native Pane** or inside the single-pane shell.
+_Avoid_: Panel, tab, window, TSP surface
+
+### Multiplexers
+
+**Pane Provider**:
+An integration that detects a host terminal multiplexer and manages **Native Panes** for `t3pane` **Surfaces**.
+_Avoid_: Backend, driver, mux adapter
+
+**Native Pane**:
+A host-managed terminal split or floating container created and focused by a **Pane Provider** to display a **Surface**, shell, or editor.
+_Avoid_: Block, tile, sheet, pane window
 
 ### Keybindings
 

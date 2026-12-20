@@ -409,6 +409,7 @@ export function createTuiKeyContext(
     "mux.tmux": mux === "tmux",
     "mux.zellij": mux === "zellij",
     "mux.rex": mux === "rex",
+    "mux.tern": mux === "tern",
     "mux.herdr": mux === "herdr",
     "mux.herdr-app": mux === "herdr-app",
     "mux.none": mux === "none",

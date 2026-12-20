@@ -179,7 +179,7 @@ async function runDirectSinglePane(options: LaunchOptions): Promise<number> {
 /**
  * Primary user entry point for `t3pane`.
  * - In `--single` or plain terminal: runs direct single-pane mode.
- * - Inside Rex / herdr / herdr-app / tmux / zellij:
+ * - Inside Rex / Tern / herdr / herdr-app / tmux / zellij:
  *   1. Reattaches immediately if a warm daemon already exists for this session.
  *   2. Otherwise spawns a background daemon, which materializes `[Sidebar | Active Thread]`
  *      natively, and attaches this terminal directly to `main-thread`!

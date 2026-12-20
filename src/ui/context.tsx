@@ -2094,7 +2094,7 @@ export const T3UiProvider: ParentComponent<{
         const t = activeThreadShell();
         if (!t) return;
         if (!surfaceManager.isNativeSplitMode) {
-          appState.pushToast("Pop-out panes require a native multiplexer (rex, tmux, zellij, herdr)", "info");
+          appState.pushToast("Pop-out panes require a native multiplexer (rex, tern, tmux, zellij, herdr)", "info");
           return;
         }
         await surfaceManager.openSurface("thread", {

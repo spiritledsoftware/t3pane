@@ -12,7 +12,7 @@
 
 > **Note:** `t3pane` is an independent, MIT-licensed community client for T3 Code. It is not officially affiliated with T3 Tools Inc.
 
-`t3pane` connects directly to your existing T3 Code server (local `~/.t3` daemon, remote hosts, and linked peer environments) by reusing upstream `@t3tools/client-runtime`, `@t3tools/contracts`, and `@t3tools/shared` directly—with zero reimplemented RPC framing or state projection logic. It runs either as a **single-pane TUI** (`--single` or plain terminal) or with **`neopane`-style native multiplexer panes** across **Rex**, **herdr**, **herdr-app**, **tmux**, and **zellij**.
+`t3pane` connects directly to your existing T3 Code server (local `~/.t3` daemon, remote hosts, and linked peer environments) by reusing upstream `@t3tools/client-runtime`, `@t3tools/contracts`, and `@t3tools/shared` directly—with zero reimplemented RPC framing or state projection logic. It runs either as a **single-pane TUI** (`--single` or plain terminal) or with **`neopane`-style native multiplexer panes** across **Rex**, **Tern**, **herdr**, **herdr-app**, **tmux**, and **zellij**.
 
 ---
 
@@ -41,7 +41,7 @@
 
 - [Bun](https://bun.sh) `>= 1.5`
 - A running T3 Code server (local `~/.t3` desktop/CLI server or a remote T3 Code server URL)
-- Optional multiplexer for native pane mode: `rex`, `herdr`, `herdr-app`, `tmux`, or `zellij`
+- Optional multiplexer for native pane mode: `rex`, `tern`, `herdr`, `herdr-app`, `tmux`, or `zellij`
 
 ---
 
@@ -79,7 +79,7 @@ bun link
 Launch `t3pane`:
 
 ```bash
-# Auto-detects Rex / herdr / tmux / zellij and materializes [Sidebar | Active Thread]
+# Auto-detects Rex / Tern / herdr / tmux / zellij and materializes [Sidebar | Active Thread]
 t3pane
 
 # Force single-pane mode in any terminal
@@ -99,13 +99,16 @@ Without `bun link`, run directly with `bun src/cli.ts ...`.
 | Multiplexer | Auto-Detect | Native Splits | Native Floats | Native Worktree Shell | Focus by ID / Direction |
 | --- | --- | --- | --- | --- | --- |
 | **Rex** | `REX_BLOCK` / `REX_SESSION` | Yes (`rex split`) | Yes (`session.new_layer`) | Yes | Yes / Yes |
+| **Tern** | `TERN_PANE` + `TERN_PANE_SOCKET` | Yes (daemon IPC) | In-pane modal fallback | Yes (Tern login shell) | Yes / Yes |
 | **tmux** | `TMUX` | Yes (`split-window`) | `tmux >= 3.7` (`display-popup`) | Yes | Yes / Yes |
 | **zellij** | `ZELLIJ` | Yes (`new-pane`) | Yes (`--floating`) | Yes | Direction only |
 | **herdr** | `HERDR_*` | Yes (`herdr split`) | In-pane modal fallback | Yes | Yes / Yes |
 | **herdr-app** | `HERDR_APP_*` | Yes | In-pane modal fallback | Yes | Yes / Yes |
 | **Plain / `--single`** | Fallback | Single-pane layout | In-pane modal | Server PTY (`TerminalSurface`) | In-pane (`F6`) |
 
-Override detection with `--mux <auto|rex|herdr|herdr-app|tmux|zellij|none>`.
+Override detection with `--mux <auto|rex|tern|herdr|herdr-app|tmux|zellij|none>`.
+
+> **Tern keybinding note:** Tern intercepts `Cmd+K` / `Cmd+P` (and `Cmd+B` with vertical tabs) on macOS and `Ctrl+Shift+Q` on Linux/Windows by default; use `Ctrl+K` / `Ctrl+P` / `Ctrl+B` / `<leader>` (or `t3pane detach` on Linux/Windows), or scope custom rules with the `mux.tern` **Context Key**.
 
 ---
 

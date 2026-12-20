@@ -2,17 +2,19 @@ import { HerdrMuxProvider } from "./providers/herdr.ts";
 import { HerdrAppMuxProvider } from "./providers/herdrApp.ts";
 import { NoneMuxProvider } from "./providers/none.ts";
 import { RexMuxProvider } from "./providers/rex.ts";
+import { TernMuxProvider } from "./providers/tern.ts";
 import { TmuxMuxProvider } from "./providers/tmux.ts";
 import { ZellijMuxProvider } from "./providers/zellij.ts";
 import type { MuxProvider, MuxProviderName } from "./types.ts";
 
 /**
- * Pure environment-variable candidate detector following `neopane`'s exact precedence order:
+ * Pure environment-variable candidate detector following `neopane`'s precedence order:
  *   1. tmux      (TERM_PROGRAM == "tmux" && TMUX non-empty)
  *   2. herdr     (TERM_PROGRAM == "herdr" && HERDR_SOCKET_PATH non-empty)
  *   3. zellij    (ZELLIJ set && ZELLIJ_PANE_ID non-empty)
  *   4. herdr-app (HC_TERMINAL_ID non-empty && HC_TERMINAL_SOCKET non-empty)
  *   5. rex       (REX_SERVER set && (REX_BLOCK set || REX_SESSION set))
+ *   6. tern      (TERM_PROGRAM == "tern" && TERN_PANE non-empty && (TERN_DAEMON_SOCKET || TERN_PANE_SOCKET))
  */
 export function detectMuxCandidates(
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -34,6 +36,10 @@ export function detectMuxCandidates(
   if (env.REX_SERVER !== undefined && (env.REX_BLOCK !== undefined || env.REX_SESSION !== undefined)) {
     candidates.push("rex");
   }
+  const hasTernSocket = Boolean(env.TERN_DAEMON_SOCKET || env.TERN_PANE_SOCKET);
+  if (env.TERM_PROGRAM === "tern" && Boolean(env.TERN_PANE) && hasTernSocket) {
+    candidates.push("tern");
+  }
   // Fallback convenience: if TMUX is set even when TERM_PROGRAM was overwritten by another tool
   if (!candidates.includes("tmux") && Boolean(env.TMUX) && candidates.length === 0) {
     candidates.push("tmux");
@@ -41,6 +47,10 @@ export function detectMuxCandidates(
   // Fallback convenience: if REX_BLOCK is set even without REX_SERVER (local auto-discovery)
   if (!candidates.includes("rex") && Boolean(env.REX_BLOCK) && candidates.length === 0) {
     candidates.push("rex");
+  }
+  // Fallback convenience: if TERN_PANE + socket are set even when TERM_PROGRAM was overwritten
+  if (!candidates.includes("tern") && Boolean(env.TERN_PANE) && hasTernSocket && candidates.length === 0) {
+    candidates.push("tern");
   }
 
   return candidates;
@@ -71,6 +81,8 @@ async function tryBuildProvider(
       if (current || env.REX_SESSION) return provider;
       return null;
     }
+    case "tern":
+      return TernMuxProvider.create(env);
   }
 }
 

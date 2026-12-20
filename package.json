@@ -1,7 +1,7 @@
 {
   "name": "t3pane-workspace",
   "version": "0.1.0",
-  "description": "Terminal UI for T3 Code with native multiplexer split panes (Rex, tmux, zellij, herdr) and single-pane mode",
+  "description": "Terminal UI for T3 Code with native multiplexer split panes (Rex, Tern, tmux, zellij, herdr) and single-pane mode",
   "license": "MIT",
   "homepage": "https://github.com/spiritledsoftware/t3pane",
   "repository": {
@@ -18,6 +18,7 @@
     "opentui",
     "mux",
     "rex",
+    "tern",
     "tmux",
     "zellij",
     "herdr",
