@@ -1,0 +1,158 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { createAppState } from "../src/state/appState.ts";
+
+const isolatedRoot = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-appstate-test-"));
+const prevXdgConfig = process.env.XDG_CONFIG_HOME;
+const prevXdgState = process.env.XDG_STATE_HOME;
+const prevT3Home = process.env.T3_HOME;
+
+process.env.XDG_CONFIG_HOME = path.join(isolatedRoot, "config");
+process.env.XDG_STATE_HOME = path.join(isolatedRoot, "state");
+process.env.T3_HOME = path.join(isolatedRoot, "t3home");
+
+afterAll(() => {
+  if (prevXdgConfig === undefined) delete process.env.XDG_CONFIG_HOME;
+  else process.env.XDG_CONFIG_HOME = prevXdgConfig;
+  if (prevXdgState === undefined) delete process.env.XDG_STATE_HOME;
+  else process.env.XDG_STATE_HOME = prevXdgState;
+  if (prevT3Home === undefined) delete process.env.T3_HOME;
+  else process.env.T3_HOME = prevT3Home;
+  fs.rmSync(isolatedRoot, { recursive: true, force: true });
+});
+
+const ENV1 = EnvironmentId.make("env-1");
+const ENV2 = EnvironmentId.make("env-2");
+const PROJ1 = ProjectId.make("proj-1");
+const PROJ2 = ProjectId.make("proj-2");
+const T1 = ThreadId.make("thread-1");
+const T2 = ThreadId.make("thread-2");
+
+describe("appState navigation history with drafts", () => {
+  test("goBack restores activeDraft metadata, clears activeThread, and resets main view to thread", () => {
+    const app = createAppState();
+
+    app.startNewDraft(ENV1, PROJ1, {
+      workspaceMode: "worktree",
+      baseBranch: "main",
+      worktreePath: "/tmp/wt-draft-1",
+    });
+    const draft1 = app.activeDraft();
+    expect(draft1).not.toBeNull();
+    expect(app.activeThread()).toBeNull();
+
+    app.selectThread(ENV2, T1);
+    app.setSingleMainView("diff");
+    expect(app.activeDraft()).toBeNull();
+    expect(app.activeThread()).toEqual({ environmentId: ENV2, threadId: T1 });
+    expect(app.singleMainView()).toBe("diff");
+
+    app.goBack();
+    expect(app.activeThread()).toBeNull();
+    expect(app.activeEnvironmentId()).toBe(ENV1);
+    expect(app.singleMainView()).toBe("thread");
+    expect(app.activeDraft()).toEqual({
+      draftId: draft1!.draftId,
+      environmentId: ENV1,
+      projectId: PROJ1,
+      workspaceMode: "worktree",
+      baseBranch: "main",
+      prompt: "",
+      worktreePath: "/tmp/wt-draft-1",
+    });
+    expect(app.historyIndex()).toBe(0);
+  });
+
+  test("goForward restores draft entries and round-trips cleanly across multiple drafts and threads", () => {
+    const app = createAppState();
+
+    app.selectThread(ENV1, T1);
+    app.startNewDraft(ENV1, PROJ1, {
+      workspaceMode: "local",
+      baseBranch: "dev",
+      worktreePath: null,
+    });
+    const draft1 = app.activeDraft()!;
+    app.startNewDraft(ENV2, PROJ2, {
+      workspaceMode: "worktree",
+      baseBranch: "release",
+      worktreePath: "/tmp/wt-draft-2",
+    });
+    const draft2 = app.activeDraft()!;
+    app.selectThread(ENV2, T2);
+
+    expect(draft1.draftId).not.toBe(draft2.draftId);
+    expect(app.history().map((h) => h.kind)).toEqual(["thread", "draft", "draft", "thread"]);
+    expect(app.historyIndex()).toBe(3);
+
+    // Step all the way back: T2 -> draft2 -> draft1 -> T1
+    app.goBack();
+    expect(app.historyIndex()).toBe(2);
+    expect(app.activeThread()).toBeNull();
+    expect(app.activeEnvironmentId()).toBe(ENV2);
+    expect(app.activeDraft()).toEqual(draft2);
+    expect(app.singleMainView()).toBe("thread");
+
+    app.goBack();
+    expect(app.historyIndex()).toBe(1);
+    expect(app.activeThread()).toBeNull();
+    expect(app.activeEnvironmentId()).toBe(ENV1);
+    expect(app.activeDraft()).toEqual(draft1);
+    expect(app.singleMainView()).toBe("thread");
+
+    app.goBack();
+    expect(app.historyIndex()).toBe(0);
+    expect(app.activeDraft()).toBeNull();
+    expect(app.activeEnvironmentId()).toBe(ENV1);
+    expect(app.activeThread()).toEqual({ environmentId: ENV1, threadId: T1 });
+
+    // Step all the way forward: T1 -> draft1 -> draft2 -> T2
+    app.setSingleMainView("files");
+    app.goForward();
+    expect(app.historyIndex()).toBe(1);
+    expect(app.activeThread()).toBeNull();
+    expect(app.activeEnvironmentId()).toBe(ENV1);
+    expect(app.activeDraft()).toEqual(draft1);
+    expect(app.singleMainView()).toBe("thread");
+
+    app.goForward();
+    expect(app.historyIndex()).toBe(2);
+    expect(app.activeThread()).toBeNull();
+    expect(app.activeEnvironmentId()).toBe(ENV2);
+    expect(app.activeDraft()).toEqual(draft2);
+    expect(app.singleMainView()).toBe("thread");
+
+    app.goForward();
+    expect(app.historyIndex()).toBe(3);
+    expect(app.activeDraft()).toBeNull();
+    expect(app.activeEnvironmentId()).toBe(ENV2);
+    expect(app.activeThread()).toEqual({ environmentId: ENV2, threadId: T2 });
+    expect(app.singleMainView()).toBe("thread");
+  });
+
+  test("consecutive drafts in the same environment get distinct draftIds and history entries", () => {
+    const app = createAppState();
+
+    app.startNewDraft(ENV1, PROJ1);
+    const first = app.activeDraft()!;
+    app.startNewDraft(ENV1, PROJ1);
+    const second = app.activeDraft()!;
+
+    expect(first.draftId).not.toBe(second.draftId);
+    expect(app.history().length).toBe(2);
+    expect(app.history()[0]?.draftId).toBe(first.draftId);
+    expect(app.history()[1]?.draftId).toBe(second.draftId);
+    expect(app.historyIndex()).toBe(1);
+
+    app.goBack();
+    expect(app.activeThread()).toBeNull();
+    expect(app.activeDraft()?.draftId).toBe(first.draftId);
+
+    app.goForward();
+    expect(app.activeThread()).toBeNull();
+    expect(app.activeDraft()?.draftId).toBe(second.draftId);
+  });
+});
