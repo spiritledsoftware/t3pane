@@ -150,6 +150,7 @@ describe("composerTriggers pure helpers", () => {
               path: "/repo/code-review/SKILL.md",
               enabled: true,
               shortDescription: "Review branch changes along standards and spec",
+              description: "Detailed dual-axis review checklist",
             },
             {
               name: "diagnosing-bugs",
@@ -187,10 +188,14 @@ describe("composerTriggers pure helpers", () => {
     expect(revMatched.map((s) => s.label)).toEqual(["$code-review"]);
     expect(revMatched[0]?.matchIndices).toEqual([6, 7, 8, 9, 10, 11]);
 
-    // Contiguous description substring matches work ("performance"), but scattered subsequences
-    // like `$path` ("p...a...t...h") do NOT match unrelated descriptions
+    // Contiguous description substring matches work ("performance" and fallback full description
+    // "checklist" even when shortDescription is present), while scattered subsequences like `$path`
+    // ("p...a...t...h") do NOT match unrelated descriptions
     expect(searchComposerSkills(provider, cwd, "performance").map((s) => s.label)).toEqual([
       "$diagnosing-bugs",
+    ]);
+    expect(searchComposerSkills(provider, cwd, "checklist").map((s) => s.label)).toEqual([
+      "$code-review",
     ]);
     expect(searchComposerSkills(provider, cwd, "path")).toEqual([]);
   });
@@ -612,6 +617,37 @@ describe("TUI composer $ skill picker (live OpenTUI)", () => {
       await Bun.sleep(100);
       expect(h.appState.activeDraft()).not.toBeNull();
       expect(h.appState.activeThread()).toBeNull();
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  test("preserves multi-step Up/Down prompt history recall even when entries end with $skill", async () => {
+    const h = await createLiveThreadHarness({ provider: defaultWorkspaceProvider() });
+    try {
+      expect(await h.waitForText("Fix skill picker", 2500)).toBe(true);
+
+      h.appState.pushPromptHistory("first prompt");
+      h.appState.pushPromptHistory("run $code-review");
+
+      // Up #1 -> recalls most recent entry (`run $code-review`) without opening skill picker
+      h.sendInput("\x1b[A");
+      await Bun.sleep(60);
+      expect(h.appState.getDraftText(h.threadId)).toBe("run $code-review");
+
+      // Up #2 -> steps back to `first prompt` (proves historyCursor was not wiped by onContentChange)
+      h.sendInput("\x1b[A");
+      await Bun.sleep(60);
+      expect(h.appState.getDraftText(h.threadId)).toBe("first prompt");
+
+      // Down #1 -> steps forward to `run $code-review`, Down #2 -> restores empty draft
+      h.sendInput("\x1b[B");
+      await Bun.sleep(60);
+      expect(h.appState.getDraftText(h.threadId)).toBe("run $code-review");
+
+      h.sendInput("\x1b[B");
+      await Bun.sleep(60);
+      expect(h.appState.getDraftText(h.threadId)).toBe("");
     } finally {
       await h.cleanup();
     }

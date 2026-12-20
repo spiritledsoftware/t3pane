@@ -226,7 +226,7 @@ export function ThreadSurface(props: {
   const [scrolledAboveBottom, setScrolledAboveBottom] = createSignal(false);
   let textareaRef: TextareaRenderable | undefined;
   let scrollboxRef: ScrollBoxRenderable | undefined;
-  let suppressArmOnContentChange = false;
+  let suppressProgrammaticContentChange = false;
 
   const syncScrolledAboveBottom = () => {
     const sb = scrollboxRef;
@@ -264,14 +264,14 @@ export function ThreadSurface(props: {
     // Mutate the textarea before updating appState draftTexts so the draft-sync effect
     // observes `plainText === saved` and does not call `setText` (which would wipe undo history).
     if (textareaRef) {
-      suppressArmOnContentChange = true;
+      suppressProgrammaticContentChange = true;
       try {
         if (textareaRef.plainText !== next) {
           textareaRef.replaceText(next);
         }
         syncTextareaCursorOffset(textareaRef, targetCursor);
       } finally {
-        suppressArmOnContentChange = false;
+        suppressProgrammaticContentChange = false;
       }
     }
     setComposerText(next);
@@ -480,12 +480,12 @@ export function ThreadSurface(props: {
       setComposerCursorIndex(saved.length);
     }
     if (textareaRef && textareaRef.plainText !== saved) {
-      suppressArmOnContentChange = true;
+      suppressProgrammaticContentChange = true;
       try {
         textareaRef.setText(saved);
         syncTextareaCursorOffset(textareaRef, saved.length);
       } finally {
-        suppressArmOnContentChange = false;
+        suppressProgrammaticContentChange = false;
       }
     }
   });
@@ -659,10 +659,7 @@ export function ThreadSurface(props: {
           return;
         }
         const text = queued.message?.text ?? "";
-        const key = draftKey();
-        setComposerText(text);
-        ui.appState.setDraftText(key, text);
-        if (textareaRef) textareaRef.setText(text);
+        applyComposerText(text);
         setComposerFocused(true);
         void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.cancelQueuedRun, {
           environmentId: ref.environmentId,
@@ -837,11 +834,11 @@ export function ThreadSurface(props: {
       setDismissedTriggerKey(null);
       ui.appState.setDraftText(key, "");
       if (textareaRef) {
-        suppressArmOnContentChange = true;
+        suppressProgrammaticContentChange = true;
         try {
           textareaRef.clear();
         } finally {
-          suppressArmOnContentChange = false;
+          suppressProgrammaticContentChange = false;
         }
       }
     }
@@ -1000,10 +997,10 @@ export function ThreadSurface(props: {
       const curText = textareaRef ? textareaRef.plainText : composerText();
       const keyForDraft = draftKey();
       void ui.editDraftInExternalEditor(curText, (nextText) => {
-        setComposerText(nextText);
-        ui.appState.setDraftText(keyForDraft, nextText);
-        if (textareaRef && textareaRef.plainText !== nextText) {
-          textareaRef.setText(nextText);
+        if (draftKey() === keyForDraft) {
+          applyComposerText(nextText);
+        } else {
+          ui.appState.setDraftText(keyForDraft, nextText);
         }
       });
       return;
@@ -2742,19 +2739,19 @@ export function ThreadSurface(props: {
             textColor={c().text}
             backgroundColor={c().surface}
             onContentChange={() => {
+              if (suppressProgrammaticContentChange) return;
               const val = textareaRef?.plainText ?? "";
               if (val !== composerText()) {
                 setHistoryCursor(null);
                 refreshProviderWorkspaceSnapshot();
-                if (!suppressArmOnContentChange) {
-                  setTriggerMenuArmed(true);
-                }
+                setTriggerMenuArmed(true);
               }
               setComposerText(val);
               setComposerCursorIndex(readComposerCursorIndex(val));
               ui.appState.setDraftText(draftKey(), val);
             }}
             onCursorChange={() => {
+              if (suppressProgrammaticContentChange) return;
               const val = textareaRef?.plainText ?? composerText();
               setComposerCursorIndex(readComposerCursorIndex(val));
             }}

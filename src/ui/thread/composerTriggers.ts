@@ -187,8 +187,10 @@ export function searchComposerSkills(
           : null;
       if (displayMatch) {
         score = displayMatch.score + 20;
-      } else if (desc && providerSkillSearchText(desc).includes(query)) {
-        score = 10;
+      } else if (skill.shortDescription && providerSkillSearchText(skill.shortDescription).includes(query)) {
+        score = 12;
+      } else if (skill.description && providerSkillSearchText(skill.description).includes(query)) {
+        score = 8;
       } else if (skill.scope && providerSkillSearchText(skill.scope).includes(query)) {
         score = 0;
       }
