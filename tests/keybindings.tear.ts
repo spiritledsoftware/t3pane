@@ -180,7 +180,7 @@ function verifySteppingConsistency(
     );
     seenKeys.add(row.canonicalKey);
 
-    // Every cheatsheet binding MUST actually execute via stepKeySequence
+    // Every cheatsheet Key Sequence MUST actually execute via stepKeySequence
     let pending: ReadonlyArray<string> = [];
     for (let i = 0; i < row.chordKeys.length; i++) {
       const chord = row.chordKeys[i]!;
@@ -205,7 +205,7 @@ function verifySteppingConsistency(
     }
   }
 
-  // Converse: every binding reachable via stepKeySequence (exploring continuations) MUST appear in cheatsheet!
+  // Converse: every Key Sequence reachable via stepKeySequence (exploring continuations) MUST appear in cheatsheet!
   const cheatsheetByKey = new Map(cheatsheet.map((r) => [r.canonicalKey, r.command]));
   const explore = (prefix: ReadonlyArray<string>) => {
     const conts = getActiveContinuations(prefix, compiled, ctx);
@@ -246,6 +246,7 @@ export default test<KbAct, undefined, { kb: typeof kbHost }>({
       choice<KbAct>({ op: "upsert", key: "g", command: "diff.toggle" }),
       choice<KbAct>({ op: "upsert", key: "g d", command: "files.toggle" }),
       choice<KbAct>({ op: "upsert", key: "g d x", command: "settings.open" }),
+      choice<KbAct>({ op: "upsert", key: "g escape", command: "diff.toggle" }),
       choice<KbAct>({ op: "upsert", key: "<leader> p", command: "sidebar.toggle" }),
       choice<KbAct>({ op: "upsert", key: "ctrl+b", command: "diff.toggle" }),
       choice<KbAct>({ op: "upsert", key: "shift+/", command: "commandPalette.toggle" }),

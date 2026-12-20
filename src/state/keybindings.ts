@@ -287,8 +287,15 @@ export function parseTuiKeySequence(
       }
       return { ok: false, error: `Invalid chord "${token}" in "${raw}"` };
     }
+    const canonicalChord = chordToCanonicalString(parsed, isMac);
+    if (chordKeys.length > 0 && canonicalChord === "escape") {
+      return {
+        ok: false,
+        error: `Cannot use bare "escape" as a continuation chord in "${raw}" because Escape cancels active prefixes`,
+      };
+    }
     chords.push(parsed);
-    chordKeys.push(chordToCanonicalString(parsed, isMac));
+    chordKeys.push(canonicalChord);
   }
 
   return {
@@ -713,7 +720,7 @@ export type ContinuationEntry =
       readonly count: number;
     };
 
-type PrefixResolution =
+type SequenceResolution =
   | {
       readonly kind: "command";
       readonly rule: CompiledKeybindingRule;
@@ -726,14 +733,14 @@ type PrefixResolution =
   | { readonly kind: "none" };
 
 /**
- * Single source of truth for resolving a chord sequence against surviving active rules:
+ * Single source of truth for resolving a Key Sequence against surviving active rules:
  * - An exact rule fires iff its index strictly beats every deeper extension sharing the prefix.
  * - Otherwise, if any deeper extension exists, the sequence enters a Chord Prefix.
  */
 function resolveSequenceAt(
   seq: ReadonlyArray<string>,
   effective: ReadonlyMap<string, CompiledKeybindingRule>,
-): PrefixResolution {
+): SequenceResolution {
   const exactRule = effective.get(seq.join(" "));
   const deeper: CompiledKeybindingRule[] = [];
   let maxContinuationIndex = -1;

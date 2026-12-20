@@ -777,6 +777,39 @@ describe("Keymap Cheatsheet prefix shadowing alignment", () => {
       "ctrl+b",
     );
   });
+
+  test("rejects bare escape as a continuation chord so it cannot shadow earlier exact rules or leak into cheatsheet", () => {
+    // Bare "escape" at index 0 and modified "g ctrl+escape" remain valid
+    expect(parseTuiKeySequence("escape").ok).toBe(true);
+    expect(parseTuiKeySequence("g ctrl+escape").ok).toBe(true);
+    expect(parseTuiKeySequence("g escape").ok).toBe(false);
+    expect(parseTuiKeySequence("g esc").ok).toBe(false);
+    expect(parseTuiKeySequence("<leader> escape").ok).toBe(false);
+
+    const activeCtx = ctx();
+    const { rules, diagnostics } = compileKeybindingTable(
+      [
+        { key: "g", command: "chat.new" },
+        { key: "g escape", command: "diff.toggle" },
+      ],
+      "space",
+    );
+
+    expect(diagnostics.length).toBe(1);
+    expect(diagnostics[0]?.message).toContain("escape");
+
+    const sheet = getCheatsheetKeybindingRows(rules, activeCtx);
+    expect(sheet.some((r) => r.canonicalKey === "g escape")).toBe(false);
+    expect(sheet.some((r) => r.canonicalKey === "g" && r.command === "chat.new")).toBe(true);
+
+    const gConts = getActiveContinuations(["g"], rules, activeCtx);
+    expect(gConts.some((c) => c.chord === "escape")).toBe(false);
+
+    expect(stepKeySequence([], fakeKey({ name: "g" }), rules, activeCtx)).toEqual({
+      kind: "command",
+      command: "chat.new",
+    });
+  });
 });
 
 describe("Live OpenTUI prependListener dispatch, combo leaderKey WhichKeyBar, & Keymap Cheatsheet", () => {
