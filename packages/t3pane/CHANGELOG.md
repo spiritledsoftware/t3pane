@@ -1,5 +1,35 @@
 # t3pane
 
+## 0.3.0
+
+### Minor Changes
+
+- [#45](https://github.com/spiritledsoftware/t3pane/pull/45) [`87c0f77`](https://github.com/spiritledsoftware/t3pane/commit/87c0f7749af2befc77105713d1725f49c9639a19) Thanks [@ian-pascoe](https://github.com/ian-pascoe)! - Open the thread info pane as a top-right floating pane above the main thread pane (using native floating panes in Rex, Zellij, and tmux 3.7+, and an in-pane top-right floating popover in Herdr, Herdr App, tmux < 3.7, and single-pane mode) with toggle and Esc/q dismissal matching T3 Code.
+
+### Patch Changes
+
+- [#66](https://github.com/spiritledsoftware/t3pane/pull/66) [`0f7b35c`](https://github.com/spiritledsoftware/t3pane/commit/0f7b35ce289a3111e1d07c3ddcda21bfc584defa) Thanks [@ian-pascoe](https://github.com/ian-pascoe)! - Surface environment connection phases (`Connecting`, `Reconnecting`, `Offline`) on active and waiting threads without spinning, and align per-thread OSC pane titles and desktop notifications with T3 Code's status semantics.
+
+- [#67](https://github.com/spiritledsoftware/t3pane/pull/67) [`4efc481`](https://github.com/spiritledsoftware/t3pane/commit/4efc48163e127c3d8238daa1c7f93e7fba43a4bf) Thanks [@ian-pascoe](https://github.com/ian-pascoe)! - Align thread execution running state, follow-up steering/queue downgrade, queued follow-up management, stop/interrupt handling, checkpoint revert eligibility, plan statusline toggling, and pinned split-pane thread targeting with T3 Code.
+
+- [#47](https://github.com/spiritledsoftware/t3pane/pull/47) [`c2b5ea5`](https://github.com/spiritledsoftware/t3pane/commit/c2b5ea55817d90f1a72c0dfe2158f91f350d06c8) Thanks [@ian-pascoe](https://github.com/ian-pascoe)! - Fix new-thread worktree launches and honor server/project default model selection on new threads in the TUI.
+
+- [#59](https://github.com/spiritledsoftware/t3pane/pull/59) [`5886f2e`](https://github.com/spiritledsoftware/t3pane/commit/5886f2e27b830d7b1f2db4dc2fb420ef1a8fa840) Thanks [@ian-pascoe](https://github.com/ian-pascoe)! - Align pending user-input and approval request handling in ThreadSurface with T3 Code: sort pending requests oldest-first, submit option values instead of labels, seed and reset user-input drafts per request/thread, enforce required/minSelections and dismissible/resumable guards, surface RPC failure toasts, gate non-live approvals, and decline live approvals before dispatching a redirect prompt.
+
+- [#65](https://github.com/spiritledsoftware/t3pane/pull/65) [`2dabdc1`](https://github.com/spiritledsoftware/t3pane/commit/2dabdc144087b4c5281f3c64d41f13d0ec34e352) Thanks [@ian-pascoe](https://github.com/ian-pascoe)! - Align Pull Requests, Scheduled Tasks, Diffs, Files, and Issues surface state with T3 Code: distinguish all 7 PR check statuses, surface AI Review Guide stale/rewriting/failed states, include overview threads, gate PR merge methods and lifecycle actions on capabilities and permissions, preserve URL-keyed PR selection while resetting composers on switch, show blocked-by-policy scheduled tasks with sub-minute second formatting and validated schedule input, avoid querying thread diffs without checkpoints, separate Files cursor vs active highlights with stale selection reset across workspace changes, and clamp Issues selection while closing comment drafts on issue switch.
+
+- [#64](https://github.com/spiritledsoftware/t3pane/pull/64) [`9757115`](https://github.com/spiritledsoftware/t3pane/commit/9757115905ab614834bd3df192027ddf8d492522) Thanks [@ian-pascoe](https://github.com/ian-pascoe)! - Align sidebar shelf sorting, pinned thread groups, PR badges and copy commands, snooze/archive guards with one-shot wake timer, and row timestamps/durations with T3 Code.
+
+- [#49](https://github.com/spiritledsoftware/t3pane/pull/49) [`699678e`](https://github.com/spiritledsoftware/t3pane/commit/699678e3c1aa6b322023a253cf53839bb2c9f148) Thanks [@ian-pascoe](https://github.com/ian-pascoe)! - Show threads with running subagents or awaited background work as "Waiting" in the sidebar instead of "Done", matching the T3 Code GUI app.
+
+- [#61](https://github.com/spiritledsoftware/t3pane/pull/61) [`cd79000`](https://github.com/spiritledsoftware/t3pane/commit/cd79000887fad2ac1b41741eba476bb0bdf1a3ce) Thanks [@ian-pascoe](https://github.com/ian-pascoe)! - Sync thread visit tracking on view, share cross-thread status context across surfaces, align read-toggle and settled/plan-mode parity with T3 Code, and scope multi-environment actions accurately.
+
+- [#63](https://github.com/spiritledsoftware/t3pane/pull/63) [`4bac4c5`](https://github.com/spiritledsoftware/t3pane/commit/4bac4c50b6800beb4b095d828640ff9b7cd55bd8) Thanks [@ian-pascoe](https://github.com/ian-pascoe)! - Align transcript filtering, notification and resolved Q&A rendering, subagent status and remote child opening, work-item status handling, assistant fork guards, and 0-token context window meter with T3 Code.
+
+- [#62](https://github.com/spiritledsoftware/t3pane/pull/62) [`907a0f8`](https://github.com/spiritledsoftware/t3pane/commit/907a0f8132668cd808e768ba8f65afcfb1a6213b) Thanks [@ian-pascoe](https://github.com/ian-pascoe)! - Align the Usage surface with T3 Code for rolling 24h and DST-safe multi-day windows, local-timezone hourly bucketing, full-window sparklines, configured model filters, physical source deduplication, unknown model cost display, and provider limit pool rules.
+
+- [#60](https://github.com/spiritledsoftware/t3pane/pull/60) [`8a5cfb6`](https://github.com/spiritledsoftware/t3pane/commit/8a5cfb6cbdcdc5b52703ca765c88364913e64d3e) Thanks [@ian-pascoe](https://github.com/ian-pascoe)! - Align Workflows, Connections, and Settings surfaces with T3 Code client-runtime state: use workflow grouping/status helpers and linked-thread environment IDs in Workflows, use `presentConnectionState` and `peerLinkHealth` in Connections, and align server setting defaults, provider status badges, and archived-thread list clamping in Settings.
+
 ## 0.2.0
 
 ### Minor Changes
