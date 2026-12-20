@@ -4,24 +4,210 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, test } from "bun:test";
 import { MuxUnsupportedError } from "../src/mux/types.ts";
+import { parseTernStructure } from "../src/mux/providers/ternLayout.ts";
 import {
   TernMuxProvider,
   defaultTernDaemonSocket,
   resolveTernSocketPath,
 } from "../src/mux/providers/tern.ts";
 import {
+  ProtoReader,
+  ProtoWriter,
   TERN_CLIENT_KIND_CLI,
-  TERN_CLIENT_KIND_WINDOW,
   TERN_PROTOCOL_VERSION,
   TernFrameDecoder,
+  WIRE_LEN,
+  WIRE_VARINT,
   decodeReply,
-  decodeRequest,
   encodeFrame,
-  encodeReply,
   encodeRequest,
+  type TernClientInfo,
   type TernPaneInfo,
+  type TernReply,
   type TernRequest,
 } from "../src/mux/providers/ternProto.ts";
+
+// ── Test-only server-side protobuf codec helpers (daemon side) ────────────
+
+const TERN_CLIENT_KIND_WINDOW = 1;
+
+function writeOptionalSint32(w: ProtoWriter, fieldNumber: number, value: number | undefined): void {
+  if (value === undefined) return;
+  const i32 = value | 0;
+  const zigzag = ((i32 << 1) ^ (i32 >> 31)) >>> 0;
+  w.writeTag(fieldNumber, WIRE_VARINT);
+  w.writeVarintNum(zigzag);
+}
+
+function decodeRequest(payload: Buffer): TernRequest | { readonly kind: "unknown" } {
+  const outer = new ProtoReader(payload);
+  while (outer.hasMore) {
+    const { field, wire } = outer.readTag();
+    if (wire !== WIRE_LEN) {
+      outer.skipField(wire);
+      continue;
+    }
+    const r = new ProtoReader(outer.readBytes());
+    switch (field) {
+      case 1: {
+        let version = 0;
+        let clientKind = 0;
+        let window = "";
+        let fresh = false;
+        let every = false;
+        while (r.hasMore) {
+          const { field: f, wire: w } = r.readTag();
+          if (f === 1 && w === WIRE_VARINT) version = r.readVarintNum();
+          else if (f === 3 && w === WIRE_VARINT) clientKind = r.readVarintNum();
+          else if (f === 4 && w === WIRE_LEN) window = r.readString();
+          else if (f === 5 && w === WIRE_VARINT) fresh = r.readVarintNum() !== 0;
+          else if (f === 6 && w === WIRE_VARINT) every = r.readVarintNum() !== 0;
+          else r.skipField(w);
+        }
+        return { kind: "hello", version, clientKind, window, fresh, every };
+      }
+      case 2: {
+        let pane = 0n;
+        let cwd = "";
+        let program = "";
+        const args: string[] = [];
+        let cols = 0;
+        let rows = 0;
+        let keepOpen = false;
+        while (r.hasMore) {
+          const { field: f, wire: w } = r.readTag();
+          if (f === 1 && w === WIRE_VARINT) pane = r.readVarintBigInt();
+          else if (f === 2 && w === WIRE_LEN) cwd = r.readString();
+          else if (f === 3 && w === WIRE_LEN) program = r.readString();
+          else if (f === 4 && w === WIRE_LEN) args.push(r.readString());
+          else if (f === 5 && w === WIRE_VARINT) cols = r.readVarintNum();
+          else if (f === 6 && w === WIRE_VARINT) rows = r.readVarintNum();
+          else if (f === 8 && w === WIRE_VARINT) keepOpen = r.readVarintNum() !== 0;
+          else r.skipField(w);
+        }
+        return { kind: "spawn", pane, cwd, program, args, cols, rows, keepOpen };
+      }
+      case 5: {
+        let pane = 0n;
+        while (r.hasMore) {
+          const { field: f, wire: w } = r.readTag();
+          if (f === 1 && w === WIRE_VARINT) pane = r.readVarintBigInt();
+          else r.skipField(w);
+        }
+        return { kind: "kill", pane };
+      }
+      case 15: {
+        let id = 0n;
+        while (r.hasMore) {
+          const { field: f, wire: w } = r.readTag();
+          if (f === 1 && w === WIRE_VARINT) id = r.readVarintBigInt();
+          else r.skipField(w);
+        }
+        return { kind: "inspect", id };
+      }
+      case 53: {
+        let id = 0n;
+        let line = "";
+        while (r.hasMore) {
+          const { field: f, wire: w } = r.readTag();
+          if (f === 1 && w === WIRE_VARINT) id = r.readVarintBigInt();
+          else if (f === 2 && w === WIRE_LEN) line = r.readString();
+          else r.skipField(w);
+        }
+        return { kind: "control", id, line };
+      }
+      case 74: {
+        let id = 0n;
+        let base = 0n;
+        let json = "";
+        while (r.hasMore) {
+          const { field: f, wire: w } = r.readTag();
+          if (f === 1 && w === WIRE_VARINT) id = r.readVarintBigInt();
+          else if (f === 2 && w === WIRE_VARINT) base = r.readVarintBigInt();
+          else if (f === 3 && w === WIRE_LEN) json = r.readString();
+          else r.skipField(w);
+        }
+        return { kind: "swap_layout", id, base, json };
+      }
+      default:
+        break;
+    }
+  }
+  return { kind: "unknown" };
+}
+
+function encodePaneInfo(info: TernPaneInfo): Buffer {
+  const w = new ProtoWriter();
+  w.writeUint64(1, info.pane);
+  w.writeString(2, info.program);
+  for (const arg of info.args) w.writeOptionalString(3, arg);
+  w.writeString(4, info.cwd);
+  w.writeUint32(5, info.cols);
+  w.writeUint32(6, info.rows);
+  writeOptionalSint32(w, 9, info.exited);
+  w.writeBool(11, info.keepOpen);
+  w.writeString(12, info.title);
+  return w.finish();
+}
+
+function encodeClientInfo(info: TernClientInfo): Buffer {
+  const w = new ProtoWriter();
+  w.writeUint64(1, info.conn);
+  w.writeUint32(3, info.clientKind);
+  w.writeOptionalString(5, info.window);
+  return w.finish();
+}
+
+function encodeReply(reply: TernReply): Buffer {
+  const outer = new ProtoWriter();
+  const inner = new ProtoWriter();
+  switch (reply.kind) {
+    case "welcome":
+      inner.writeUint64(1, reply.ids);
+      inner.writeUint32(7, reply.version);
+      inner.writeOptionalString(9, reply.window);
+      outer.writeMessage(1, inner.finish());
+      break;
+    case "layout":
+      outer.writeMessage(6, inner.finish());
+      break;
+    case "failed":
+      inner.writeUint64(1, reply.pane);
+      inner.writeString(2, reply.error);
+      outer.writeMessage(7, inner.finish());
+      break;
+    case "inspect":
+      inner.writeUint64(1, reply.id);
+      inner.writeOptionalString(2, reply.layout);
+      for (const pane of reply.panes) inner.writeMessage(3, encodePaneInfo(pane));
+      for (const client of reply.clients) inner.writeMessage(4, encodeClientInfo(client));
+      inner.writeUint64(5, reply.revision);
+      outer.writeMessage(11, inner.finish());
+      break;
+    case "error":
+      inner.writeUint64(1, reply.id);
+      inner.writeString(2, reply.error);
+      outer.writeMessage(15, inner.finish());
+      break;
+    case "event":
+      outer.writeMessage(16, inner.finish());
+      break;
+    case "control":
+      inner.writeUint64(1, reply.id);
+      inner.writeString(2, reply.reply);
+      outer.writeMessage(44, inner.finish());
+      break;
+    case "layout_swapped":
+      inner.writeUint64(1, reply.id);
+      inner.writeBool(2, reply.swapped);
+      inner.writeUint64(3, reply.revision);
+      outer.writeMessage(61, inner.finish());
+      break;
+    case "unknown":
+      break;
+  }
+  return outer.finish();
+}
 
 describe("ternProto framing and proto3 wire codec", () => {
   test("round-trips u32 LE length-prefixed frames across arbitrary chunk boundaries", () => {
@@ -284,7 +470,7 @@ describe("ternProto framing and proto3 wire codec", () => {
 
 interface MockWindowState {
   revision: bigint;
-  layout: Record<string, unknown>;
+  layout: Record<string, unknown> | undefined;
   panes: Map<bigint, TernPaneInfo>;
   hasLocalWindow: boolean;
 }
@@ -294,8 +480,10 @@ interface MockTernDaemonOptions {
   readonly windows: Record<string, MockWindowState>;
   readonly onControl?: (windowKey: string, line: string) => string;
   readonly failNextSpawn?: string;
+  readonly failInspectAfterSpawn?: string;
   readonly conflictSwapsRemaining?: number;
   readonly emitUnsolicitedEventBeforeInspect?: boolean;
+  readonly coalescePartialEventWithWelcome?: boolean;
 }
 
 class MockTernDaemon {
@@ -309,9 +497,12 @@ class MockTernDaemon {
   readonly controls: Array<{ windowKey: string; line: string }> = [];
   private nextBlock = 1n;
   private failNextSpawn: string | undefined;
+  private failInspectAfterSpawn: string | undefined;
+  private sawSpawn = false;
   private conflictSwapsRemaining: number;
   private readonly onControl?: (windowKey: string, line: string) => string;
   private readonly emitUnsolicitedEventBeforeInspect: boolean;
+  private readonly coalescePartialEventWithWelcome: boolean;
 
   private constructor(tmpDir: string, sockPath: string, server: net.Server, opts: MockTernDaemonOptions) {
     this.tmpDir = tmpDir;
@@ -320,9 +511,11 @@ class MockTernDaemon {
     this.version = opts.version ?? TERN_PROTOCOL_VERSION;
     this.windows = new Map(Object.entries(opts.windows));
     this.failNextSpawn = opts.failNextSpawn;
+    this.failInspectAfterSpawn = opts.failInspectAfterSpawn;
     this.conflictSwapsRemaining = opts.conflictSwapsRemaining ?? 0;
     this.onControl = opts.onControl;
     this.emitUnsolicitedEventBeforeInspect = Boolean(opts.emitUnsolicitedEventBeforeInspect);
+    this.coalescePartialEventWithWelcome = Boolean(opts.coalescePartialEventWithWelcome);
   }
 
   static async start(opts: MockTernDaemonOptions): Promise<MockTernDaemon> {
@@ -335,6 +528,7 @@ class MockTernDaemon {
       let greeted = false;
       let windowKey = "";
       let knownRevision = 0n;
+      let pendingTail: Buffer | undefined;
 
       sock.on("data", (chunk: Buffer) => {
         const frames = decoder.push(chunk);
@@ -360,6 +554,12 @@ class MockTernDaemon {
             set knownRevision(v: bigint) {
               knownRevision = v;
             },
+            get pendingTail() {
+              return pendingTail;
+            },
+            set pendingTail(v: Buffer | undefined) {
+              pendingTail = v;
+            },
           });
         }
       });
@@ -377,7 +577,7 @@ class MockTernDaemon {
   private handleRequest(
     sock: net.Socket,
     req: TernRequest,
-    conn: { greeted: boolean; windowKey: string; knownRevision: bigint },
+    conn: { greeted: boolean; windowKey: string; knownRevision: bigint; pendingTail?: Buffer },
   ): void {
     if (!conn.greeted) {
       if (req.kind !== "hello") {
@@ -388,23 +588,42 @@ class MockTernDaemon {
       conn.windowKey = req.window;
       const ids = this.nextBlock << 32n;
       this.nextBlock += 1n;
-      sock.write(
-        encodeFrame(
-          encodeReply({
-            kind: "welcome",
-            ids,
-            version: this.version,
-            window: req.window,
-          }),
-        ),
+      const welcomeFrame = encodeFrame(
+        encodeReply({
+          kind: "welcome",
+          ids,
+          version: this.version,
+          window: req.window,
+        }),
       );
+      if (this.coalescePartialEventWithWelcome) {
+        // Coalesce Welcome + first half of an Event frame in one write;
+        // stash the remainder so the server flushes it in-order before the next reply.
+        const eventFrame = encodeFrame(encodeReply({ kind: "event" }));
+        const splitAt = Math.max(1, Math.floor(eventFrame.length / 2));
+        sock.write(Buffer.concat([welcomeFrame, eventFrame.subarray(0, splitAt)]));
+        conn.pendingTail = eventFrame.subarray(splitAt);
+      } else {
+        sock.write(welcomeFrame);
+      }
       return;
+    }
+
+    if (conn.pendingTail) {
+      sock.write(conn.pendingTail);
+      conn.pendingTail = undefined;
     }
 
     const win = this.windows.get(conn.windowKey);
 
     switch (req.kind) {
       case "inspect": {
+        if (this.sawSpawn && this.failInspectAfterSpawn) {
+          const error = this.failInspectAfterSpawn;
+          this.failInspectAfterSpawn = undefined;
+          sock.write(encodeFrame(encodeReply({ kind: "error", id: req.id, error })));
+          return;
+        }
         if (this.emitUnsolicitedEventBeforeInspect) {
           sock.write(encodeFrame(encodeReply({ kind: "event" })));
           sock.write(encodeFrame(encodeReply({ kind: "layout" })));
@@ -421,7 +640,7 @@ class MockTernDaemon {
             encodeReply({
               kind: "inspect",
               id: req.id,
-              layout: win ? JSON.stringify(win.layout) : undefined,
+              layout: win?.layout ? JSON.stringify(win.layout) : undefined,
               panes: win ? [...win.panes.values()] : [],
               clients,
               revision: win ? win.revision : 0n,
@@ -437,6 +656,7 @@ class MockTernDaemon {
           sock.write(encodeFrame(encodeReply({ kind: "failed", pane: req.pane, error })));
           return;
         }
+        this.sawSpawn = true;
         this.spawned.push({
           pane: req.pane,
           cwd: req.cwd,
@@ -547,7 +767,10 @@ class MockTernDaemon {
   }
 }
 
-function makeBaseWindowState(paneId: bigint, extra?: Partial<MockWindowState>): MockWindowState {
+function makeBaseWindowState(
+  paneId: bigint,
+  extra?: Partial<MockWindowState>,
+): MockWindowState & { layout: Record<string, unknown> } {
   const numId = Number(paneId);
   return {
     revision: 1n,
@@ -588,7 +811,7 @@ function makeBaseWindowState(paneId: bigint, extra?: Partial<MockWindowState>): 
       ],
     ]),
     ...extra,
-  };
+  } as MockWindowState & { layout: Record<string, unknown> };
 }
 
 describe("TernMuxProvider socket discovery, create(), capabilities, and listPanes()", () => {
@@ -1316,9 +1539,165 @@ describe("TernMuxProvider focusPane(), closePane(), and focusDirection()", () =>
 
       // Left from 12 -> back to 10
       await mux!.focusDirection("left");
-      expect((headlessWin.layout.tabs as Array<Record<string, unknown>>)[0]!.focus).toBe(10);
+      expect((headlessWin.layout!.tabs as Array<Record<string, unknown>>)[0]!.focus).toBe(10);
     } finally {
       await headlessDaemon.close();
+    }
+  });
+
+  test("preserves coalesced partial frames after Welcome, cleans up Spawn on fence Inspect error, handles missing layout in closePane, guards cross-daemon window key, and re-follows mid-session drags", async () => {
+    // 1. ProtoReader rejects >32-bit length varints & field 0; parseTernStructure rejects arrays
+    const overflowReader = new ProtoReader(Buffer.from([0x80, 0x80, 0x80, 0x80, 0x10])); // 1 << 32
+    expect(() => overflowReader.readVarintNum()).toThrow(/uint32 overflow/i);
+    expect(() => decodeReply(Buffer.from([0x02, 0x00]))).toThrow(/field number 0/i);
+    expect(parseTernStructure("[]")).toBeNull();
+
+    // 2. Coalesced partial Event frame written in same chunk as Welcome does not desync framing
+    const coalescedDaemon = await MockTernDaemon.start({
+      windows: { "": makeBaseWindowState(10n) },
+      coalescePartialEventWithWelcome: true,
+    });
+    try {
+      const mux = await TernMuxProvider.create({
+        TERN_PANE: "10",
+        TERN_PANE_SOCKET: coalescedDaemon.sockPath,
+        TERN_WINDOW_KEY: "",
+      });
+      expect(mux).not.toBeNull();
+      const panes = await mux!.listPanes();
+      expect(panes.map((p) => p.id)).toEqual(["10"]);
+    } finally {
+      await coalescedDaemon.close();
+    }
+
+    // 3. Post-Spawn fence Inspect error abandons spawned pane via Kill
+    const fenceFailDaemon = await MockTernDaemon.start({
+      windows: { "": makeBaseWindowState(10n) },
+      failInspectAfterSpawn: "transient inspect failure",
+    });
+    try {
+      const mux = await TernMuxProvider.create({
+        TERN_PANE: "10",
+        TERN_PANE_SOCKET: fenceFailDaemon.sockPath,
+        TERN_WINDOW_KEY: "",
+      });
+      await expect(
+        mux!.openSplit(["/bin/true"], { direction: "right", originPaneId: "10" }),
+      ).rejects.toThrow(/transient inspect failure/);
+      expect(fenceFailDaemon.spawned).toHaveLength(1);
+      expect(fenceFailDaemon.killed).toEqual([fenceFailDaemon.spawned[0]!.pane]);
+    } finally {
+      await fenceFailDaemon.close();
+    }
+
+    // 4. closePane succeeds silently when layout is absent (kills orphan if live, no-ops if absent)
+    const emptyLayoutWin: MockWindowState = {
+      revision: 0n,
+      layout: undefined,
+      hasLocalWindow: true,
+      panes: new Map([
+        [
+          55n,
+          {
+            pane: 55n,
+            program: "/bin/zsh",
+            args: [],
+            cwd: "/repo",
+            cols: 80,
+            rows: 24,
+            exited: undefined,
+            keepOpen: false,
+            title: "orphan",
+          },
+        ],
+      ]),
+    };
+    const emptyLayoutDaemon = await MockTernDaemon.start({ windows: { "": emptyLayoutWin } });
+    try {
+      const mux = await TernMuxProvider.create({ TERN_DAEMON_SOCKET: emptyLayoutDaemon.sockPath });
+      expect(mux).not.toBeNull();
+      await mux!.closePane("55");
+      expect(emptyLayoutDaemon.killed).toEqual([55n]);
+      await mux!.closePane("999"); // already gone with no layout -> silent no-op
+    } finally {
+      await emptyLayoutDaemon.close();
+    }
+
+    // 5. Cross-daemon TERN_DAEMON_SOCKET ignores BOTH outer TERN_PANE and outer TERN_WINDOW_KEY
+    const targetDaemon = await MockTernDaemon.start({
+      windows: {
+        "": makeBaseWindowState(77n),
+        "2": makeBaseWindowState(88n),
+      },
+    });
+    try {
+      const mux = await TernMuxProvider.create({
+        TERN_DAEMON_SOCKET: targetDaemon.sockPath,
+        TERN_PANE_SOCKET: "/other/daemon.sock",
+        TERN_PANE: "999",
+        TERN_WINDOW_KEY: "2",
+      });
+      expect(mux).not.toBeNull();
+      // Connected to window "" (not outer daemon's "2") and resolved its active pane 77
+      expect(await mux!.findCurrentPane()).toBe("77");
+    } finally {
+      await targetDaemon.close();
+    }
+
+    // 6. Mid-session pane drag from window "" to window "2": listPanes & focusDirection re-follow!
+    const dragWin1 = makeBaseWindowState(10n);
+    const dragWin2 = makeBaseWindowState(20n);
+    const dragDaemon = await MockTernDaemon.start({
+      windows: { "": dragWin1, "2": dragWin2 },
+    });
+    try {
+      const mux = await TernMuxProvider.create({
+        TERN_PANE: "10",
+        TERN_PANE_SOCKET: dragDaemon.sockPath,
+        TERN_WINDOW_KEY: "",
+      });
+      expect(mux).not.toBeNull();
+
+      // Simulate user dragging pane 10 from window "" into window "2" mid-session
+      const movedPaneInfo = dragWin1.panes.get(10n)!;
+      dragWin1.panes.delete(10n);
+      dragWin1.layout = {
+        spaces: [{ id: 1, name: "default" }],
+        space: 1,
+        tabs: [{ id: 2, space: 1, name: null, root: { Leaf: 99 }, focus: 99, zoomed: false }],
+        active: 2,
+        panes: [{ id: 99, cwd: "/other", command: null }],
+        recent: [[1, 2]],
+      };
+      dragWin2.panes.set(10n, movedPaneInfo);
+      dragWin2.layout = {
+        spaces: [{ id: 1, name: "default" }],
+        space: 1,
+        tabs: [
+          {
+            id: 4,
+            space: 1,
+            name: null,
+            root: { Split: { id: 90, axis: "Row", ratio: 0.5, a: { Leaf: 20 }, b: { Leaf: 10 } } },
+            focus: 10,
+            zoomed: false,
+          },
+        ],
+        active: 4,
+        panes: [
+          { id: 20, cwd: "/repo", command: null },
+          { id: 10, cwd: "/repo/main", command: null },
+        ],
+        recent: [[1, 4]],
+      };
+
+      const panesAfterDrag = await mux!.listPanes();
+      expect(panesAfterDrag.map((p) => p.id)).toEqual(["20", "10"]);
+
+      await mux!.focusDirection("left");
+      expect(dragDaemon.controls).toEqual([{ windowKey: "2", line: "focus left" }]);
+    } finally {
+      await dragDaemon.close();
     }
   });
 });

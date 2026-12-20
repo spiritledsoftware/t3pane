@@ -14,6 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import pkg from "../packages/t3pane/package.json";
 import { runAttach, sendControlCommand } from "./attach/client.ts";
+import type { MuxProviderName } from "./mux/types.ts";
 
 const VERSION = pkg.version;
 
@@ -118,15 +119,7 @@ async function main(): Promise<void> {
   }
   const { launchT3Pane } = await import("./daemon/launch.ts");
 
-  const muxArg = (getFlag(args, "--mux") ?? "auto") as
-    | "auto"
-    | "rex"
-    | "tern"
-    | "herdr"
-    | "herdr-app"
-    | "tmux"
-    | "zellij"
-    | "none";
+  const muxArg = (getFlag(args, "--mux") ?? "auto") as MuxProviderName | "auto";
 
   const code = await launchT3Pane({
     sessionName,

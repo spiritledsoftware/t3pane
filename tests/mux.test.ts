@@ -7,6 +7,7 @@ import { detectMuxCandidates, resolveMuxProvider } from "../src/mux/detect.ts";
 import { parseSemverPair, versionAtLeast } from "../src/mux/exec.ts";
 import { HerdrMuxProvider } from "../src/mux/providers/herdr.ts";
 import { HerdrAppMuxProvider } from "../src/mux/providers/herdrApp.ts";
+import { TernMuxProvider } from "../src/mux/providers/tern.ts";
 import {
   buildRexFloatPayload,
   computeRexTopRightBounds,
@@ -149,6 +150,20 @@ describe("mux detection & capabilities", () => {
     const herdrApp = new HerdrAppMuxProvider("/tmp/hc.sock", "term-1", "/usr/local/bin/herdr-app");
     expect(herdrApp.capabilities.nativeSplits).toBe(true);
     expect(herdrApp.capabilities.nativeFloats).toBe(false);
+
+    const tern = new TernMuxProvider({
+      socketPath: "/tmp/tern/daemon.sock",
+      windowKey: "",
+      initialPaneId: "42",
+    });
+    expect(tern.name).toBe("tern");
+    expect(tern.capabilities).toEqual({
+      nativeSplits: true,
+      nativeFloats: false,
+      focusById: true,
+      focusDirection: true,
+      nativeShell: true,
+    });
   });
 
   test("rex, zellij, and tmux float positioning support top-right anchor relative to origin pane", () => {

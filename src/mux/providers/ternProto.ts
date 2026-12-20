@@ -2,7 +2,7 @@
  * Minimal zero-dependency proto3 wire codec & u32 LE framer for Tern's local daemon IPC
  * (`stencil-hq/tern` `app/tern/proto/daemon.proto`, `wire::VERSION = 88`).
  *
- * Covers only the subset required by `TernMuxProvider`:
+ * Covers only the client-side subset required by `TernMuxProvider`:
  *   Request: Hello(1), Spawn(2), Kill(5), Inspect(15), Control(53), SwapLayout(74)
  *   Reply:   Welcome(1), Layout(6), Failed(7), Inspect(11), Error(15), Event(16),
  *            Control(44), LayoutSwapped(61)
@@ -13,17 +13,15 @@
 
 export const TERN_PROTOCOL_VERSION = 88;
 export const TERN_MIN_SWAP_VERSION = 62;
-export const TERN_MIN_CONTROL_VERSION = 34;
-
-export const TERN_CLIENT_KIND_WINDOW = 1;
 export const TERN_CLIENT_KIND_CLI = 2;
 
 const MAX_FRAME_BYTES = 64 * 1024 * 1024; // 64 MiB defensive client cap (daemon max is 256 MiB)
+const MAX_UINT32_BIGINT = 0xffff_ffffn;
 
-const WIRE_VARINT = 0;
-const WIRE_FIXED64 = 1;
-const WIRE_LEN = 2;
-const WIRE_FIXED32 = 5;
+export const WIRE_VARINT = 0;
+export const WIRE_FIXED64 = 1;
+export const WIRE_LEN = 2;
+export const WIRE_FIXED32 = 5;
 
 export interface TernPaneInfo {
   readonly pane: bigint;
@@ -97,7 +95,7 @@ export type TernReply =
 
 // ── Low-level protobuf writer / reader ────────────────────────────────────
 
-class ProtoWriter {
+export class ProtoWriter {
   private readonly chunks: Buffer[] = [];
 
   writeVarintBigInt(value: bigint): void {
@@ -137,14 +135,6 @@ class ProtoWriter {
     this.chunks.push(Buffer.from([1]));
   }
 
-  writeOptionalSint32(fieldNumber: number, value: number | undefined): void {
-    if (value === undefined) return;
-    const i32 = value | 0;
-    const zigzag = ((i32 << 1) ^ (i32 >> 31)) >>> 0;
-    this.writeTag(fieldNumber, WIRE_VARINT);
-    this.writeVarintNum(zigzag);
-  }
-
   writeString(fieldNumber: number, value: string): void {
     if (value.length === 0) return;
     this.writeOptionalString(fieldNumber, value);
@@ -169,7 +159,7 @@ class ProtoWriter {
   }
 }
 
-class ProtoReader {
+export class ProtoReader {
   private offset = 0;
 
   constructor(private readonly buf: Buffer) {}
@@ -196,7 +186,20 @@ class ProtoReader {
   }
 
   readVarintNum(): number {
-    return Number(this.readVarintBigInt() & 0xffff_ffffn);
+    const val = this.readVarintBigInt();
+    if (val > MAX_UINT32_BIGINT) {
+      throw new Error(`Tern protobuf uint32 overflow: ${val.toString()}`);
+    }
+    return Number(val);
+  }
+
+  readTag(): { readonly field: number; readonly wire: number } {
+    const tag = this.readVarintNum();
+    const field = tag >>> 3;
+    if (field === 0) {
+      throw new Error("Invalid Tern protobuf field number 0");
+    }
+    return { field, wire: tag & 0x7 };
   }
 
   readSint32(): number {
@@ -285,7 +288,7 @@ export class TernFrameDecoder {
   }
 }
 
-// ── Request encoding / decoding ───────────────────────────────────────────
+// ── Client-side Request encoding & Reply decoding ─────────────────────────
 
 export function encodeRequest(req: TernRequest): Buffer {
   const outer = new ProtoWriter();
@@ -336,137 +339,6 @@ export function encodeRequest(req: TernRequest): Buffer {
   return outer.finish();
 }
 
-export function decodeRequest(payload: Buffer): TernRequest | { readonly kind: "unknown" } {
-  const outer = new ProtoReader(payload);
-  while (outer.hasMore) {
-    const tag = outer.readVarintNum();
-    const field = tag >>> 3;
-    const wire = tag & 0x7;
-    if (wire !== WIRE_LEN) {
-      outer.skipField(wire);
-      continue;
-    }
-    const innerBuf = outer.readBytes();
-    const r = new ProtoReader(innerBuf);
-
-    switch (field) {
-      case 1: {
-        let version = 0;
-        let clientKind = 0;
-        let window = "";
-        let fresh = false;
-        let every = false;
-        while (r.hasMore) {
-          const t = r.readVarintNum();
-          const f = t >>> 3;
-          const w = t & 0x7;
-          if (f === 1 && w === WIRE_VARINT) version = r.readVarintNum();
-          else if (f === 3 && w === WIRE_VARINT) clientKind = r.readVarintNum();
-          else if (f === 4 && w === WIRE_LEN) window = r.readString();
-          else if (f === 5 && w === WIRE_VARINT) fresh = r.readVarintNum() !== 0;
-          else if (f === 6 && w === WIRE_VARINT) every = r.readVarintNum() !== 0;
-          else r.skipField(w);
-        }
-        return { kind: "hello", version, clientKind, window, fresh, every };
-      }
-      case 2: {
-        let pane = 0n;
-        let cwd = "";
-        let program = "";
-        const args: string[] = [];
-        let cols = 0;
-        let rows = 0;
-        let keepOpen = false;
-        while (r.hasMore) {
-          const t = r.readVarintNum();
-          const f = t >>> 3;
-          const w = t & 0x7;
-          if (f === 1 && w === WIRE_VARINT) pane = r.readVarintBigInt();
-          else if (f === 2 && w === WIRE_LEN) cwd = r.readString();
-          else if (f === 3 && w === WIRE_LEN) program = r.readString();
-          else if (f === 4 && w === WIRE_LEN) args.push(r.readString());
-          else if (f === 5 && w === WIRE_VARINT) cols = r.readVarintNum();
-          else if (f === 6 && w === WIRE_VARINT) rows = r.readVarintNum();
-          else if (f === 8 && w === WIRE_VARINT) keepOpen = r.readVarintNum() !== 0;
-          else r.skipField(w);
-        }
-        return { kind: "spawn", pane, cwd, program, args, cols, rows, keepOpen };
-      }
-      case 5: {
-        let pane = 0n;
-        while (r.hasMore) {
-          const t = r.readVarintNum();
-          const f = t >>> 3;
-          const w = t & 0x7;
-          if (f === 1 && w === WIRE_VARINT) pane = r.readVarintBigInt();
-          else r.skipField(w);
-        }
-        return { kind: "kill", pane };
-      }
-      case 15: {
-        let id = 0n;
-        while (r.hasMore) {
-          const t = r.readVarintNum();
-          const f = t >>> 3;
-          const w = t & 0x7;
-          if (f === 1 && w === WIRE_VARINT) id = r.readVarintBigInt();
-          else r.skipField(w);
-        }
-        return { kind: "inspect", id };
-      }
-      case 53: {
-        let id = 0n;
-        let line = "";
-        while (r.hasMore) {
-          const t = r.readVarintNum();
-          const f = t >>> 3;
-          const w = t & 0x7;
-          if (f === 1 && w === WIRE_VARINT) id = r.readVarintBigInt();
-          else if (f === 2 && w === WIRE_LEN) line = r.readString();
-          else r.skipField(w);
-        }
-        return { kind: "control", id, line };
-      }
-      case 74: {
-        let id = 0n;
-        let base = 0n;
-        let json = "";
-        while (r.hasMore) {
-          const t = r.readVarintNum();
-          const f = t >>> 3;
-          const w = t & 0x7;
-          if (f === 1 && w === WIRE_VARINT) id = r.readVarintBigInt();
-          else if (f === 2 && w === WIRE_VARINT) base = r.readVarintBigInt();
-          else if (f === 3 && w === WIRE_LEN) json = r.readString();
-          else r.skipField(w);
-        }
-        return { kind: "swap_layout", id, base, json };
-      }
-      default:
-        break;
-    }
-  }
-  return { kind: "unknown" };
-}
-
-// ── Reply encoding (for mock servers/tests) & decoding ────────────────────
-
-function encodePaneInfo(info: TernPaneInfo): Buffer {
-  const w = new ProtoWriter();
-  w.writeUint64(1, info.pane);
-  w.writeString(2, info.program);
-  for (const arg of info.args) {
-    w.writeOptionalString(3, arg);
-  }
-  w.writeString(4, info.cwd);
-  w.writeUint32(5, info.cols);
-  w.writeUint32(6, info.rows);
-  w.writeOptionalSint32(9, info.exited);
-  w.writeBool(11, info.keepOpen);
-  w.writeString(12, info.title);
-  return w.finish();
-}
-
 function decodePaneInfo(buf: Buffer): TernPaneInfo {
   const r = new ProtoReader(buf);
   let pane = 0n;
@@ -479,29 +351,19 @@ function decodePaneInfo(buf: Buffer): TernPaneInfo {
   let keepOpen = false;
   let title = "";
   while (r.hasMore) {
-    const t = r.readVarintNum();
-    const f = t >>> 3;
-    const w = t & 0x7;
-    if (f === 1 && w === WIRE_VARINT) pane = r.readVarintBigInt();
-    else if (f === 2 && w === WIRE_LEN) program = r.readString();
-    else if (f === 3 && w === WIRE_LEN) args.push(r.readString());
-    else if (f === 4 && w === WIRE_LEN) cwd = r.readString();
-    else if (f === 5 && w === WIRE_VARINT) cols = r.readVarintNum();
-    else if (f === 6 && w === WIRE_VARINT) rows = r.readVarintNum();
-    else if (f === 9 && w === WIRE_VARINT) exited = r.readSint32();
-    else if (f === 11 && w === WIRE_VARINT) keepOpen = r.readVarintNum() !== 0;
-    else if (f === 12 && w === WIRE_LEN) title = r.readString();
-    else r.skipField(w);
+    const { field, wire } = r.readTag();
+    if (field === 1 && wire === WIRE_VARINT) pane = r.readVarintBigInt();
+    else if (field === 2 && wire === WIRE_LEN) program = r.readString();
+    else if (field === 3 && wire === WIRE_LEN) args.push(r.readString());
+    else if (field === 4 && wire === WIRE_LEN) cwd = r.readString();
+    else if (field === 5 && wire === WIRE_VARINT) cols = r.readVarintNum();
+    else if (field === 6 && wire === WIRE_VARINT) rows = r.readVarintNum();
+    else if (field === 9 && wire === WIRE_VARINT) exited = r.readSint32();
+    else if (field === 11 && wire === WIRE_VARINT) keepOpen = r.readVarintNum() !== 0;
+    else if (field === 12 && wire === WIRE_LEN) title = r.readString();
+    else r.skipField(wire);
   }
   return { pane, program, args, cwd, cols, rows, exited, keepOpen, title };
-}
-
-function encodeClientInfo(info: TernClientInfo): Buffer {
-  const w = new ProtoWriter();
-  w.writeUint64(1, info.conn);
-  w.writeUint32(3, info.clientKind);
-  w.writeOptionalString(5, info.window);
-  return w.finish();
 }
 
 function decodeClientInfo(buf: Buffer): TernClientInfo {
@@ -510,80 +372,19 @@ function decodeClientInfo(buf: Buffer): TernClientInfo {
   let clientKind = 0;
   let window: string | undefined;
   while (r.hasMore) {
-    const t = r.readVarintNum();
-    const f = t >>> 3;
-    const w = t & 0x7;
-    if (f === 1 && w === WIRE_VARINT) conn = r.readVarintBigInt();
-    else if (f === 3 && w === WIRE_VARINT) clientKind = r.readVarintNum();
-    else if (f === 5 && w === WIRE_LEN) window = r.readString();
-    else r.skipField(w);
+    const { field, wire } = r.readTag();
+    if (field === 1 && wire === WIRE_VARINT) conn = r.readVarintBigInt();
+    else if (field === 3 && wire === WIRE_VARINT) clientKind = r.readVarintNum();
+    else if (field === 5 && wire === WIRE_LEN) window = r.readString();
+    else r.skipField(wire);
   }
   return { conn, clientKind, window };
-}
-
-export function encodeReply(reply: TernReply): Buffer {
-  const outer = new ProtoWriter();
-  const inner = new ProtoWriter();
-
-  switch (reply.kind) {
-    case "welcome":
-      inner.writeUint64(1, reply.ids);
-      inner.writeUint32(7, reply.version);
-      inner.writeOptionalString(9, reply.window);
-      outer.writeMessage(1, inner.finish());
-      break;
-    case "layout":
-      outer.writeMessage(6, inner.finish());
-      break;
-    case "failed":
-      inner.writeUint64(1, reply.pane);
-      inner.writeString(2, reply.error);
-      outer.writeMessage(7, inner.finish());
-      break;
-    case "inspect":
-      inner.writeUint64(1, reply.id);
-      inner.writeOptionalString(2, reply.layout);
-      for (const pane of reply.panes) {
-        inner.writeMessage(3, encodePaneInfo(pane));
-      }
-      for (const client of reply.clients) {
-        inner.writeMessage(4, encodeClientInfo(client));
-      }
-      inner.writeUint64(5, reply.revision);
-      outer.writeMessage(11, inner.finish());
-      break;
-    case "error":
-      inner.writeUint64(1, reply.id);
-      inner.writeString(2, reply.error);
-      outer.writeMessage(15, inner.finish());
-      break;
-    case "event":
-      outer.writeMessage(16, inner.finish());
-      break;
-    case "control":
-      inner.writeUint64(1, reply.id);
-      inner.writeString(2, reply.reply);
-      outer.writeMessage(44, inner.finish());
-      break;
-    case "layout_swapped":
-      inner.writeUint64(1, reply.id);
-      inner.writeBool(2, reply.swapped);
-      inner.writeUint64(3, reply.revision);
-      outer.writeMessage(61, inner.finish());
-      break;
-    case "unknown":
-      break;
-  }
-
-  return outer.finish();
 }
 
 export function decodeReply(payload: Buffer): TernReply {
   const outer = new ProtoReader(payload);
   while (outer.hasMore) {
-    const tag = outer.readVarintNum();
-    const field = tag >>> 3;
-    const wire = tag & 0x7;
+    const { field, wire } = outer.readTag();
     if (wire !== WIRE_LEN) {
       outer.skipField(wire);
       continue;
@@ -597,9 +398,7 @@ export function decodeReply(payload: Buffer): TernReply {
         let version = 0;
         let window: string | undefined;
         while (r.hasMore) {
-          const t = r.readVarintNum();
-          const f = t >>> 3;
-          const w = t & 0x7;
+          const { field: f, wire: w } = r.readTag();
           if (f === 1 && w === WIRE_VARINT) ids = r.readVarintBigInt();
           else if (f === 7 && w === WIRE_VARINT) version = r.readVarintNum();
           else if (f === 9 && w === WIRE_LEN) window = r.readString();
@@ -613,9 +412,7 @@ export function decodeReply(payload: Buffer): TernReply {
         let pane = 0n;
         let error = "";
         while (r.hasMore) {
-          const t = r.readVarintNum();
-          const f = t >>> 3;
-          const w = t & 0x7;
+          const { field: f, wire: w } = r.readTag();
           if (f === 1 && w === WIRE_VARINT) pane = r.readVarintBigInt();
           else if (f === 2 && w === WIRE_LEN) error = r.readString();
           else r.skipField(w);
@@ -629,9 +426,7 @@ export function decodeReply(payload: Buffer): TernReply {
         const clients: TernClientInfo[] = [];
         let revision = 0n;
         while (r.hasMore) {
-          const t = r.readVarintNum();
-          const f = t >>> 3;
-          const w = t & 0x7;
+          const { field: f, wire: w } = r.readTag();
           if (f === 1 && w === WIRE_VARINT) id = r.readVarintBigInt();
           else if (f === 2 && w === WIRE_LEN) layout = r.readString();
           else if (f === 3 && w === WIRE_LEN) panes.push(decodePaneInfo(r.readBytes()));
@@ -645,9 +440,7 @@ export function decodeReply(payload: Buffer): TernReply {
         let id = 0n;
         let error = "";
         while (r.hasMore) {
-          const t = r.readVarintNum();
-          const f = t >>> 3;
-          const w = t & 0x7;
+          const { field: f, wire: w } = r.readTag();
           if (f === 1 && w === WIRE_VARINT) id = r.readVarintBigInt();
           else if (f === 2 && w === WIRE_LEN) error = r.readString();
           else r.skipField(w);
@@ -660,9 +453,7 @@ export function decodeReply(payload: Buffer): TernReply {
         let id = 0n;
         let reply = "";
         while (r.hasMore) {
-          const t = r.readVarintNum();
-          const f = t >>> 3;
-          const w = t & 0x7;
+          const { field: f, wire: w } = r.readTag();
           if (f === 1 && w === WIRE_VARINT) id = r.readVarintBigInt();
           else if (f === 2 && w === WIRE_LEN) reply = r.readString();
           else r.skipField(w);
@@ -674,9 +465,7 @@ export function decodeReply(payload: Buffer): TernReply {
         let swapped = false;
         let revision = 0n;
         while (r.hasMore) {
-          const t = r.readVarintNum();
-          const f = t >>> 3;
-          const w = t & 0x7;
+          const { field: f, wire: w } = r.readTag();
           if (f === 1 && w === WIRE_VARINT) id = r.readVarintBigInt();
           else if (f === 2 && w === WIRE_VARINT) swapped = r.readVarintNum() !== 0;
           else if (f === 3 && w === WIRE_VARINT) revision = r.readVarintBigInt();
