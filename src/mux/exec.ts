@@ -1,4 +1,5 @@
 import net from "node:net";
+import { StringDecoder } from "node:string_decoder";
 
 export interface ExecResult {
   readonly exitCode: number;
@@ -87,6 +88,7 @@ export async function sendUnixJsonRpc<T = unknown>(
 ): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const sock = net.createConnection(socketPath);
+    const decoder = new StringDecoder("utf8");
     let settled = false;
     let buf = "";
 
@@ -110,7 +112,7 @@ export async function sendUnixJsonRpc<T = unknown>(
     });
 
     sock.on("data", (chunk: Buffer) => {
-      buf += chunk.toString("utf8");
+      buf += decoder.write(chunk);
       const nl = buf.indexOf("\n");
       if (nl !== -1) {
         const line = buf.slice(0, nl).trim();
@@ -126,6 +128,7 @@ export async function sendUnixJsonRpc<T = unknown>(
     sock.on("error", (err) => done(() => reject(err)));
     sock.on("end", () => {
       if (!settled) {
+        buf += decoder.end();
         const trimmed = buf.trim();
         if (trimmed.length > 0) {
           try {
