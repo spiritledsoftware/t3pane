@@ -15,7 +15,7 @@ export interface SurfaceRecord {
   readonly id: string;
   readonly kind: SurfaceKind;
   readonly primary: boolean;
-  readonly floating: boolean;
+  floating: boolean;
   readonly params: Record<string, string>;
   paneId: string | null;
   socket: net.Socket | null;
@@ -49,6 +49,23 @@ export class SurfaceManager {
   private readonly onQuit: () => Promise<void>;
   private originPaneId: string | null = null;
   private seq = 1;
+  private lifecycleQueue: Promise<void> = Promise.resolve();
+  private isQuit = false;
+
+  private enqueueLifecycle<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = this.lifecycleQueue;
+    let release!: () => void;
+    this.lifecycleQueue = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return prev.then(async () => {
+      try {
+        return await fn();
+      } finally {
+        release();
+      }
+    });
+  }
 
   constructor(options: {
     readonly runtime: T3ClientRuntime;
@@ -156,6 +173,11 @@ export class SurfaceManager {
    * when running inside a supported multiplexer.
    */
   async materializeInitialSplit(originPaneId: string | null): Promise<void> {
+    return this.enqueueLifecycle(() => this.materializeInitialSplitUnlocked(originPaneId));
+  }
+
+  private async materializeInitialSplitUnlocked(originPaneId: string | null): Promise<void> {
+    if (this.isQuit) return;
     if (originPaneId) this.originPaneId = originPaneId;
 
     if (!this.isNativeSplitMode) {
@@ -244,13 +266,18 @@ export class SurfaceManager {
   }
 
   async cycleRightPanel(): Promise<void> {
+    return this.enqueueLifecycle(() => this.cycleRightPanelUnlocked());
+  }
+
+  private async cycleRightPanelUnlocked(): Promise<void> {
+    if (this.isQuit) return;
     const cycle: ReadonlyArray<SurfaceKind> = ["diff", "files", "terminal", "preview"];
     const cur = this.isNativeSplitMode
       ? this.lastRightPanelKind
       : this.appState.singleRightSurface();
     const next = cur ? cycle[(cycle.indexOf(cur) + 1) % cycle.length]! : "diff";
     this.lastRightPanelKind = next;
-    await this.openSurface(next, { noToggle: true });
+    await this.openSurfaceUnlocked(next, { noToggle: true });
   }
 
   async openSurface(
@@ -266,16 +293,42 @@ export class SurfaceManager {
       readonly noToggle?: boolean;
     },
   ): Promise<SurfaceRecord | null> {
+    return this.enqueueLifecycle(() => this.openSurfaceUnlocked(kind, options));
+  }
+
+  private async openSurfaceUnlocked(
+    kind: SurfaceKind,
+    options?: {
+      readonly id?: string;
+      readonly params?: Record<string, string>;
+      readonly direction?: SplitDirection;
+      readonly ratio?: number;
+      readonly floating?: boolean;
+      readonly title?: string;
+      readonly focus?: boolean;
+      readonly noToggle?: boolean;
+    },
+  ): Promise<SurfaceRecord | null> {
+    if (this.isQuit) return null;
+
     if (!this.isNativeSplitMode) {
       // Single-pane mode routes inside SinglePaneShell
       if (kind === "sidebar") {
-        this.appState.setSidebarVisible((v) => !v);
+        const nextVisible = !this.appState.sidebarVisible();
+        this.appState.setSidebarVisible(nextVisible);
+        if (!nextVisible && this.appState.focusedRegion() === "sidebar") {
+          this.appState.setFocusedRegion("main");
+        }
         return null;
       }
       if (kind === "details") {
+        const nextOpen = !this.appState.preferences().detailsRailOpen;
         this.appState.updatePreferences({
-          detailsRailOpen: !this.appState.preferences().detailsRailOpen,
+          detailsRailOpen: nextOpen,
         });
+        if (!nextOpen && this.appState.focusedRegion() === "details") {
+          this.appState.setFocusedRegion("main");
+        }
         return null;
       }
       if (
@@ -335,7 +388,7 @@ export class SurfaceManager {
       id,
       kind,
       primary: id === "sidebar" || id === "main-thread",
-      floating: wantFloat && this.isNativeFloatMode,
+      floating: false,
       params: options?.params,
       title: options?.title ?? `T3 ${kind}`,
     });
@@ -352,6 +405,7 @@ export class SurfaceManager {
           title: record.title,
           focus: options?.focus ?? true,
         });
+        record.floating = true;
         this.appState.setFocusedSurfaceId(record.id);
         return record;
       } catch (err) {
@@ -372,6 +426,7 @@ export class SurfaceManager {
         title: record.title,
         focus: options?.focus ?? true,
       });
+      record.floating = false;
       this.appState.setFocusedSurfaceId(record.id);
       return record;
     } catch (err) {
@@ -387,9 +442,14 @@ export class SurfaceManager {
    * - Falls back cleanly to an in-pane modal overlay (`appState.setOverlay`) on `herdr`, `herdr-app`, `tmux < 3.7`, and `--single`.
    */
   async openOverlay(mode: OverlayMode): Promise<void> {
+    return this.enqueueLifecycle(() => this.openOverlayUnlocked(mode));
+  }
+
+  private async openOverlayUnlocked(mode: OverlayMode): Promise<void> {
+    if (this.isQuit) return;
     this.appState.setOverlay(mode);
     if (mode.kind === "none") {
-      await this.closeSurface("overlay");
+      await this.closeSurfaceUnlocked("overlay");
       return;
     }
     if (this.isNativeSplitMode && this.isNativeFloatMode) {
@@ -412,7 +472,7 @@ export class SurfaceManager {
         "thread-context-menu": "Thread Actions",
         confirm: "Confirm",
       };
-      await this.openSurface("overlay", {
+      await this.openSurfaceUnlocked("overlay", {
         id: "overlay",
         floating: true,
         title: titleMap[mode.kind] ?? "T3 Overlay",
@@ -422,9 +482,14 @@ export class SurfaceManager {
   }
 
   async closeOverlay(): Promise<void> {
+    return this.enqueueLifecycle(() => this.closeOverlayUnlocked());
+  }
+
+  private async closeOverlayUnlocked(): Promise<void> {
+    if (this.isQuit) return;
     this.appState.setOverlay({ kind: "none" });
     if (this.surfaces.has("overlay")) {
-      await this.closeSurface("overlay");
+      await this.closeSurfaceUnlocked("overlay");
       const mainPane = this.surfaces.get("main-thread")?.paneId;
       if (mainPane) {
         await this.mux.focusPane(mainPane).catch(() => {});
@@ -442,6 +507,15 @@ export class SurfaceManager {
     readonly isLocalEnvironment: boolean;
     readonly title?: string;
   }): Promise<void> {
+    return this.enqueueLifecycle(() => this.openTerminalUnlocked(options));
+  }
+
+  private async openTerminalUnlocked(options: {
+    readonly cwd: string;
+    readonly isLocalEnvironment: boolean;
+    readonly title?: string;
+  }): Promise<void> {
+    if (this.isQuit) return;
     if (this.isNativeSplitMode && options.isLocalEnvironment && this.mux.capabilities.nativeShell) {
       try {
         const anchor = this.surfaces.get("main-thread")?.paneId ?? this.originPaneId ?? undefined;
@@ -458,7 +532,7 @@ export class SurfaceManager {
         this.appState.pushToast(`Native shell failed, using T3 PTY: ${String(err)}`, "warning");
       }
     }
-    await this.openSurface("terminal", {
+    await this.openSurfaceUnlocked("terminal", {
       direction: "down",
       ratio: 0.35,
       title: options.title ?? "T3 Terminal",
@@ -473,6 +547,18 @@ export class SurfaceManager {
     readonly title?: string;
     readonly command?: string;
   }): Promise<boolean> {
+    return this.enqueueLifecycle(() => this.openNativeShellSplitUnlocked(options));
+  }
+
+  private async openNativeShellSplitUnlocked(options: {
+    readonly cwd: string;
+    readonly isLocalEnvironment: boolean;
+    readonly direction: SplitDirection;
+    readonly ratio?: number;
+    readonly title?: string;
+    readonly command?: string;
+  }): Promise<boolean> {
+    if (this.isQuit) return false;
     if (!this.isNativeSplitMode || !options.isLocalEnvironment) return false;
     const anchor = this.surfaces.get("main-thread")?.paneId ?? this.originPaneId ?? undefined;
     if (options.command) {
@@ -525,21 +611,27 @@ export class SurfaceManager {
     const title = path.basename(options.filePath);
 
     if (this.isNativeSplitMode) {
-      try {
-        const anchor = this.surfaces.get("main-thread")?.paneId ?? this.originPaneId ?? undefined;
-        const paneId = await this.mux.openSplit(argv, {
-          direction: "right",
-          originPaneId: anchor,
-          ratio: 0.48,
-          title,
-          cwd: options.cwd ?? path.dirname(options.filePath),
-          focus: true,
-        });
-        this.shellPaneIds.add(paneId);
-        return true;
-      } catch (err) {
-        this.appState.pushToast(`Split editor failed: ${String(err)}`, "warning");
-      }
+      const opened = await this.enqueueLifecycle(async () => {
+        if (this.isQuit) return null;
+        try {
+          const anchor = this.surfaces.get("main-thread")?.paneId ?? this.originPaneId ?? undefined;
+          const paneId = await this.mux.openSplit(argv, {
+            direction: "right",
+            originPaneId: anchor,
+            ratio: 0.48,
+            title,
+            cwd: options.cwd ?? path.dirname(options.filePath),
+            focus: true,
+          });
+          this.shellPaneIds.add(paneId);
+          return true;
+        } catch (err) {
+          this.appState.pushToast(`Split editor failed: ${String(err)}`, "warning");
+          return false;
+        }
+      });
+      if (opened === null) return false;
+      if (opened) return true;
     }
 
     const surface = this.surfaces.get(options.surfaceId);
@@ -609,23 +701,34 @@ export class SurfaceManager {
       });
       watcher.unref?.();
 
-      try {
-        const anchor = this.surfaces.get("main-thread")?.paneId ?? this.originPaneId ?? undefined;
-        const paneId = await this.mux.openSplit(shellWrap, {
-          direction: "down",
-          originPaneId: anchor,
-          ratio: 0.45,
-          title: "Compose ($EDITOR)",
-          cwd: options.cwd ?? process.cwd(),
-          focus: true,
-        });
-        this.shellPaneIds.add(paneId);
-        this.appState.pushToast(`Editing draft in ${path.basename(editor.cmd)} (live sync on save)`, "info");
-        return;
-      } catch {
+      const opened = await this.enqueueLifecycle(async () => {
+        if (this.isQuit) return "quit" as const;
         try {
-          watcher.close();
+          const anchor = this.surfaces.get("main-thread")?.paneId ?? this.originPaneId ?? undefined;
+          const paneId = await this.mux.openSplit(shellWrap, {
+            direction: "down",
+            originPaneId: anchor,
+            ratio: 0.45,
+            title: "Compose ($EDITOR)",
+            cwd: options.cwd ?? process.cwd(),
+            focus: true,
+          });
+          this.shellPaneIds.add(paneId);
+          this.appState.pushToast(`Editing draft in ${path.basename(editor.cmd)} (live sync on save)`, "info");
+          return "opened" as const;
+        } catch {
+          return "failed" as const;
+        }
+      });
+      if (opened === "opened") return;
+      try {
+        watcher.close();
+      } catch {}
+      if (opened === "quit") {
+        try {
+          fs.rmSync(tmpDir, { recursive: true, force: true });
         } catch {}
+        return;
       }
     }
 
@@ -657,6 +760,11 @@ export class SurfaceManager {
   }
 
   async focusSurface(surfaceId: string): Promise<boolean> {
+    return this.enqueueLifecycle(() => this.focusSurfaceUnlocked(surfaceId));
+  }
+
+  private async focusSurfaceUnlocked(surfaceId: string): Promise<boolean> {
+    if (this.isQuit) return false;
     const surface = this.surfaces.get(surfaceId);
     if (!surface?.paneId) return false;
     await this.mux.focusPane(surface.paneId);
@@ -665,12 +773,21 @@ export class SurfaceManager {
   }
 
   async focusNextSurface(delta: 1 | -1 = 1): Promise<void> {
+    return this.enqueueLifecycle(() => this.focusNextSurfaceUnlocked(delta));
+  }
+
+  private async focusNextSurfaceUnlocked(delta: 1 | -1 = 1): Promise<void> {
+    if (this.isQuit) return;
     if (!this.isNativeSplitMode) {
       const regions: Array<"sidebar" | "main" | "right" | "details"> = [];
       if (this.appState.sidebarVisible()) regions.push("sidebar");
       regions.push("main");
       if (this.appState.singleRightSurface() !== null) regions.push("right");
-      if (this.appState.preferences().detailsRailOpen && this.appState.singleMainView() === "thread") {
+      if (
+        this.appState.preferences().detailsRailOpen &&
+        this.appState.singleMainView() === "thread" &&
+        this.appState.singleRightSurface() === null
+      ) {
         regions.push("details");
       }
       const idx = Math.max(0, regions.indexOf(this.appState.focusedRegion()));
@@ -818,11 +935,17 @@ export class SurfaceManager {
 
   /** Close a specific secondary surface and its native multiplexer pane. */
   async closeSurface(surfaceId: string): Promise<void> {
+    return this.enqueueLifecycle(() => this.closeSurfaceUnlocked(surfaceId));
+  }
+
+  private async closeSurfaceUnlocked(surfaceId: string): Promise<void> {
+    if (this.isQuit) return;
     if (!this.isNativeSplitMode) {
       const right = this.appState.singleRightSurface();
       if (right) {
         this.appState.recordClosedView(right);
         this.appState.setSingleRightSurface(null);
+        this.appState.setRightPanelMaximized(false);
         this.appState.setFocusedRegion("main");
       } else if (this.appState.singleMainView() !== "thread") {
         this.appState.recordClosedView(this.appState.singleMainView());
@@ -861,6 +984,11 @@ export class SurfaceManager {
 
   /** Detach all clients while keeping the daemon + `@t3tools/client-runtime` warm in RAM. */
   async detachAll(): Promise<void> {
+    return this.enqueueLifecycle(() => this.detachAllUnlocked());
+  }
+
+  private async detachAllUnlocked(): Promise<void> {
+    if (this.isQuit) return;
     const snapshot = Array.from(this.surfaces.values());
     for (const surface of snapshot) {
       const tty = surface.tty;
@@ -891,6 +1019,12 @@ export class SurfaceManager {
 
   /** Quit the entire `t3pane` session: close all tracked panes and shut down the daemon cleanly. */
   async quitAll(): Promise<void> {
+    return this.enqueueLifecycle(() => this.quitAllUnlocked());
+  }
+
+  private async quitAllUnlocked(): Promise<void> {
+    if (this.isQuit) return;
+    this.isQuit = true;
     const panesToClose = new Set<string>();
     for (const surface of this.surfaces.values()) {
       if (surface.paneId) panesToClose.add(surface.paneId);
