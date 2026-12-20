@@ -62,12 +62,11 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
     return res._tag === "Success" ? res.value.entries : [];
   });
 
-  // Reset stale file selection when cwd changes across threads/projects/worktrees
+  // Reset cursor when cwd changes across threads/projects/worktrees; stale selection clearing is handled via cwd-scoped state
   createEffect(
     on(
       cwd,
       () => {
-        ui.appState.setSelectedFilePath(null);
         setCursorIdx(0);
       },
       { defer: true },

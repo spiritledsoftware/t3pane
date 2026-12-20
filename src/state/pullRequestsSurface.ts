@@ -305,16 +305,6 @@ export function deriveAvailablePullRequestActions(
         tone: "success",
       });
     }
-    if (
-      detail.capabilities.deleteBranch === true &&
-      canPerformPullRequestAction(detail, "delete-branch")
-    ) {
-      items.push({
-        action: "delete-branch",
-        label: "delete-branch",
-        tone: "error",
-      });
-    }
   } else if (detail.state === "merged") {
     if (canPerformPullRequestAction(detail, "revert")) {
       items.push({
@@ -323,16 +313,18 @@ export function deriveAvailablePullRequestActions(
         tone: "warning",
       });
     }
-    if (
-      detail.capabilities.deleteBranch === true &&
-      canPerformPullRequestAction(detail, "delete-branch")
-    ) {
-      items.push({
-        action: "delete-branch",
-        label: "delete-branch",
-        tone: "error",
-      });
-    }
+  }
+
+  if (
+    detail.state !== "open" &&
+    detail.capabilities.deleteBranch === true &&
+    canPerformPullRequestAction(detail, "delete-branch")
+  ) {
+    items.push({
+      action: "delete-branch",
+      label: "delete-branch",
+      tone: "error",
+    });
   }
 
   return items;

@@ -82,6 +82,20 @@ export function resolveSelectedFilePathForCwd(
   return selectedPath;
 }
 
+export function isSelectedFileStaleForCwd(
+  selectedPath: string | null,
+  selectedCwd: string | null,
+  nextCwd: string | null,
+  prevCwd: string | null | undefined,
+): boolean {
+  if (selectedPath === null) return false;
+  return (
+    nextCwd === null ||
+    (selectedCwd !== null && selectedCwd !== nextCwd) ||
+    (selectedCwd === null && prevCwd !== null && prevCwd !== undefined)
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Issues surface helpers
 // ---------------------------------------------------------------------------

@@ -79,6 +79,7 @@ import {
   type ThreadStatusContext,
 } from "../state/threadStatus.ts";
 import { resolveToggleReadAction } from "../state/threadVisits.ts";
+import { isSelectedFileStaleForCwd } from "../state/workspaceSurfaces.ts";
 import {
   buildSyntaxStyleForRenderer,
   resolveTuiTheme,
@@ -1081,8 +1082,17 @@ export const T3UiProvider: ParentComponent<{
   createEffect(
     on(
       activeWorkspaceCwd,
-      () => {
-        appState.setSelectedFilePath(null);
+      (nextCwd, prevCwd) => {
+        if (
+          isSelectedFileStaleForCwd(
+            appState.selectedFilePath(),
+            appState.selectedFileCwd(),
+            nextCwd,
+            prevCwd,
+          )
+        ) {
+          appState.setSelectedFilePath(null);
+        }
       },
       { defer: true },
     ),

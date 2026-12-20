@@ -8,6 +8,7 @@ import {
 import { clampSelectionIndex } from "../src/state/secondarySurfaces.ts";
 import {
   deriveFileRowVisualState,
+  isSelectedFileStaleForCwd,
   resolveFullThreadDiffTurnCount,
   resolveIssueIdentity,
   resolveSelectedFilePathForCwd,
@@ -182,6 +183,31 @@ describe("Files surface helpers", () => {
     // No active cwd rejects any selection; legacy selection with null cwd resolves when cwd is set
     expect(resolveSelectedFilePathForCwd("src/app.ts", "/repo-a", null)).toBeNull();
     expect(resolveSelectedFilePathForCwd("src/app.ts", null, "/repo-a")).toBe("src/app.ts");
+  });
+
+  test("atomically updates selectedFilePath/selectedFileCwd and only clears genuinely stale selections", () => {
+    const appState = createAppState();
+
+    // Atomic update: switching from (/repo-a, a.ts) to (/repo-b, b.ts) updates both signals together
+    appState.setSelectedFilePath("a.ts", "/repo-a");
+    appState.setSelectedFilePath("b.ts", "/repo-b");
+    expect(appState.selectedFilePath()).toBe("b.ts");
+    expect(appState.selectedFileCwd()).toBe("/repo-b");
+
+    // null -> /repo-b hydration preserves a fresh (b.ts, /repo-b) selection
+    expect(isSelectedFileStaleForCwd("b.ts", "/repo-b", "/repo-b", null)).toBe(false);
+    // Sibling pane propagation /repo-a -> /repo-b preserves a fresh (b.ts, /repo-b) selection
+    expect(isSelectedFileStaleForCwd("b.ts", "/repo-b", "/repo-b", "/repo-a")).toBe(false);
+    // Stale selection from /repo-a when moving to /repo-b IS cleared
+    expect(isSelectedFileStaleForCwd("a.ts", "/repo-a", "/repo-b", "/repo-a")).toBe(true);
+    // Moving to null cwd clears any selection
+    expect(isSelectedFileStaleForCwd("b.ts", "/repo-b", null, "/repo-b")).toBe(true);
+    // Legacy selection (selectedCwd === null) is preserved on initial null -> /repo-b hydration,
+    // but cleared when switching /repo-a -> /repo-b
+    expect(isSelectedFileStaleForCwd("a.ts", null, "/repo-b", null)).toBe(false);
+    expect(isSelectedFileStaleForCwd("a.ts", null, "/repo-b", "/repo-a")).toBe(true);
+    // No selection at all is never stale
+    expect(isSelectedFileStaleForCwd(null, null, "/repo-b", "/repo-a")).toBe(false);
   });
 });
 

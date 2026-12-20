@@ -460,12 +460,14 @@ export function createAppState() {
   const [selectedFilePath, setSelectedFilePathRaw] = createSignal<string | null>(null);
   const [selectedFileCwd, setSelectedFileCwd] = createSignal<string | null>(null);
   const setSelectedFilePath = (path: string | null, cwd?: string | null) => {
-    setSelectedFilePathRaw(path);
-    if (path === null) {
-      setSelectedFileCwd(null);
-    } else if (cwd !== undefined) {
-      setSelectedFileCwd(cwd);
-    }
+    batch(() => {
+      setSelectedFilePathRaw(path);
+      if (path === null) {
+        setSelectedFileCwd(null);
+      } else if (cwd !== undefined) {
+        setSelectedFileCwd(cwd);
+      }
+    });
   };
   const [diffScope, setDiffScope] = createSignal<"branch" | "unstaged" | "latest">("branch");
   const [referenceHintsBySurface, setReferenceHintsBySurface] = createSignal<
