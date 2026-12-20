@@ -1,6 +1,7 @@
 import {
   dedupeProviderSkillsByName,
   isProviderSkillUserInvocable,
+  providerSkillSearchText,
   resolveProviderSkillsForCwd,
 } from "@t3tools/client-runtime/providerSkills";
 import type {
@@ -17,19 +18,36 @@ import {
 import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
 import { fuzzyMatch } from "../fuzzy.ts";
 
+export type ComposerTriggerKind = "/" | "@" | "$";
+
 export interface DetectedComposerMenuTrigger {
-  readonly kind: "/" | "@" | "$";
+  readonly kind: ComposerTriggerKind;
   readonly query: string;
   readonly rangeStart: number;
   readonly rangeEnd: number;
 }
 
-export interface ComposerTriggerSkillItem {
-  readonly skill: ServerProviderSkill;
+export interface ComposerTriggerItem {
   readonly label: string;
   readonly insert: string;
   readonly desc?: string;
   readonly matchIndices?: ReadonlyArray<number>;
+}
+
+/**
+ * Stable identity for dismissing a trigger token via Escape: keyed by `(kind, rangeStart)`
+ * without `query` so typing more characters into a dismissed token (e.g. `echo $HOME`) does not
+ * re-open the popover until the caret leaves the token.
+ */
+export function triggerDismissKey(
+  trigger: Pick<DetectedComposerMenuTrigger, "kind" | "rangeStart">,
+): string {
+  return `${trigger.kind}:${trigger.rangeStart}`;
+}
+
+export function wrapTriggerIndex(index: number, total: number): number {
+  if (total <= 0) return 0;
+  return ((index % total) + total) % total;
 }
 
 /**
@@ -119,20 +137,22 @@ function normalizeDescription(skill: ServerProviderSkill): string | undefined {
 
 /**
  * Filters, deduplicates, and ranks user-invocable provider skills for the active cwd.
+ * Case-insensitive + NFC-normalized matching matches upstream `providerSkillSearch`:
+ * fuzzy subsequence matching applies to skill names/displayNames, while descriptions and
+ * scopes require contiguous substring matches so short `$var` prose does not hijack Enter.
  */
 export function searchComposerSkills(
   provider: ServerProvider | null | undefined,
   cwd: string | null | undefined,
   rawQuery: string,
-): ComposerTriggerSkillItem[] {
+): ComposerTriggerItem[] {
   if (!provider) return [];
   const rawSkills = resolveProviderSkillsForCwd(provider, cwd);
   const invocable = dedupeProviderSkillsByName(rawSkills.filter(isProviderSkillUserInvocable));
-  const query = rawQuery.trim().replace(/^\p{Sc}+/u, "");
+  const query = providerSkillSearchText(rawQuery.trim().replace(/^\p{Sc}+/u, ""));
 
   if (!query) {
     return invocable.map((skill) => ({
-      skill,
       label: `$${skill.name}`,
       insert: `$${skill.name}`,
       desc: normalizeDescription(skill),
@@ -140,41 +160,43 @@ export function searchComposerSkills(
   }
 
   const ranked: Array<{
-    readonly item: ComposerTriggerSkillItem;
+    readonly item: ComposerTriggerItem;
     readonly score: number;
     readonly origIdx: number;
   }> = [];
 
   for (let i = 0; i < invocable.length; i++) {
     const skill = invocable[i]!;
-    const nameMatch = fuzzyMatch(query, skill.name);
-    const displayName = formatProviderSkillDisplayName(skill);
-    const displayMatch = displayName !== skill.name ? fuzzyMatch(query, displayName) : null;
+    const normalizedName = providerSkillSearchText(skill.name);
+    const nameMatch = fuzzyMatch(query, normalizedName);
     const desc = normalizeDescription(skill);
-    const descMatch = !nameMatch && !displayMatch && desc ? fuzzyMatch(query, desc) : null;
-    const scopeMatch =
-      !nameMatch && !displayMatch && !descMatch && skill.scope
-        ? fuzzyMatch(query, skill.scope)
-        : null;
 
     let score: number | null = null;
     let matchIndices: ReadonlyArray<number> | undefined;
 
     if (nameMatch) {
       score = nameMatch.score + 40;
-      matchIndices = nameMatch.indices.map((idx) => idx + 1);
-    } else if (displayMatch) {
-      score = displayMatch.score + 20;
-    } else if (descMatch) {
-      score = descMatch.score;
-    } else if (scopeMatch) {
-      score = scopeMatch.score - 10;
+      if (normalizedName.length === skill.name.length) {
+        matchIndices = nameMatch.indices.map((idx) => idx + 1);
+      }
+    } else {
+      const displayName = formatProviderSkillDisplayName(skill);
+      const displayMatch =
+        displayName !== skill.name
+          ? fuzzyMatch(query, providerSkillSearchText(displayName))
+          : null;
+      if (displayMatch) {
+        score = displayMatch.score + 20;
+      } else if (desc && providerSkillSearchText(desc).includes(query)) {
+        score = 10;
+      } else if (skill.scope && providerSkillSearchText(skill.scope).includes(query)) {
+        score = 0;
+      }
     }
 
     if (score !== null) {
       ranked.push({
         item: {
-          skill,
           label: `$${skill.name}`,
           insert: `$${skill.name}`,
           desc,
@@ -191,8 +213,9 @@ export function searchComposerSkills(
 }
 
 /**
- * Replaces `[rangeStart, rangeEnd)` with `${insert} `, avoiding double spaces if a trailing
- * space is already present after the trigger token.
+ * Replaces the full trigger token starting at `rangeStart` (extending past any non-whitespace
+ * tail after `rangeEnd` so mid-token completions never leave suffix fragments behind) with
+ * `${insert} `, avoiding double spaces if a trailing space already follows the token.
  */
 export function applyComposerTriggerReplacement(
   text: string,
@@ -200,10 +223,32 @@ export function applyComposerTriggerReplacement(
   rangeEnd: number,
   insert: string,
 ): { readonly text: string; readonly cursor: number } {
-  const replacement = `${insert} `;
-  const extendedEnd =
-    text[rangeEnd] === " " && replacement.endsWith(" ") ? rangeEnd + 1 : rangeEnd;
-  return replaceTextRange(text, rangeStart, extendedEnd, replacement);
+  let tokenEnd = Math.max(rangeStart, Math.min(text.length, rangeEnd));
+  while (tokenEnd < text.length && !/\s/.test(text[tokenEnd]!)) {
+    tokenEnd += 1;
+  }
+  const extendedEnd = text[tokenEnd] === " " ? tokenEnd + 1 : tokenEnd;
+  return replaceTextRange(text, rangeStart, extendedEnd, `${insert} `);
+}
+
+/**
+ * Responsive row cap for the floating trigger popover based on terminal height so short panes
+ * never crush the composer or transcript.
+ */
+export function computeTriggerMaxVisible(terminalHeight: number): number {
+  if (terminalHeight < 16) return 3;
+  if (terminalHeight < 22) return 5;
+  return 8;
+}
+
+/**
+ * Available description width inside a trigger popover row, returning `0` when showing a
+ * description would crowd or clip the primary label.
+ */
+export function computeTriggerDescWidth(paneWidth: number, labelLength: number): number {
+  if (paneWidth < 48) return 0;
+  const available = paneWidth - labelLength - 10;
+  return available >= 12 ? available : 0;
 }
 
 /**
@@ -216,16 +261,17 @@ export function computeTriggerWindow(
   maxVisible = 8,
 ): { readonly start: number; readonly end: number; readonly activeIndex: number } {
   if (total <= 0) return { start: 0, end: 0, activeIndex: 0 };
-  const activeIndex = ((selectedIndex % total) + total) % total;
-  if (total <= maxVisible) {
+  const cap = Math.max(1, maxVisible);
+  const activeIndex = wrapTriggerIndex(selectedIndex, total);
+  if (total <= cap) {
     return { start: 0, end: total, activeIndex };
   }
-  const half = Math.floor(maxVisible / 2);
+  const half = Math.floor(cap / 2);
   let start = Math.max(0, activeIndex - half);
-  let end = start + maxVisible;
+  let end = start + cap;
   if (end > total) {
     end = total;
-    start = Math.max(0, end - maxVisible);
+    start = Math.max(0, end - cap);
   }
   return { start, end, activeIndex };
 }

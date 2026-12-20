@@ -46,10 +46,16 @@ import {
 import { fuzzyMatch } from "../fuzzy.ts";
 import {
   applyComposerTriggerReplacement,
+  computeTriggerDescWidth,
+  computeTriggerMaxVisible,
   computeTriggerWindow,
   detectComposerMenuTrigger,
   resolveActiveComposerProvider,
   searchComposerSkills,
+  triggerDismissKey,
+  wrapTriggerIndex,
+  type ComposerTriggerItem,
+  type ComposerTriggerKind,
 } from "../thread/composerTriggers.ts";
 import {
   computeComposerLines,
@@ -213,12 +219,14 @@ export function ThreadSurface(props: {
   const [userInputStep, setUserInputStep] = createSignal(0);
   const [userInputAnswers, setUserInputAnswers] = createSignal<Record<string, string | string[]>>({});
   const [triggerIndex, setTriggerIndex] = createSignal(0);
+  const [triggerMenuArmed, setTriggerMenuArmed] = createSignal(false);
   const [dismissedTriggerKey, setDismissedTriggerKey] = createSignal<string | null>(null);
   const [secretInputText, setSecretInputText] = createSignal("");
   const [revealSecret, setRevealSecret] = createSignal(false);
   const [scrolledAboveBottom, setScrolledAboveBottom] = createSignal(false);
   let textareaRef: TextareaRenderable | undefined;
   let scrollboxRef: ScrollBoxRenderable | undefined;
+  let suppressArmOnContentChange = false;
 
   const syncScrolledAboveBottom = () => {
     const sb = scrollboxRef;
@@ -242,33 +250,58 @@ export function ThreadSurface(props: {
     }
   };
 
-  const applyComposerText = (next: string, cursorIndex?: number) => {
-    const targetCursor = Math.max(0, Math.min(next.length, cursorIndex ?? next.length));
-    setComposerText(next);
-    setComposerCursorIndex(targetCursor);
-    ui.appState.setDraftText(draftKey(), next);
-    if (textareaRef) {
-      if (textareaRef.plainText !== next) {
-        textareaRef.replaceText(next);
-      }
-      try {
-        textareaRef.cursorOffset = textareaRef.editBuffer.stringIndexToCellOffset(targetCursor);
-      } catch {
-        // Ignore cursor positioning errors if buffer is being torn down
-      }
-      setComposerCursorIndex(targetCursor);
+  const syncTextareaCursorOffset = (ta: TextareaRenderable, index: number) => {
+    try {
+      ta.cursorOffset = ta.editBuffer.stringIndexToCellOffset(index);
+    } catch {
+      // Ignore cursor positioning errors if buffer is being torn down
     }
   };
 
-  const activeEnvId = createMemo(() => threadRef()?.environmentId ?? ui.primaryEnvId());
+  const applyComposerText = (next: string, cursorIndex?: number) => {
+    const targetCursor = Math.max(0, Math.min(next.length, cursorIndex ?? next.length));
+    setTriggerMenuArmed(false);
+    // Mutate the textarea before updating appState draftTexts so the draft-sync effect
+    // observes `plainText === saved` and does not call `setText` (which would wipe undo history).
+    if (textareaRef) {
+      suppressArmOnContentChange = true;
+      try {
+        if (textareaRef.plainText !== next) {
+          textareaRef.replaceText(next);
+        }
+        syncTextareaCursorOffset(textareaRef, targetCursor);
+      } finally {
+        suppressArmOnContentChange = false;
+      }
+    }
+    setComposerText(next);
+    setComposerCursorIndex(targetCursor);
+    ui.appState.setDraftText(draftKey(), next);
+  };
 
-  const activeCwd = createMemo(
-    () =>
-      scopedShell()?.thread.worktreePath ??
-      scopedShell()?.project?.workspaceRoot ??
-      ui.activeProject()?.project.workspaceRoot ??
-      null,
-  );
+  const activeEnvId = createMemo(() => threadRef()?.environmentId ?? ui.primaryEnvId());
+  const isPinnedToForeignEnv = createMemo(() => {
+    const envId = activeEnvId();
+    const primary = ui.primaryEnvId();
+    return Boolean(envId && primary && envId !== primary);
+  });
+
+  const activeCwd = createMemo(() => {
+    const sh = scopedShell();
+    if (sh) {
+      return sh.thread.worktreePath ?? sh.project?.workspaceRoot ?? null;
+    }
+    const envId = activeEnvId();
+    const draft = ui.appState.activeDraft();
+    if (draft && (!envId || draft.environmentId === envId) && draft.worktreePath) {
+      return draft.worktreePath;
+    }
+    const proj = ui.activeProject();
+    if (proj && (!envId || proj.environmentId === envId)) {
+      return proj.project.workspaceRoot;
+    }
+    return null;
+  });
 
   const threadServerConfig = useDynamicAtom(
     ui.runtime.registry,
@@ -282,8 +315,8 @@ export function ThreadSurface(props: {
 
   const activeProvider = createMemo(() =>
     resolveActiveComposerProvider(
-      threadServerConfig() ?? ui.activeServerConfig(),
-      ui.appState.selectedProvider(),
+      threadServerConfig() ?? (isPinnedToForeignEnv() ? null : ui.activeServerConfig()),
+      isPinnedToForeignEnv() ? null : ui.appState.selectedProvider(),
       scopedShell()?.thread.modelSelection?.instanceId,
     ),
   );
@@ -321,7 +354,7 @@ export function ThreadSurface(props: {
   const vcsStatusRes = useDynamicAtom(
     ui.runtime.registry,
     () => {
-      const envId = threadRef()?.environmentId ?? ui.primaryEnvId();
+      const envId = activeEnvId();
       const dir = activeCwd();
       if (!envId || !dir || !ui.runtime.atoms.vcs?.status) return null;
       return ui.runtime.atoms.vcs.status({
@@ -360,25 +393,40 @@ export function ThreadSurface(props: {
     return buildContextMeter(snap.usedTokens, snap.maxTokens ?? null, snap.usedPercentage ?? null, 5);
   });
 
-  // Cursor-aware inline trigger detection (`/` commands, `@` files/threads/projects, `$` skills)
+  // Cursor-aware inline trigger detection (`/` commands, `@` files/threads/projects, `$` skills).
+  // Only armed on user text edits so pure cursor motion, draft restores, and history recall never
+  // hijack Up/Down navigation.
   const detectedTrigger = createMemo(() =>
-    detectComposerMenuTrigger(composerText(), composerCursorIndex()),
+    triggerMenuArmed() ? detectComposerMenuTrigger(composerText(), composerCursorIndex()) : null,
   );
 
-  const detectedTriggerKey = createMemo(() => {
+  const detectedTriggerTokenKey = createMemo(() => {
     const t = detectedTrigger();
-    return t ? `${t.kind}:${t.rangeStart}:${t.query}` : null;
+    return t ? triggerDismissKey(t) : null;
+  });
+
+  const detectedTriggerQueryKey = createMemo(() => {
+    const t = detectedTrigger();
+    return t ? `${triggerDismissKey(t)}:${t.query}` : null;
   });
 
   createEffect(
-    on(detectedTriggerKey, (key) => {
-      setTriggerIndex(0);
-      if (key === null || dismissedTriggerKey() !== key) {
+    on(detectedTriggerTokenKey, (tokenKey) => {
+      if (tokenKey === null) {
+        setTriggerMenuArmed(false);
+        setDismissedTriggerKey(null);
+      } else if (dismissedTriggerKey() !== tokenKey) {
         setDismissedTriggerKey(null);
       }
       if (detectedTrigger()?.kind === "$") {
         refreshProviderWorkspaceSnapshot();
       }
+    }),
+  );
+
+  createEffect(
+    on(detectedTriggerQueryKey, () => {
+      setTriggerIndex(0);
     }),
   );
 
@@ -418,6 +466,7 @@ export function ThreadSurface(props: {
     on(draftKey, () => {
       setHistoryCursor(null);
       setHistoryDraftBackup("");
+      setTriggerMenuArmed(false);
       setDismissedTriggerKey(null);
       setScrolledAboveBottom(false);
     }),
@@ -426,15 +475,17 @@ export function ThreadSurface(props: {
     const key = draftKey();
     const saved = ui.appState.getDraftText(key);
     if (untrack(composerText) !== saved) {
+      setTriggerMenuArmed(false);
       setComposerText(saved);
       setComposerCursorIndex(saved.length);
     }
     if (textareaRef && textareaRef.plainText !== saved) {
-      textareaRef.setText(saved);
+      suppressArmOnContentChange = true;
       try {
-        textareaRef.cursorOffset = textareaRef.editBuffer.stringIndexToCellOffset(saved.length);
-      } catch {
-        // Ignore if buffer is unavailable
+        textareaRef.setText(saved);
+        syncTextareaCursorOffset(textareaRef, saved.length);
+      } finally {
+        suppressArmOnContentChange = false;
       }
     }
   });
@@ -516,6 +567,7 @@ export function ThreadSurface(props: {
       isFocused() && (composerFocused() || ui.appState.threadFindQuery() !== null),
     composerFocus: isFocused() && composerFocused(),
     composerEmpty: composerText().trim().length === 0,
+    composerMenuOpen: isFocused() && composerFocused() && activeTrigger() !== null,
     normalMode: !composerFocused(),
     insertMode: composerFocused(),
   }));
@@ -624,33 +676,23 @@ export function ThreadSurface(props: {
 
   // Inline `@` (files/threads/projects), `$` (provider skills), and `/` trigger completions
   const activeTrigger = createMemo<{
-    kind: "/" | "@" | "$";
+    kind: ComposerTriggerKind;
+    dismissKey: string;
     query: string;
     rangeStart: number;
     rangeEnd: number;
     emptyMessage?: string;
     scanning?: boolean;
-    items: Array<{
-      label: string;
-      insert: string;
-      desc?: string;
-      matchIndices?: ReadonlyArray<number>;
-    }>;
+    items: ReadonlyArray<ComposerTriggerItem>;
   } | null>(() => {
     const trig = detectedTrigger();
     if (!trig) return null;
-    const key = `${trig.kind}:${trig.rangeStart}:${trig.query}`;
-    if (dismissedTriggerKey() === key) return null;
+    const dismissKey = triggerDismissKey(trig);
+    if (dismissedTriggerKey() === dismissKey) return null;
 
     if (trig.kind === "/") {
       const q = trig.query.toLowerCase();
-      const matched: Array<{
-        label: string;
-        insert: string;
-        desc?: string;
-        matchIndices?: ReadonlyArray<number>;
-        score: number;
-      }> = [];
+      const matched: Array<ComposerTriggerItem & { score: number }> = [];
       for (const s of SLASH_SUGGESTIONS) {
         const fm = q.length > 0 ? fuzzyMatch(q, s.cmd.slice(1)) : { score: 0, indices: [] };
         if (fm) {
@@ -667,7 +709,8 @@ export function ThreadSurface(props: {
       if (matched.length > 0) {
         return {
           kind: "/",
-          query: q,
+          dismissKey,
+          query: trig.query,
           rangeStart: trig.rangeStart,
           rangeEnd: trig.rangeEnd,
           items: matched,
@@ -681,6 +724,7 @@ export function ThreadSurface(props: {
       const scanning = workspaceSkillsScanning();
       return {
         kind: "$",
+        dismissKey,
         query: trig.query,
         rangeStart: trig.rangeStart,
         rangeEnd: trig.rangeEnd,
@@ -696,12 +740,7 @@ export function ThreadSurface(props: {
 
     if (trig.kind === "@") {
       const q = trig.query.trim();
-      const candidates: Array<{
-        label: string;
-        insert: string;
-        desc?: string;
-        matchIndices?: ReadonlyArray<number>;
-      }> = [];
+      const candidates: Array<ComposerTriggerItem> = [];
 
       // 1. Live workspace files & directories first (OpenCode / Claude Code style)
       const fileRes = atFileSearchRes();
@@ -746,6 +785,7 @@ export function ThreadSurface(props: {
       if (candidates.length > 0) {
         return {
           kind: "@",
+          dismissKey,
           query: q,
           rangeStart: trig.rangeStart,
           rangeEnd: trig.rangeEnd,
@@ -761,7 +801,7 @@ export function ThreadSurface(props: {
     itemIndex: number,
   ) => {
     if (trig.items.length === 0) return;
-    const chosen = trig.items[((itemIndex % trig.items.length) + trig.items.length) % trig.items.length];
+    const chosen = trig.items[wrapTriggerIndex(itemIndex, trig.items.length)];
     if (!chosen) return;
     const cur = textareaRef ? textareaRef.plainText : composerText();
     const { text: nextText, cursor: nextCursor } = applyComposerTriggerReplacement(
@@ -791,11 +831,19 @@ export function ThreadSurface(props: {
     if (ok) {
       setHistoryCursor(null);
       setHistoryDraftBackup("");
+      setTriggerMenuArmed(false);
       setComposerText("");
       setComposerCursorIndex(0);
       setDismissedTriggerKey(null);
       ui.appState.setDraftText(key, "");
-      if (textareaRef) textareaRef.clear();
+      if (textareaRef) {
+        suppressArmOnContentChange = true;
+        try {
+          textareaRef.clear();
+        } finally {
+          suppressArmOnContentChange = false;
+        }
+      }
     }
     return ok;
   };
@@ -1024,34 +1072,50 @@ export function ThreadSurface(props: {
     if (trig && composerFocused()) {
       if (key.name === "escape" && !key.ctrl && !key.option && !key.meta && !key.super) {
         key.preventDefault();
-        setDismissedTriggerKey(`${trig.kind}:${trig.rangeStart}:${trig.query}`);
+        setDismissedTriggerKey(trig.dismissKey);
         return;
       }
       if (trig.items.length > 0) {
         if (
-          (key.name === "down" && !key.ctrl && !key.option && !key.meta) ||
-          (key.ctrl && !key.option && !key.shift && key.name === "n")
+          (key.name === "down" && !key.ctrl && !key.option && !key.meta && !key.shift && !key.super) ||
+          (key.ctrl && !key.option && !key.meta && !key.shift && !key.super && key.name === "n")
         ) {
           key.preventDefault();
-          setTriggerIndex((i) => (i + 1) % trig.items.length);
+          setTriggerIndex((i) => wrapTriggerIndex(i + 1, trig.items.length));
           return;
         }
         if (
-          (key.name === "up" && !key.ctrl && !key.option && !key.meta) ||
-          (key.ctrl && !key.option && !key.shift && key.name === "p")
+          (key.name === "up" && !key.ctrl && !key.option && !key.meta && !key.shift && !key.super) ||
+          (key.ctrl && !key.option && !key.meta && !key.shift && !key.super && key.name === "p")
         ) {
           key.preventDefault();
-          setTriggerIndex((i) => (i - 1 + trig.items.length) % trig.items.length);
+          setTriggerIndex((i) => wrapTriggerIndex(i - 1, trig.items.length));
           return;
         }
+        const isTab = key.name === "tab";
+        const isEnter = key.name === "return" || key.name === "kpenter";
         if (
-          (key.name === "tab" || key.name === "return" || key.name === "kpenter") &&
+          (isTab || isEnter) &&
           !key.ctrl &&
           !key.option &&
           !key.meta &&
           !key.super &&
           !key.shift
         ) {
+          const chosen = trig.items[wrapTriggerIndex(triggerIndex(), trig.items.length)];
+          // Preserve single-Enter execution for `/` commands and exact trailing `@` mentions
+          if (isEnter && trig.kind === "/") {
+            return;
+          }
+          if (isEnter && trig.kind === "@" && chosen) {
+            const typedToken = (textareaRef ? textareaRef.plainText : composerText()).slice(
+              trig.rangeStart,
+              trig.rangeEnd,
+            );
+            if (typedToken === chosen.insert) {
+              return;
+            }
+          }
           key.preventDefault();
           acceptTriggerItem(trig, triggerIndex());
           return;
@@ -2532,16 +2596,13 @@ export function ThreadSurface(props: {
       {/* Inline @ / $ / / Trigger Floating Popover with Fuzzy Match Highlights */}
       <Show when={composerFocused() ? activeTrigger() : null}>
         {(trig) => {
+          const maxVisible = createMemo(() => computeTriggerMaxVisible(dims().height));
           const win = createMemo(() =>
-            computeTriggerWindow(trig().items.length, triggerIndex(), 8),
+            computeTriggerWindow(trig().items.length, triggerIndex(), maxVisible()),
           );
-          const visibleRows = createMemo(() => {
-            const { start, end } = win();
-            return trig().items.slice(start, end).map((item, offset) => ({
-              item,
-              absIdx: start + offset,
-            }));
-          });
+          const windowStart = createMemo(() => win().start);
+          const windowEnd = createMemo(() => win().end);
+          const visibleItems = createMemo(() => trig().items.slice(windowStart(), windowEnd()));
           return (
             <box
               flexDirection="column"
@@ -2555,16 +2616,23 @@ export function ThreadSurface(props: {
               paddingLeft={1}
               paddingRight={1}
             >
-              <Show when={trig().kind === "$" && (trig().items.length > 8 || trig().scanning)}>
-                <box flexDirection="row" justifyContent="space-between">
+              <Show
+                when={
+                  trig().kind === "$" &&
+                  (trig().items.length > maxVisible() || trig().scanning)
+                }
+              >
+                <box flexDirection="row" justifyContent="space-between" flexShrink={0} overflow="hidden">
                   <text fg={c().textMuted} wrapMode="none">
                     {trig().scanning
                       ? "Skills · scanning…"
                       : `Skills (${win().activeIndex + 1}/${trig().items.length})`}
                   </text>
-                  <text fg={c().textMuted} wrapMode="none">
-                    {"↑↓ · Tab/Enter insert · Esc close"}
-                  </text>
+                  <Show when={paneWidth() >= 60}>
+                    <text fg={c().textMuted} flexShrink={0} wrapMode="none">
+                      {"↑↓ · Tab/Enter insert · Esc close"}
+                    </text>
+                  </Show>
                 </box>
               </Show>
               <Show
@@ -2575,29 +2643,36 @@ export function ThreadSurface(props: {
                   </text>
                 }
               >
-                <For each={visibleRows()}>
-                  {(row) => {
-                    const active = () => row.absIdx === win().activeIndex;
-                    const maxDescWidth = () =>
-                      Math.max(12, paneWidth() - row.item.label.length - 10);
+                <For each={visibleItems()}>
+                  {(item, idx) => {
+                    const absIdx = () => windowStart() + idx();
+                    const active = () => absIdx() === win().activeIndex;
+                    const descWidth = () => computeTriggerDescWidth(paneWidth(), item.label.length);
                     return (
                       <box
                         flexDirection="row"
                         flexShrink={0}
                         justifyContent="space-between"
                         backgroundColor={active() ? c().sidebarRowActive : undefined}
-                        onMouseDown={() => acceptTriggerItem(trig(), row.absIdx)}
+                        onMouseDown={() => {
+                          if (trig().kind === "/") {
+                            applyComposerText(item.insert);
+                            void handleSubmitPrompt();
+                          } else {
+                            acceptTriggerItem(trig(), absIdx());
+                          }
+                        }}
                       >
                         <HighlightedText
-                          text={row.item.label}
-                          indices={row.item.matchIndices}
+                          text={item.label}
+                          indices={item.matchIndices}
                           fg={active() ? c().text : c().sidebarForeground}
                           matchFg={c().accent}
                           bold={active()}
                         />
-                        <Show when={row.item.desc && paneWidth() >= 44}>
+                        <Show when={item.desc && descWidth() > 0}>
                           <text fg={c().textMuted} flexShrink={1} wrapMode="none">
-                            {` ${truncateText(row.item.desc!, maxDescWidth())}`}
+                            {` ${truncateText(item.desc!, descWidth())}`}
                           </text>
                         </Show>
                       </box>
@@ -2671,6 +2746,9 @@ export function ThreadSurface(props: {
               if (val !== composerText()) {
                 setHistoryCursor(null);
                 refreshProviderWorkspaceSnapshot();
+                if (!suppressArmOnContentChange) {
+                  setTriggerMenuArmed(true);
+                }
               }
               setComposerText(val);
               setComposerCursorIndex(readComposerCursorIndex(val));

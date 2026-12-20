@@ -29,10 +29,14 @@ import { createAppState } from "../src/state/appState.ts";
 import { mountSurface } from "../src/ui/mountSurface.tsx";
 import {
   applyComposerTriggerReplacement,
+  computeTriggerDescWidth,
+  computeTriggerMaxVisible,
   computeTriggerWindow,
   detectComposerMenuTrigger,
   resolveActiveComposerProvider,
   searchComposerSkills,
+  triggerDismissKey,
+  wrapTriggerIndex,
 } from "../src/ui/thread/composerTriggers.ts";
 
 const ESC = String.fromCharCode(0x1b);
@@ -130,7 +134,7 @@ describe("composerTriggers pure helpers", () => {
     expect(resolveActiveComposerProvider(cfg, null, null)?.instanceId).toBe(p1.instanceId);
   });
 
-  test("filters, deduplicates, prefers cwd workspaceSnapshots, and ranks skill matches", () => {
+  test("filters, deduplicates, prefers cwd workspaceSnapshots, handles uppercase queries, and avoids spurious description subsequence matches", () => {
     const cwd = "/workspace/demo-repo";
     const provider = makeProvider({
       skills: [{ name: "fallback-skill", path: "/global/SKILL.md", enabled: true }],
@@ -145,13 +149,19 @@ describe("composerTriggers pure helpers", () => {
               name: "code-review",
               path: "/repo/code-review/SKILL.md",
               enabled: true,
-              shortDescription: "Review branch changes",
+              shortDescription: "Review branch changes along standards and spec",
             },
             {
               name: "diagnosing-bugs",
               path: "/repo/diagnosing-bugs/SKILL.md",
               enabled: true,
-              description: "Diagnosis loop for hard bugs",
+              description: "Diagnosis loop for hard performance bugs and tracing",
+            },
+            {
+              name: "tdd",
+              path: "/repo/tdd/SKILL.md",
+              enabled: true,
+              description: "Test-driven development red-green-refactor workflow",
             },
             {
               name: "agent-only",
@@ -165,19 +175,27 @@ describe("composerTriggers pure helpers", () => {
     });
 
     const all = searchComposerSkills(provider, cwd, "");
-    expect(all.map((s) => s.label)).toEqual(["$code-review", "$diagnosing-bugs"]);
+    expect(all.map((s) => s.label)).toEqual(["$code-review", "$diagnosing-bugs", "$tdd"]);
 
     // Other cwd falls back to global skills
     const fallback = searchComposerSkills(provider, "/other/repo", "");
     expect(fallback.map((s) => s.label)).toEqual(["$fallback-skill"]);
 
-    // Fuzzy query ranks name match and offsets indices past leading `$`
-    const matched = searchComposerSkills(provider, cwd, "rev");
-    expect(matched.map((s) => s.label)).toEqual(["$code-review"]);
-    expect(matched[0]?.matchIndices).toEqual([6, 7, 8]);
+    // Case-insensitive matching works for uppercase queries like `$TDD` and `$Review`
+    expect(searchComposerSkills(provider, cwd, "TDD").map((s) => s.label)).toEqual(["$tdd"]);
+    const revMatched = searchComposerSkills(provider, cwd, "Review");
+    expect(revMatched.map((s) => s.label)).toEqual(["$code-review"]);
+    expect(revMatched[0]?.matchIndices).toEqual([6, 7, 8, 9, 10, 11]);
+
+    // Contiguous description substring matches work ("performance"), but scattered subsequences
+    // like `$path` ("p...a...t...h") do NOT match unrelated descriptions
+    expect(searchComposerSkills(provider, cwd, "performance").map((s) => s.label)).toEqual([
+      "$diagnosing-bugs",
+    ]);
+    expect(searchComposerSkills(provider, cwd, "path")).toEqual([]);
   });
 
-  test("replaces trigger ranges cleanly without double spaces and computes sliding window", () => {
+  test("replaces full trigger tokens cleanly, keys dismissal without query, and computes responsive bounds", () => {
     expect(applyComposerTriggerReplacement("$rev", 0, 4, "$code-review")).toEqual({
       text: "$code-review ",
       cursor: 13,
@@ -186,6 +204,23 @@ describe("composerTriggers pure helpers", () => {
       text: "run $code-review please",
       cursor: 17,
     });
+    // Mid-token caret replacement replaces the entire token instead of leaving a tail fragment
+    expect(applyComposerTriggerReplacement("run $code-review now", 4, 9, "$code-review")).toEqual({
+      text: "run $code-review now",
+      cursor: 17,
+    });
+
+    // Dismissal key ignores query so typing more characters of `$HOME` stays dismissed
+    expect(triggerDismissKey({ kind: "$", rangeStart: 5 })).toBe("$:5");
+    expect(wrapTriggerIndex(-1, 3)).toBe(2);
+
+    // Responsive sizing helpers
+    expect(computeTriggerMaxVisible(14)).toBe(3);
+    expect(computeTriggerMaxVisible(18)).toBe(5);
+    expect(computeTriggerMaxVisible(30)).toBe(8);
+    expect(computeTriggerDescWidth(44, 30)).toBe(0);
+    expect(computeTriggerDescWidth(50, 32)).toBe(0);
+    expect(computeTriggerDescWidth(80, 14)).toBe(56);
 
     expect(computeTriggerWindow(50, 0, 8)).toEqual({ start: 0, end: 8, activeIndex: 0 });
     expect(computeTriggerWindow(50, 25, 8)).toEqual({ start: 21, end: 29, activeIndex: 25 });
@@ -317,86 +352,104 @@ async function createLiveThreadHarness(options: LiveHarnessOptions) {
 
   const appState = createAppState();
   appState.selectThread(envId, threadId, false);
-  const sockPath = path.join(tmpHome, `skill-live-${process.pid}-${Math.random().toString(36).slice(2)}.sock`);
+  const sockPath = path.join(
+    tmpHome,
+    `skill-live-${process.pid}-${Math.random().toString(36).slice(2)}.sock`,
+  );
 
-  const daemon = await startDaemonServer({
-    sessionName: `skill-live-${process.pid}`,
-    socketPath: sockPath,
-    runtime,
-    appState,
-    mux: new NoneMuxProvider(),
-    cliEntryPath: "/unused",
-    mountFn: mountSurface,
-  });
+  let daemon: Awaited<ReturnType<typeof startDaemonServer>> | null = null;
+  let sock: net.Socket | null = null;
 
-  let out = "";
-  const sock = net.createConnection(sockPath);
-  const decoder = new FrameDecoder();
-  await new Promise<void>((resolve, reject) => {
-    sock.on("connect", () => {
-      sock.write(
-        encodeJsonFrame(FrameType.HELLO, {
-          surfaceId: "main",
-          cols: 120,
-          rows: 36,
-          pid: process.pid,
-          env: { TERM: "xterm-256color" },
-        }),
-      );
-      resolve();
+  const cleanup = async () => {
+    sock?.destroy();
+    if (daemon) await daemon.close();
+    await runtime.dispose();
+    if (prevT3Home === undefined) delete process.env.T3_HOME;
+    else process.env.T3_HOME = prevT3Home;
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  };
+
+  try {
+    daemon = await startDaemonServer({
+      sessionName: `skill-live-${process.pid}`,
+      socketPath: sockPath,
+      runtime,
+      appState,
+      mux: new NoneMuxProvider(),
+      cliEntryPath: "/unused",
+      mountFn: mountSurface,
     });
-    sock.on("error", reject);
-  });
-  sock.on("data", (chunk: Buffer) => {
-    for (const f of decoder.push(chunk)) {
-      if (f.type === FrameType.OUTPUT) out += f.payload.toString("utf8");
-    }
-  });
 
-  const waitForText = async (needle: string, timeoutMs = 1500) => {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      if (stripAnsi(out).includes(needle)) return true;
-      await Bun.sleep(20);
-    }
-    return false;
-  };
-
-  return {
-    envId,
-    threadId,
-    cwd,
-    instanceId,
-    appState,
-    refreshTargets,
-    startTurnCalls,
-    sendInput(data: string | Buffer) {
-      sock.write(encodeFrame(FrameType.INPUT, typeof data === "string" ? Buffer.from(data, "utf8") : data));
-    },
-    clearOutput() {
-      out = "";
-    },
-    getPlainOutput() {
-      return stripAnsi(out);
-    },
-    waitForText,
-    updateProvider(nextProvider: ServerProvider, nextRefreshState?: ProviderWorkspaceSnapshotRefreshState) {
-      const nextConfig = makeConfig(nextProvider);
-      registry.set(configAtom, nextConfig);
-      registry.set(allConfigsAtom, new Map([[envId, nextConfig]]));
-      if (nextRefreshState) {
-        registry.set(refreshStateAtom, nextRefreshState);
+    let out = "";
+    sock = net.createConnection(sockPath);
+    const decoder = new FrameDecoder();
+    await new Promise<void>((resolve, reject) => {
+      sock!.on("connect", () => {
+        sock!.write(
+          encodeJsonFrame(FrameType.HELLO, {
+            surfaceId: "main",
+            cols: 120,
+            rows: 36,
+            pid: process.pid,
+            env: { TERM: "xterm-256color" },
+          }),
+        );
+        resolve();
+      });
+      sock!.on("error", reject);
+    });
+    sock.on("data", (chunk: Buffer) => {
+      for (const f of decoder.push(chunk)) {
+        if (f.type === FrameType.OUTPUT) out += f.payload.toString("utf8");
       }
-    },
-    async cleanup() {
-      sock.destroy();
-      await daemon.close();
-      await runtime.dispose();
-      if (prevT3Home === undefined) delete process.env.T3_HOME;
-      else process.env.T3_HOME = prevT3Home;
-      fs.rmSync(tmpHome, { recursive: true, force: true });
-    },
-  };
+    });
+
+    const waitForText = async (needle: string, timeoutMs = 1500) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (stripAnsi(out).includes(needle)) return true;
+        await Bun.sleep(20);
+      }
+      return false;
+    };
+
+    return {
+      envId,
+      threadId,
+      cwd,
+      instanceId,
+      appState,
+      refreshTargets,
+      startTurnCalls,
+      sendInput(data: string | Buffer) {
+        sock!.write(
+          encodeFrame(FrameType.INPUT, typeof data === "string" ? Buffer.from(data, "utf8") : data),
+        );
+      },
+      clearOutput() {
+        out = "";
+      },
+      getPlainOutput() {
+        return stripAnsi(out);
+      },
+      waitForText,
+      updateProvider(
+        nextProvider: ServerProvider,
+        nextRefreshState?: ProviderWorkspaceSnapshotRefreshState,
+      ) {
+        const nextConfig = makeConfig(nextProvider);
+        registry.set(configAtom, nextConfig);
+        registry.set(allConfigsAtom, new Map([[envId, nextConfig]]));
+        if (nextRefreshState) {
+          registry.set(refreshStateAtom, nextRefreshState);
+        }
+      },
+      cleanup,
+    };
+  } catch (err) {
+    await cleanup();
+    throw err;
+  }
 }
 
 describe("TUI composer $ skill picker (live OpenTUI)", () => {
@@ -448,7 +501,7 @@ describe("TUI composer $ skill picker (live OpenTUI)", () => {
       ],
     });
 
-  test("typing $ opens provider skill picker, filters, and inserts $skill on Enter without submitting", async () => {
+  test("typing $ opens provider skill picker, filters case-insensitively, and inserts $skill on Enter without submitting", async () => {
     const h = await createLiveThreadHarness({ provider: defaultWorkspaceProvider() });
     try {
       expect(await h.waitForText("Fix skill picker", 2500)).toBe(true);
@@ -464,9 +517,9 @@ describe("TUI composer $ skill picker (live OpenTUI)", () => {
         true,
       );
 
-      // Narrow with `diag` and press Enter -> inserts `$diagnosing-bugs ` without submitting
+      // Narrow with mixed-case `Diag` and press Enter -> inserts `$diagnosing-bugs ` without submitting
       h.clearOutput();
-      h.sendInput("diag");
+      h.sendInput("Diag");
       expect(await h.waitForText("$diagnosing-bugs")).toBe(true);
 
       h.sendInput("\r");
@@ -483,25 +536,32 @@ describe("TUI composer $ skill picker (live OpenTUI)", () => {
     }
   });
 
-  test("mid-sentence $ supports Down arrow navigation, Tab insertion, and Escape dismissal while staying in INSERT", async () => {
+  test("Ctrl+N / Ctrl+P navigate picker instead of firing global chat.new / filePicker.toggle, and Esc keeps $HOME dismissed", async () => {
     const h = await createLiveThreadHarness({ provider: defaultWorkspaceProvider() });
     try {
       expect(await h.waitForText("Fix skill picker", 2500)).toBe(true);
 
-      // Mid-sentence `$` -> navigate Down to second item -> Tab inserts in place
+      // Mid-sentence `$` -> Ctrl+N (0x0e) selects `$diagnosing-bugs` without starting a new thread
       h.clearOutput();
       h.sendInput("please run $");
       expect(await h.waitForText("$code-review")).toBe(true);
-      expect(h.getPlainOutput()).toContain("$diagnosing-bugs");
 
-      // Arrow Down (`\x1b[B`) moves highlight to `$diagnosing-bugs`, then Tab inserts it
-      h.sendInput("\x1b[B");
+      h.sendInput(Buffer.from([0x0e])); // Ctrl+N -> index 1 ($diagnosing-bugs)
+      await Bun.sleep(40);
+      expect(h.appState.activeThread()?.threadId).toBe(h.threadId);
+      expect(h.appState.overlay().kind).toBe("none");
+
+      h.sendInput(Buffer.from([0x10])); // Ctrl+P -> back to index 0 ($code-review), no file picker
+      await Bun.sleep(40);
+      expect(h.appState.overlay().kind).toBe("none");
+
+      h.sendInput(Buffer.from([0x0e])); // Ctrl+N -> index 1 ($diagnosing-bugs)
       await Bun.sleep(40);
       h.sendInput("\t");
       await Bun.sleep(100);
       expect(h.appState.getDraftText(h.threadId)).toBe("please run $diagnosing-bugs ");
 
-      // Typing another `$` then pressing Esc dismisses popover without leaving INSERT mode
+      // Type `$`, dismiss with Esc (stays in INSERT), then type `HOME` -> picker stays dismissed
       h.clearOutput();
       h.sendInput("$");
       expect(await h.waitForText("$code-review")).toBe(true);
@@ -510,10 +570,48 @@ describe("TUI composer $ skill picker (live OpenTUI)", () => {
       await Bun.sleep(80);
       expect(h.appState.threadMode()).toBe("insert");
 
+      h.clearOutput();
+      h.sendInput("HOME");
+      await Bun.sleep(80);
+      expect(h.appState.getDraftText(h.threadId)).toBe("please run $diagnosing-bugs $HOME");
+      expect(h.getPlainOutput()).not.toContain("No skills matching");
+
       // Second Esc exits INSERT mode into NORMAL mode
       h.sendInput(Buffer.from([0x1b]));
       await Bun.sleep(80);
       expect(h.appState.threadMode()).toBe("normal");
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  test("preserves single-Enter /clear execution and Escape dismissal on uppercase /Mod", async () => {
+    const h = await createLiveThreadHarness({ provider: defaultWorkspaceProvider() });
+    try {
+      expect(await h.waitForText("Fix skill picker", 2500)).toBe(true);
+
+      // Uppercase `/Mod` + Esc must dismiss cleanly (not trap in INSERT mode)
+      h.clearOutput();
+      h.sendInput("/Mod");
+      expect(await h.waitForText("/model")).toBe(true);
+
+      h.sendInput(Buffer.from([0x1b])); // dismiss popover
+      await Bun.sleep(60);
+      expect(h.appState.threadMode()).toBe("insert");
+
+      h.sendInput(Buffer.from([0x1b])); // exit INSERT -> NORMAL
+      await Bun.sleep(60);
+      expect(h.appState.threadMode()).toBe("normal");
+
+      // Re-enter INSERT, clear draft, type `/clear` + Enter -> executes immediately (starts fresh draft)
+      h.sendInput("i");
+      await Bun.sleep(40);
+      h.sendInput(Buffer.from([0x7f, 0x7f, 0x7f, 0x7f])); // backspace 4 chars
+      await Bun.sleep(40);
+      h.sendInput("/clear\r");
+      await Bun.sleep(100);
+      expect(h.appState.activeDraft()).not.toBeNull();
+      expect(h.appState.activeThread()).toBeNull();
     } finally {
       await h.cleanup();
     }
