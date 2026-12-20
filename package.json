@@ -37,7 +37,7 @@
     "version-packages": "changeset version",
     "typecheck": "tsc --noEmit",
     "test": "bun test tests",
-    "test:tear": "tear test tests --runs 100",
+    "test:tear": "tear test --runs 100",
     "lint": "oxlint src tests",
     "worktree:setup": "bun scripts/worktree-setup.ts"
   },
