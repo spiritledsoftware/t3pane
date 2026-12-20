@@ -1,7 +1,13 @@
+import {
+  presentConnectionState,
+  type EnvironmentConnectionPhase,
+  type SupervisorConnectionState,
+} from "@t3tools/client-runtime/connection";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import {
   delegatedChildIsWorking,
   presentThreadShell,
+  threadFollowsConnection,
   threadRuntimeIsActive,
   type EnvironmentThreadShell,
   type PendingSubagentRequest,
@@ -37,6 +43,9 @@ const DEFAULT_ENV_ID = EnvironmentId.make("local");
 const EPOCH_UTC = DateTime.makeUnsafe(0);
 
 export type ThreadStatusKind =
+  | "connecting"
+  | "reconnecting"
+  | "offline"
   | "input"
   | "approval"
   | "action"
@@ -70,11 +79,18 @@ export interface ThreadStatusContextEntry {
 export interface ThreadStatusContext {
   readonly pendingSubagentRequests: ReadonlyMap<string, PendingSubagentRequest>;
   readonly remoteWorkingParentKeys: ReadonlySet<string>;
+  readonly connectionPhases?: ReadonlyMap<EnvironmentId, EnvironmentConnectionPhase>;
+}
+
+export interface BuildThreadStatusContextOptions {
+  readonly connectionStatesByEnv?: ReadonlyMap<EnvironmentId, SupervisorConnectionState>;
+  readonly connectionPhasesByEnv?: ReadonlyMap<EnvironmentId, EnvironmentConnectionPhase>;
 }
 
 export interface ResolveThreadStatusOptions {
   readonly environmentId?: EnvironmentId;
   readonly context?: ThreadStatusContext;
+  readonly connectionPhase?: EnvironmentConnectionPhase;
   readonly nowMs?: number;
 }
 
@@ -141,16 +157,42 @@ function normalizeShellForPresentation(
   };
 }
 
+function stripNonApprovalRequestForRollup(
+  thread: OrchestrationV2ThreadShell,
+): OrchestrationV2ThreadShell {
+  if (thread.pendingRuntimeRequest?.kind !== "dynamic_tool_call") {
+    return thread;
+  }
+  return {
+    ...thread,
+    pendingRuntimeRequest: null,
+  };
+}
+
 /**
  * Aggregate cross-thread status signals across connected environments using the
  * same roll-up rules as T3 Code's `threadShell.ts`:
  * - `pendingSubagentRequests`: approvals/questions raised by hidden child subagents,
  *   side chats, or remote delegated tasks rolled up to their parent thread;
- * - `remoteWorkingParentKeys`: parents whose remote delegated child is actively working.
+ * - `remoteWorkingParentKeys`: parents whose remote delegated child is actively working;
+ * - `connectionPhases`: presented connection phase per environment.
  */
 export function buildThreadStatusContext(
   entries: ReadonlyArray<ThreadStatusContextEntry>,
+  options?: BuildThreadStatusContextOptions,
 ): ThreadStatusContext {
+  const connectionPhases = new Map<EnvironmentId, EnvironmentConnectionPhase>();
+  if (options?.connectionStatesByEnv) {
+    for (const [envId, state] of options.connectionStatesByEnv) {
+      connectionPhases.set(envId, presentConnectionState(state).phase);
+    }
+  }
+  if (options?.connectionPhasesByEnv) {
+    for (const [envId, phase] of options.connectionPhasesByEnv) {
+      connectionPhases.set(envId, phase);
+    }
+  }
+
   const byEnv = new Map<EnvironmentId, OrchestrationV2ThreadShell[]>();
   const tasksByDelegator = new Map<
     EnvironmentId,
@@ -164,14 +206,20 @@ export function buildThreadStatusContext(
 
   for (const entry of entries) {
     if (entry.thread.deletedAt != null || entry.thread.archivedAt != null) continue;
-    const normalized = normalizeShellForPresentation(entry.thread);
+    const normalized = stripNonApprovalRequestForRollup(
+      normalizeShellForPresentation(entry.thread),
+    );
     const list = byEnv.get(entry.environmentId);
     if (list) list.push(normalized);
     else byEnv.set(entry.environmentId, [normalized]);
 
     const from = normalized.delegatedFrom;
     if (from != null && from.environmentId !== entry.environmentId) {
-      if (delegatedChildIsWorking(normalized)) {
+      const envPhase = connectionPhases.get(entry.environmentId);
+      if (
+        (envPhase === undefined || envPhase === "connected") &&
+        delegatedChildIsWorking(normalized)
+      ) {
         remoteWorkingParentKeys.add(threadKey(from));
       }
       const task = {
@@ -228,16 +276,17 @@ export function buildThreadStatusContext(
     }
   }
 
-  return { pendingSubagentRequests, remoteWorkingParentKeys };
+  return { pendingSubagentRequests, remoteWorkingParentKeys, connectionPhases };
 }
 
 /**
  * Present a raw `OrchestrationV2ThreadShell` as an `EnvironmentThreadShell`
- * carrying rolled-up subagent requests, remote delegated work, and waiting state.
+ * carrying rolled-up subagent requests, remote delegated work, connection phase,
+ * and waiting state.
  */
 export function presentThreadForStatus(
   thread: OrchestrationV2ThreadShell,
-  options?: Pick<ResolveThreadStatusOptions, "environmentId" | "context">,
+  options?: Pick<ResolveThreadStatusOptions, "environmentId" | "context" | "connectionPhase">,
 ): EnvironmentThreadShell {
   const environmentId = options?.environmentId ?? DEFAULT_ENV_ID;
   const normalized = normalizeShellForPresentation(thread);
@@ -265,10 +314,19 @@ export function presentThreadForStatus(
           updatedAt: shell.updatedAt,
         }
       : shell.runtime;
+  const connectionPhase =
+    options?.connectionPhase ?? options?.context?.connectionPhases?.get(environmentId);
+  const followsConnection =
+    connectionPhase !== undefined &&
+    threadFollowsConnection({
+      runtime,
+      pendingBackgroundTasks: shell.pendingBackgroundTasks,
+    });
   return {
     ...shell,
     runtime,
     remoteWorking: remote && !ownState && runtime?.status !== "idle",
+    ...(followsConnection ? { connectionPhase } : {}),
   };
 }
 
@@ -302,8 +360,11 @@ export function resolveThreadStatusKind(
     case "failed":
       return "failed";
     case "connecting":
+      return "connecting";
     case "reconnecting":
+      return "reconnecting";
     case "offline":
+      return "offline";
     case "ready":
       break;
   }
@@ -353,6 +414,12 @@ export function formatThreadStatusBadge(
   icons: TuiIcons = UNICODE_ICONS,
 ): ThreadStatusBadge {
   switch (kind) {
+    case "connecting":
+      return { kind, icon: icons.connecting, label: "Connecting", tone: "muted", urgent: false };
+    case "reconnecting":
+      return { kind, icon: icons.reconnecting, label: "Reconnecting", tone: "muted", urgent: false };
+    case "offline":
+      return { kind, icon: icons.offline, label: "Offline", tone: "muted", urgent: false };
     case "input":
       return { kind, icon: icons.question, label: "Input", tone: "indigo", urgent: true };
     case "approval":
@@ -417,7 +484,14 @@ export function isThreadActivelySpinning(
 export function shouldShowSidebarStatusLabel(
   badge: Pick<ThreadStatusBadge, "kind" | "urgent">,
 ): boolean {
-  return badge.urgent || isThreadStatusSpinning(badge.kind) || badge.kind === "waiting";
+  return (
+    badge.urgent ||
+    isThreadStatusSpinning(badge.kind) ||
+    badge.kind === "waiting" ||
+    badge.kind === "connecting" ||
+    badge.kind === "reconnecting" ||
+    badge.kind === "offline"
+  );
 }
 
 /** Whether a thread is marked settled. */
@@ -440,6 +514,9 @@ export function isThreadActiveTriage(
   return (
     isThreadWorking(shell) ||
     kind === "waiting" ||
+    kind === "connecting" ||
+    kind === "reconnecting" ||
+    kind === "offline" ||
     kind === "approval" ||
     kind === "input" ||
     kind === "action" ||

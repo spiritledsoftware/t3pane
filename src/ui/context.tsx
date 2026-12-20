@@ -34,7 +34,6 @@ import {
   buildOsc52Clipboard,
   buildOscNotification,
   buildOscTitle,
-  formatSurfacePaneTitle,
 } from "../runtime/osc.ts";
 import { useAtom, useDynamicAtom } from "../runtime/solidBridge.ts";
 import type { SurfaceKind } from "../state/appState.ts";
@@ -70,6 +69,7 @@ import {
   resolveSnoozeActionState,
   resolveThreadPullRequestSummary,
 } from "../state/sidebarThreads.ts";
+import { createOscTrackerState, stepOscTracker } from "../state/oscStatus.ts";
 import {
   buildThreadStatusContext,
   isThreadSettled,
@@ -337,7 +337,9 @@ export const T3UiProvider: ParentComponent<{
   });
 
   const threadStatusContext = createMemo<ThreadStatusContext>(() =>
-    buildThreadStatusContext(allThreads()),
+    buildThreadStatusContext(allThreads(), {
+      connectionStatesByEnv: connectionStatesByEnv(),
+    }),
   );
 
   // Hoisted one-shot snooze wake clock shared across SidebarSurface, DetailsSurface, OverlaySurface,
@@ -582,8 +584,7 @@ export const T3UiProvider: ParentComponent<{
   };
 
   // Dynamic OSC 2 pane titles + OSC 9/777 approval & completion notifications
-  let lastNotifiedRunning = false;
-  let lastNotifiedApproval = false;
+  let oscTrackerState = createOscTrackerState();
   let lastEmittedTitle = "";
   createEffect(() => {
     const tty = props.surface.tty;
@@ -597,54 +598,58 @@ export const T3UiProvider: ParentComponent<{
       return;
     }
 
+    const pinnedEnvId = props.surface.params?.environmentId;
+    const pinnedThreadId = props.surface.params?.threadId;
+    const isPinnedThreadPane =
+      props.surface.kind === "thread" && Boolean(pinnedEnvId && pinnedThreadId);
     const active = activeThreadShell();
-    const t = active?.thread;
-    const running = Boolean(
-      t &&
-        (t.activeRunId ||
-          t.status === "running" ||
-          t.status === "starting" ||
-          t.status === "preparing"),
-    );
-    const approvalNeeded = Boolean(
-      t?.pendingRuntimeRequest && t.pendingRuntimeRequest.kind !== "user_input",
-    );
-    const userInputNeeded = Boolean(t?.pendingRuntimeRequest?.kind === "user_input");
-    const lastVisitMs = t?.lastVisitedAt ? DateTime.toEpochMillis(t.lastVisitedAt) : 0;
-    const completedMs = t?.latestRunCompletedAt ? DateTime.toEpochMillis(t.latestRunCompletedAt) : 0;
-    const doneUnread = completedMs > lastVisitMs && completedMs > 0;
+    const target = isPinnedThreadPane
+      ? (allThreads().find(
+          (t) => t.environmentId === pinnedEnvId && t.thread.id === pinnedThreadId,
+        ) ?? null)
+      : active;
+    const presented = target
+      ? presentThreadForStatus(target.thread, {
+          environmentId: target.environmentId,
+          context: threadStatusContext(),
+        })
+      : null;
 
-    const nextTitle = formatSurfacePaneTitle({
-      running,
-      approvalNeeded,
-      userInputNeeded,
-      doneUnread,
-      threadTitle: t?.title ?? null,
+    const result = stepOscTracker({
+      state: oscTrackerState,
+      thread: presented,
       fallbackTitle: props.surface.title,
+      nowMs: snoozeWakeClock(),
     });
-    if (nextTitle !== lastEmittedTitle) {
-      lastEmittedTitle = nextTitle;
-      tty.writeRaw(buildOscTitle(nextTitle));
+    oscTrackerState = result.nextState;
+
+    if (result.title !== lastEmittedTitle) {
+      lastEmittedTitle = result.title;
+      tty.writeRaw(buildOscTitle(result.title));
     }
 
-    const useOsc777 = Boolean(tty.env.GHOSTTY_RESOURCES_DIR || tty.env.VTE_VERSION);
-    if ((approvalNeeded || userInputNeeded) && !lastNotifiedApproval) {
+    // In native split-pane mode each pane mounts its own T3UiProvider. Only emit desktop
+    // notifications from single-shell, the primary thread pane, or a pinned secondary
+    // thread pane showing a different thread than the primary pane.
+    const sameAsActive =
+      isPinnedThreadPane &&
+      active !== null &&
+      active.environmentId === pinnedEnvId &&
+      active.thread.id === pinnedThreadId;
+    const canEmitNotification =
+      props.surface.kind === "single-shell" ||
+      props.surface.primary ||
+      (isPinnedThreadPane && !sameAsActive);
+
+    if (canEmitNotification && result.notification) {
+      const useOsc777 = Boolean(tty.env.GHOSTTY_RESOURCES_DIR || tty.env.VTE_VERSION);
       tty.writeRaw(
-        buildOscNotification(
-          `${approvalNeeded ? "Approval" : "Input"} needed: ${t?.title ?? "thread"}`,
-          { title: "t3pane", useOsc777 },
-        ),
-      );
-    } else if (lastNotifiedRunning && !running && t) {
-      tty.writeRaw(
-        buildOscNotification(`Turn completed: ${t.title}`, {
+        buildOscNotification(result.notification.message, {
           title: "t3pane",
           useOsc777,
         }),
       );
     }
-    lastNotifiedRunning = running;
-    lastNotifiedApproval = approvalNeeded || userInputNeeded;
   });
 
   const openExternalUrl = (url: string) => {

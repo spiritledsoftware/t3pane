@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { SupervisorConnectionState } from "@t3tools/client-runtime/connection";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import {
@@ -516,6 +517,149 @@ describe("resolveThreadStatusBadge", () => {
     );
   });
 
+  test("surfaces environment connectionPhase (Connecting, Reconnecting, Offline) on active and waiting threads without spinning", () => {
+    const runningThread = makeThreadShell({
+      id: ThreadId.make("thread-running"),
+      status: "running",
+      activeRunId: RunId.make("run-live"),
+      activityRunStatus: "running",
+    });
+    const waitingThread = makeThreadShell({
+      id: ThreadId.make("thread-waiting-conn"),
+      status: "completed",
+      activeRunId: null,
+      pendingBackgroundTasks: [{ taskId: "sub-1", kind: "subagent" }],
+      runningSubagentCount: 1,
+    });
+    const idleThread = makeThreadShell({
+      id: ThreadId.make("thread-idle-conn"),
+      status: "completed",
+      activeRunId: null,
+      pendingBackgroundTasks: [],
+      runningSubagentCount: 0,
+    });
+
+    const cases = [
+      {
+        state: { phase: "connecting", attempt: 1, lastFailure: null } as unknown as SupervisorConnectionState,
+        expectedKind: "connecting" as const,
+        expectedLabel: "Connecting",
+        expectedIcon: UNICODE_ICONS.connecting,
+      },
+      {
+        state: { phase: "backoff", attempt: 2, lastFailure: null } as unknown as SupervisorConnectionState,
+        expectedKind: "reconnecting" as const,
+        expectedLabel: "Reconnecting",
+        expectedIcon: UNICODE_ICONS.reconnecting,
+      },
+      {
+        state: { phase: "offline", attempt: 0, lastFailure: null } as unknown as SupervisorConnectionState,
+        expectedKind: "offline" as const,
+        expectedLabel: "Offline",
+        expectedIcon: UNICODE_ICONS.offline,
+      },
+    ];
+
+    for (const c of cases) {
+      const context = buildThreadStatusContext(
+        [
+          { environmentId: ENV_LOCAL, thread: runningThread },
+          { environmentId: ENV_LOCAL, thread: waitingThread },
+          { environmentId: ENV_LOCAL, thread: idleThread },
+        ],
+        { connectionStatesByEnv: new Map([[ENV_LOCAL, c.state]]) },
+      );
+
+      for (const activeOrWaiting of [runningThread, waitingThread]) {
+        const badge = resolveThreadStatusBadge(activeOrWaiting, UNICODE_ICONS, {
+          environmentId: ENV_LOCAL,
+          context,
+          nowMs: NOW_MS,
+        });
+        expect(badge).toEqual({
+          kind: c.expectedKind,
+          icon: c.expectedIcon,
+          label: c.expectedLabel,
+          tone: "muted",
+          urgent: false,
+        });
+        expect(isThreadStatusSpinning(badge.kind)).toBe(false);
+        expect(isThreadActivelySpinning(activeOrWaiting, { environmentId: ENV_LOCAL, context, nowMs: NOW_MS })).toBe(false);
+        expect(shouldShowSidebarStatusLabel(badge)).toBe(true);
+        expect(isThreadActiveTriage(presentThreadForStatus(activeOrWaiting, { environmentId: ENV_LOCAL, context }), NOW_MS)).toBe(true);
+      }
+
+      // Idle/done threads do NOT follow connection phase
+      const idlePresented = presentThreadForStatus(idleThread, { environmentId: ENV_LOCAL, context });
+      expect(idlePresented.connectionPhase).toBeUndefined();
+      expect(
+        resolveThreadStatusBadge(idleThread, UNICODE_ICONS, {
+          environmentId: ENV_LOCAL,
+          context,
+          nowMs: NOW_MS,
+        }).kind,
+      ).toBe("done");
+    }
+
+    // Pending approvals/input still outrank offline/reconnecting status (upstream precedence)
+    const approvalWhileOffline = makeThreadShell({
+      status: "running",
+      activeRunId: RunId.make("run-live"),
+      activityRunStatus: "running",
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("req-offline"),
+        kind: "command",
+        blocking: true,
+        createdAt: DateTime.makeUnsafe(NOW_ISO),
+      },
+    });
+    const offlineContext = buildThreadStatusContext(
+      [{ environmentId: ENV_LOCAL, thread: approvalWhileOffline }],
+      { connectionPhasesByEnv: new Map([[ENV_LOCAL, "offline"]]) },
+    );
+    expect(
+      resolveThreadStatusBadge(approvalWhileOffline, UNICODE_ICONS, {
+        environmentId: ENV_LOCAL,
+        context: offlineContext,
+        nowMs: NOW_MS,
+      }).kind,
+    ).toBe("approval");
+
+    // Remote delegated work is ignored when the remote environment is disconnected
+    const parentId = ThreadId.make("parent-local-conn");
+    const parent = makeThreadShell({
+      id: parentId,
+      status: "completed",
+      pendingBackgroundTasks: [],
+    });
+    const remoteChild = makeThreadShell({
+      id: ThreadId.make("child-remote-conn"),
+      status: "running",
+      activeRunId: RunId.make("run-remote"),
+      activityRunStatus: "running",
+      delegatedFrom: { environmentId: ENV_LOCAL, threadId: parentId, title: parent.title },
+    });
+    const disconnectedRemoteCtx = buildThreadStatusContext(
+      [
+        { environmentId: ENV_LOCAL, thread: parent },
+        { environmentId: ENV_REMOTE, thread: remoteChild },
+      ],
+      {
+        connectionPhasesByEnv: new Map([
+          [ENV_LOCAL, "connected"],
+          [ENV_REMOTE, "offline"],
+        ]),
+      },
+    );
+    expect(
+      resolveThreadStatusBadge(parent, UNICODE_ICONS, {
+        environmentId: ENV_LOCAL,
+        context: disconnectedRemoteCtx,
+        nowMs: NOW_MS,
+      }).kind,
+    ).toBe("done");
+  });
+
   test("handles sparse thread shells omitting createdAt, updatedAt, pullRequests, and lineage without throwing", () => {
     const sparse = {
       id: ThreadId.make("sparse-1"),
@@ -709,6 +853,160 @@ describe("SidebarSurface rendering for threads waiting on subagents", () => {
       expect(lines[waitingTitleIdx]).toContain(icons.queued);
       expect(lines[waitingTitleIdx]).not.toContain(icons.done);
       expect(lines[waitingTitleIdx + 1]).toContain("Waiting");
+    } finally {
+      await tty.destroy();
+      await stubRuntime.dispose();
+    }
+  });
+
+  test("renders Reconnecting and Offline labels (non-spinning) for active/waiting threads when environment disconnects", async () => {
+    const registry = AtomRegistry.make();
+    const projectId = ProjectId.make("proj-1");
+    const runningId = ThreadId.make("thread-live-disconn");
+    const waitingId = ThreadId.make("thread-wait-disconn");
+
+    const catalogAtom = Atom.make({
+      entries: new Map([
+        [ENV_LOCAL, { enabled: true, target: { label: "Local" }, unsupportedReason: undefined }],
+        [ENV_REMOTE, { enabled: true, target: { label: "Remote" }, unsupportedReason: undefined }],
+      ]),
+    });
+
+    const runningThread = makeThreadShell({
+      id: runningId,
+      projectId,
+      title: "Build release",
+      status: "running",
+      activeRunId: RunId.make("run-rel"),
+      activityRunStatus: "running",
+    });
+    const waitingThread = makeThreadShell({
+      id: waitingId,
+      projectId,
+      title: "Remote workers",
+      status: "completed",
+      activeRunId: null,
+      pendingBackgroundTasks: [{ taskId: "sub-r", kind: "subagent" }],
+      runningSubagentCount: 1,
+    });
+
+    const snapshotsAtom = Atom.make(
+      new Map([
+        [
+          ENV_LOCAL,
+          {
+            projects: [{ id: projectId, title: "t3pane", workspaceRoot: "/t3pane", scripts: [] }],
+            threads: [runningThread],
+          },
+        ],
+        [
+          ENV_REMOTE,
+          {
+            projects: [{ id: projectId, title: "remote", workspaceRoot: "/remote", scripts: [] }],
+            threads: [waitingThread],
+          },
+        ],
+      ]),
+    );
+
+    const connectionStatesAtom = Atom.make(
+      new Map<EnvironmentId, SupervisorConnectionState>([
+        [
+          ENV_LOCAL,
+          { phase: "backoff", attempt: 2, lastFailure: null } as unknown as SupervisorConnectionState,
+        ],
+        [
+          ENV_REMOTE,
+          { phase: "offline", attempt: 0, lastFailure: null } as unknown as SupervisorConnectionState,
+        ],
+      ]),
+    );
+
+    const stubRuntime = {
+      discovered: null,
+      hasAuth: false,
+      registry,
+      atoms: {
+        catalog: { catalogValueAtom: catalogAtom },
+        allShellSnapshotsAtom: snapshotsAtom,
+        allServerConfigsAtom: Atom.make(new Map()),
+        allConnectionStatesAtom: connectionStatesAtom,
+        server: { configValueAtom: () => Atom.make(null) },
+        shell: { stateValueAtom: () => Atom.make(null) },
+        threadDetails: {
+          threadAtom: () => Atom.make(null),
+          isolatedTimelineVisibleTurnItemsAtom: () => Atom.make([]),
+          pendingRequestsAtom: () => Atom.make(null),
+          queueWorkflowAtom: () => Atom.make(null),
+          checkpointSummariesAtom: () => Atom.make([]),
+        },
+      },
+      notifyWakeup() {},
+      async dispose() {
+        await registry.dispose();
+      },
+    } as unknown as T3ClientRuntime;
+
+    const appState = createAppState();
+    const mux = new NoneMuxProvider();
+    const surfaceManager = new SurfaceManager({
+      runtime: stubRuntime,
+      appState,
+      mux,
+      socketPath: "/tmp/unused.sock",
+      cliEntryPath: "/unused",
+      mountFn: mountSurface,
+      onQuit: async () => {},
+    });
+
+    const fakeSocket = {
+      destroyed: false,
+      writable: true,
+      write: () => true,
+    } as unknown as net.Socket;
+    const tty = await createSocketRenderer(fakeSocket, {
+      surfaceId: "sidebar",
+      cols: 44,
+      rows: 26,
+      pid: process.pid,
+      env: {},
+    });
+
+    const surface: SurfaceRecord = {
+      id: "sidebar",
+      kind: "sidebar",
+      primary: true,
+      floating: false,
+      params: {},
+      paneId: null,
+      socket: null,
+      tty,
+      title: "Sidebar",
+    };
+
+    try {
+      await mountSurface(tty.renderer, surface, {
+        runtime: stubRuntime,
+        appState,
+        mux,
+        surfaceManager,
+      });
+      await Bun.sleep(150);
+      tty.renderer.requestRender();
+      await Bun.sleep(50);
+
+      const lines = dumpRenderer(tty.renderer).split("\n");
+      const icons = getIcons(appState.tuiSettings().nerdFontIcons);
+
+      const runningIdx = lines.findIndex((line) => line.includes("Build release"));
+      expect(runningIdx).toBeGreaterThan(-1);
+      expect(lines[runningIdx]).toContain(icons.reconnecting);
+      expect(lines[runningIdx + 1]).toContain("Reconnecting");
+
+      const waitingIdx = lines.findIndex((line) => line.includes("Remote workers"));
+      expect(waitingIdx).toBeGreaterThan(-1);
+      expect(lines[waitingIdx]).toContain(icons.offline);
+      expect(lines[waitingIdx + 1]).toContain("Offline");
     } finally {
       await tty.destroy();
       await stubRuntime.dispose();
