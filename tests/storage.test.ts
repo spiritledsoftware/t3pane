@@ -16,6 +16,8 @@ import {
   BearerConnectionTarget,
   CredentialStore,
   ProfileStore,
+  RelayConnectionRegistration,
+  RelayConnectionTarget,
 } from "@t3tools/client-runtime/connection";
 import { EnvironmentId } from "@t3tools/contracts";
 import * as Option from "effect/Option";
@@ -81,13 +83,15 @@ describe("SQLite TUI storage adapter", () => {
     }
   });
 
-  test("cacheStore.clear escapes SQLite LIKE wildcards (_ and %)", async () => {
+  test("cacheStore.clear uses exact case-sensitive prefix matching (_, %, and ASCII case)", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-storage-like-"));
     const dbPath = path.join(tmpDir, "cache.sqlite");
     const envUnderscore = EnvironmentId.make("env_1");
     const envOther = EnvironmentId.make("envX1");
     const envPercent = EnvironmentId.make("env%1");
     const envPercentOther = EnvironmentId.make("envXYZ1");
+    const envLower = EnvironmentId.make("env_a");
+    const envUpper = EnvironmentId.make("env_A");
 
     try {
       const storage = createTuiStorage(dbPath);
@@ -102,6 +106,8 @@ describe("SQLite TUI storage adapter", () => {
           yield* qStore.save(envOther, "usage:7d", '{"env":"envX1"}');
           yield* qStore.save(envPercent, "usage:7d", '{"env":"env%1"}');
           yield* qStore.save(envPercentOther, "usage:7d", '{"env":"envXYZ1"}');
+          yield* qStore.save(envLower, "usage:7d", '{"env":"env_a"}');
+          yield* qStore.save(envUpper, "usage:7d", '{"env":"env_A"}');
 
           yield* cache.clear(envUnderscore);
           expect(Option.getOrNull(yield* qStore.load(envUnderscore, "usage:7d"))).toBeNull();
@@ -114,6 +120,12 @@ describe("SQLite TUI storage adapter", () => {
           expect(Option.getOrNull(yield* qStore.load(envPercentOther, "usage:7d"))).toBe(
             '{"env":"envXYZ1"}',
           );
+
+          yield* cache.clear(envLower);
+          expect(Option.getOrNull(yield* qStore.load(envLower, "usage:7d"))).toBeNull();
+          expect(Option.getOrNull(yield* qStore.load(envUpper, "usage:7d"))).toBe(
+            '{"env":"env_A"}',
+          );
         }).pipe(Effect.provide(storage.layer)),
       );
       storage.close();
@@ -122,10 +134,23 @@ describe("SQLite TUI storage adapter", () => {
     }
   });
 
-  test("registrationStore.remove immediately clears in-memory profile, credential, and remote token", async () => {
+  test("registrationStore.remove clears in-memory and persisted state and blocks DPoP resurrection", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-storage-remove-"));
     const dbPath = path.join(tmpDir, "cache.sqlite");
     const envId = EnvironmentId.make("env-remove-1");
+
+    const dpopToken = new TokenStore.RemoteDpopAccessToken({
+      environmentId: envId,
+      label: "Remove Me",
+      endpoint: {
+        httpBaseUrl: "https://remote.example.test",
+        wsBaseUrl: "wss://remote.example.test",
+        providerKind: "cloudflare_tunnel",
+      },
+      accessToken: "dpop-remove",
+      expiresAtEpochMs: 1_000_000,
+      dpopThumbprint: "thumb-remove",
+    });
 
     try {
       const storage = createTuiStorage(dbPath);
@@ -136,10 +161,14 @@ describe("SQLite TUI storage adapter", () => {
           const credStore = yield* CredentialStore.ConnectionCredentialStore;
           const tokenStore = yield* TokenStore.RemoteDpopAccessTokenStore;
 
-          const target = new BearerConnectionTarget({
+          const bearerTarget = new BearerConnectionTarget({
             environmentId: envId,
             label: "Remove Me",
             connectionId: "conn-remove-1",
+          });
+          const relayTarget = new RelayConnectionTarget({
+            environmentId: envId,
+            label: "Remove Me",
           });
           const profile = new BearerConnectionProfile({
             connectionId: "conn-remove-1",
@@ -149,22 +178,10 @@ describe("SQLite TUI storage adapter", () => {
             wsBaseUrl: "ws://127.0.0.1:3773",
           });
           const credential = new BearerConnectionCredential({ token: "tok-remove" });
-          const dpopToken = new TokenStore.RemoteDpopAccessToken({
-            environmentId: envId,
-            label: "Remove Me",
-            endpoint: {
-              httpBaseUrl: "https://remote.example.test",
-              wsBaseUrl: "wss://remote.example.test",
-              providerKind: "cloudflare_tunnel",
-            },
-            accessToken: "dpop-remove",
-            expiresAtEpochMs: 1_000_000,
-            dpopThumbprint: "thumb-remove",
-          });
 
           yield* reg.register(
-            new BearerConnectionRegistration({ target, profile, credential }),
-            [target],
+            new BearerConnectionRegistration({ target: bearerTarget, profile, credential }),
+            [bearerTarget, relayTarget],
           );
           yield* tokenStore.put(dpopToken);
 
@@ -178,9 +195,30 @@ describe("SQLite TUI storage adapter", () => {
           expect(Option.isNone(yield* profileStore.get("conn-remove-1"))).toBe(true);
           expect(Option.isNone(yield* credStore.get("conn-remove-1"))).toBe(true);
           expect(Option.isNone(yield* tokenStore.get(envId))).toBe(true);
+
+          // Late token renewal after removal must not resurrect the DPoP token
+          yield* tokenStore.put(dpopToken);
+          expect(Option.isNone(yield* tokenStore.get(envId))).toBe(true);
         }).pipe(Effect.provide(storage.layer)),
       );
       storage.close();
+
+      // Reopen from disk and verify removal persisted
+      const reopened = createTuiStorage(dbPath);
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const targetStore = yield* Persistence.ConnectionTargetStore;
+          const profileStore = yield* ProfileStore.ConnectionProfileStore;
+          const credStore = yield* CredentialStore.ConnectionCredentialStore;
+          const tokenStore = yield* TokenStore.RemoteDpopAccessTokenStore;
+
+          expect(yield* targetStore.list).toEqual([]);
+          expect(Option.isNone(yield* profileStore.get("conn-remove-1"))).toBe(true);
+          expect(Option.isNone(yield* credStore.get("conn-remove-1"))).toBe(true);
+          expect(Option.isNone(yield* tokenStore.get(envId))).toBe(true);
+        }).pipe(Effect.provide(reopened.layer)),
+      );
+      reopened.close();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -190,8 +228,13 @@ describe("SQLite TUI storage adapter", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-storage-persist-"));
     const dbPath = path.join(tmpDir, "cache.sqlite");
     const envId = EnvironmentId.make("env-persist-1");
+    const unregisteredEnvId = EnvironmentId.make("env-unregistered");
     const connId = "conn-persist-1";
 
+    const relayTarget = new RelayConnectionTarget({
+      environmentId: envId,
+      label: "Updated Label",
+    });
     const profile = new BearerConnectionProfile({
       connectionId: connId,
       environmentId: envId,
@@ -212,19 +255,38 @@ describe("SQLite TUI storage adapter", () => {
       expiresAtEpochMs: 2_000_000,
       dpopThumbprint: "thumb-rotated",
     });
+    const unregisteredToken = new TokenStore.RemoteDpopAccessToken({
+      environmentId: unregisteredEnvId,
+      label: "Unregistered",
+      endpoint: {
+        httpBaseUrl: "https://unregistered.example.test",
+        wsBaseUrl: "wss://unregistered.example.test",
+        providerKind: "cloudflare_tunnel",
+      },
+      accessToken: "dpop-orphan",
+      expiresAtEpochMs: 2_000_000,
+      dpopThumbprint: "thumb-orphan",
+    });
 
     try {
-      // Put all three and close
+      // Register relay target, put all three, and verify unregistered DPoP token is ignored
       const s1 = createTuiStorage(dbPath);
       await Effect.runPromise(
         Effect.gen(function* () {
+          const reg = yield* Persistence.ConnectionRegistrationStore;
           const profileStore = yield* ProfileStore.ConnectionProfileStore;
           const credStore = yield* CredentialStore.ConnectionCredentialStore;
           const tokenStore = yield* TokenStore.RemoteDpopAccessTokenStore;
 
+          yield* reg.register(new RelayConnectionRegistration({ target: relayTarget }), [
+            relayTarget,
+          ]);
           yield* profileStore.put(profile);
           yield* credStore.put(connId, credential);
           yield* tokenStore.put(dpopToken);
+          yield* tokenStore.put(unregisteredToken);
+
+          expect(Option.isNone(yield* tokenStore.get(unregisteredEnvId))).toBe(true);
         }).pipe(Effect.provide(s1.layer)),
       );
       s1.close();
@@ -250,6 +312,7 @@ describe("SQLite TUI storage adapter", () => {
           const gotToken = yield* tokenStore.get(envId);
           expect(Option.isSome(gotToken)).toBe(true);
           expect(Option.getOrNull(gotToken)?.accessToken).toBe("dpop-rotated");
+          expect(Option.isNone(yield* tokenStore.get(unregisteredEnvId))).toBe(true);
 
           yield* profileStore.remove(connId);
           yield* credStore.remove(connId);

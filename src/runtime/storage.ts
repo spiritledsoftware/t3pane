@@ -20,6 +20,7 @@ import {
   forgetRemovedConnectionsInCatalog,
   lastConnectedRoutesFromCatalog,
   makeThreadTriageOutboxStore,
+  putRemoteDpopTokenInCatalog,
   registerConnectionInCatalog,
   removeCatalogValue,
   removeConnectionFromCatalog,
@@ -86,17 +87,15 @@ export function createTuiStorage(dbPath = getStorageDbPath()) {
     "INSERT OR REPLACE INTO kv (namespace, key, value, updated_at) VALUES (?1, ?2, ?3, ?4)",
   );
   const stmtDelPrefix = db.query<void, [string, string]>(
-    "DELETE FROM kv WHERE namespace = ?1 AND key LIKE ?2 ESCAPE '\\'",
+    "DELETE FROM kv WHERE namespace = ?1 AND substr(key, 1, length(?2)) = ?2",
   );
 
   const getKv = (ns: string, key: string): string | null => stmtGet.get(ns, key)?.value ?? null;
   const setKv = (ns: string, key: string, value: string): void => {
     stmtSet.run(ns, key, value, Date.now());
   };
-  const escapeLikePrefix = (prefix: string): string =>
-    prefix.replace(/[\\%_]/g, (ch) => `\\${ch}`);
   const delPrefix = (ns: string, prefix: string): void => {
-    stmtDelPrefix.run(ns, `${escapeLikePrefix(prefix)}%`);
+    stmtDelPrefix.run(ns, prefix);
   };
 
   let catalogDoc: ConnectionCatalogDocumentType = (() => {
@@ -232,14 +231,7 @@ export function createTuiStorage(dbPath = getStorageDbPath()) {
     get: (id) => Effect.sync(() => Option.fromNullishOr(dpopTokens.get(id))),
     put: (token) =>
       Effect.sync(() => {
-        saveCatalog({
-          ...catalogDoc,
-          remoteDpopTokens: replaceCatalogValue(
-            catalogDoc.remoteDpopTokens,
-            (value) => value.environmentId,
-            token,
-          ),
-        });
+        saveCatalog(putRemoteDpopTokenInCatalog(catalogDoc, token));
       }),
     remove: (id) =>
       Effect.sync(() => {
