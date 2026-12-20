@@ -1,58 +1,26 @@
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import { UsageDay, type UsageBucket } from "@t3tools/contracts";
+import { EnvironmentId, type UsageModelFilter } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
+import type { UsageWindow } from "../../state/appState.ts";
+import {
+  buildUsageSummaryInput,
+  deriveUsageLimitRows,
+  deriveUsageSummaryView,
+  formatModelCost,
+  formatUsageTokens,
+  formatUsageUsd,
+  sampleSparklineSeries,
+  type LimitUsageTone,
+} from "../../state/usageSurface.ts";
 import { formatRelativeTime, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { KeyHintsBar, RailBlock, SurfaceHeader, TabStrip, ToastStack } from "../components/Primitives.tsx";
 import { renderFractionalBar, renderSparkline } from "../visuals.ts";
 
-import type { UsageWindow } from "../../state/appState.ts";
-
 const WINDOWS: ReadonlyArray<UsageWindow> = ["24h", "7d", "30d", "90d"];
-
-function toYyyyMmDd(d: Date): string {
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
-function windowDays(win: UsageWindow): number {
-  switch (win) {
-    case "24h":
-      return 1;
-    case "7d":
-      return 7;
-    case "30d":
-      return 30;
-    case "90d":
-      return 90;
-  }
-}
-
-function formatUsd(n: number): string {
-  if (n >= 100) return `$${n.toFixed(0)}`;
-  if (n >= 10) return `$${n.toFixed(2)}`;
-  return `$${n.toFixed(3)}`;
-}
-
-function formatTokens(n: number): string {
-  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B`;
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
-  return String(Math.round(n));
-}
-
-function bucketTotalTokens(b: UsageBucket): number {
-  return (
-    b.totals.uncachedInputTokens +
-    b.totals.cachedInputTokens +
-    b.totals.cacheCreationTokens +
-    b.totals.outputTokens
-  );
-}
+const FALLBACK_ENV_ID = EnvironmentId.make("local");
 
 export function UsageSurface(props: { readonly focused?: boolean; readonly standalone?: boolean }) {
   const ui = useT3Ui();
@@ -72,16 +40,19 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
   }));
 
   const envId = () => ui.primaryEnvId();
-  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
-  const dateRange = createMemo(() => {
+  const modelFilter = useDynamicAtom<UsageModelFilter | undefined>(
+    ui.runtime.registry,
+    () => {
+      const e = envId();
+      return e ? ui.runtime.atoms.server.usageModelFilterAtom(e) : null;
+    },
+    undefined,
+  );
+
+  const usageInput = createMemo(() => {
     void refreshTick();
-    const until = new Date();
-    const since = new Date(until.getTime() - (windowDays(win()) - 1) * 24 * 60 * 60 * 1000);
-    return {
-      sinceDay: UsageDay.make(toYyyyMmDd(since)),
-      untilDay: UsageDay.make(toYyyyMmDd(until)),
-    };
+    return buildUsageSummaryInput(win(), modelFilter());
   });
 
   const summaryRes = useDynamicAtom(
@@ -89,15 +60,9 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
     () => {
       const e = envId();
       if (!e) return null;
-      const range = dateRange();
       return ui.runtime.atoms.server.usageSummary({
         environmentId: e,
-        input: {
-          sinceDay: range.sinceDay,
-          untilDay: range.untilDay,
-          timeZone: tz,
-          resolution: win() === "24h" ? "hour" : "day",
-        },
+        input: usageInput(),
       });
     },
     AsyncResult.initial(),
@@ -108,146 +73,39 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
     return r._tag === "Success" ? r.value : null;
   });
 
-  const totals = createMemo(() => {
-    const buckets = summary()?.buckets ?? [];
-    let costUsd = 0;
-    let cacheSavingsUsd = 0;
-    let uncachedInput = 0;
-    let cachedInput = 0;
-    let cacheCreation = 0;
-    let output = 0;
-    let reasoning = 0;
-    let records = 0;
-    const models = new Set<string>();
-    for (const b of buckets) {
-      costUsd += b.costUsd;
-      cacheSavingsUsd += b.cacheSavingsUsd;
-      uncachedInput += b.totals.uncachedInputTokens;
-      cachedInput += b.totals.cachedInputTokens;
-      cacheCreation += b.totals.cacheCreationTokens;
-      output += b.totals.outputTokens;
-      reasoning += b.totals.reasoningTokens;
-      records += b.records;
-      models.add(`${b.provider}/${b.model}`);
-    }
-    const sessions = (summary()?.sources ?? []).reduce((acc, s) => acc + s.distinctSessions, 0);
-    const totalTokens = uncachedInput + cachedInput + cacheCreation + output;
-    return {
-      costUsd,
-      cacheSavingsUsd,
-      uncachedInput,
-      cachedInput,
-      cacheCreation,
-      output,
-      reasoning,
-      totalTokens,
-      records,
-      sessions,
-      modelCount: models.size,
-    };
-  });
+  const usageView = createMemo(() =>
+    deriveUsageSummaryView({
+      environmentId: envId() ?? FALLBACK_ENV_ID,
+      summary: summary(),
+      resolution: usageInput().resolution ?? "day",
+      timeZone: usageInput().timeZone,
+      metric: tab() === "tokens" ? "tokens" : "cost",
+    }),
+  );
 
-  const byProvider = createMemo(() => {
-    const map = new Map<string, { provider: string; costUsd: number; tokens: number; records: number }>();
-    for (const b of summary()?.buckets ?? []) {
-      const cur = map.get(b.provider) ?? { provider: b.provider, costUsd: 0, tokens: 0, records: 0 };
-      cur.costUsd += b.costUsd;
-      cur.tokens += bucketTotalTokens(b);
-      cur.records += b.records;
-      map.set(b.provider, cur);
-    }
-    return [...map.values()].sort((a, b) => (tab() === "tokens" ? b.tokens - a.tokens : b.costUsd - a.costUsd));
-  });
-
-  const byModel = createMemo(() => {
-    const map = new Map<string, { key: string; provider: string; model: string; costUsd: number; tokens: number; records: number }>();
-    for (const b of summary()?.buckets ?? []) {
-      const key = `${b.provider} · ${b.model}`;
-      const cur = map.get(key) ?? { key, provider: b.provider, model: b.model, costUsd: 0, tokens: 0, records: 0 };
-      cur.costUsd += b.costUsd;
-      cur.tokens += bucketTotalTokens(b);
-      cur.records += b.records;
-      map.set(key, cur);
-    }
-    return [...map.values()].sort((a, b) => (tab() === "tokens" ? b.tokens - a.tokens : b.costUsd - a.costUsd));
-  });
-
-  const byDay = createMemo(() => {
-    const map = new Map<string, { day: string; costUsd: number; tokens: number }>();
-    for (const b of summary()?.buckets ?? []) {
-      const label = b.hourStart ? b.hourStart.slice(11, 16) : b.day;
-      const cur = map.get(label) ?? { day: label, costUsd: 0, tokens: 0 };
-      cur.costUsd += b.costUsd;
-      cur.tokens += bucketTotalTokens(b);
-      map.set(label, cur);
-    }
-    return [...map.values()].sort((a, b) => b.day.localeCompare(a.day)).slice(0, 14);
-  });
+  const totals = () => usageView().totals;
+  const byProvider = () => usageView().providers;
+  const byModel = () => usageView().models;
+  const activityRows = () => usageView().activityTableRows;
 
   const limitRows = createMemo(() => {
-    const cfg = ui.activeServerConfig();
-    if (!cfg) return [];
-    const rows: Array<{
-      readonly label: string;
-      readonly subtitle: string;
-      readonly windowLabel: string;
-      readonly usedPercent: number;
-      readonly resetsAt?: string;
-    }> = [];
-    for (const provider of cfg.providers) {
-      const limits = provider.usageLimits;
-      if (!limits || limits.windows.length === 0) continue;
-      for (const w of limits.windows) {
-        rows.push({
-          label: provider.displayName ?? provider.instanceId,
-          subtitle: provider.driver,
-          windowLabel: w.label,
-          usedPercent: w.usedPercent,
-          resetsAt: w.resetsAt,
-        });
-      }
-    }
-    for (const src of cfg.usageLimitSources ?? []) {
-      for (const acct of src.accounts) {
-        for (const w of acct.usageLimits.windows) {
-          rows.push({
-            label: acct.email ?? acct.id,
-            subtitle: `${src.label} · ${acct.driver}${acct.plan ? ` (${acct.plan})` : ""}`,
-            windowLabel: w.label,
-            usedPercent: w.usedPercent,
-            resetsAt: w.resetsAt,
-          });
-        }
-      }
-      for (const qa of src.quotaAccounts ?? []) {
-        for (const w of qa.windows) {
-          rows.push({
-            label: qa.label,
-            subtitle: src.label,
-            windowLabel: w.label,
-            usedPercent: w.usedPercent,
-            resetsAt: w.resetsAt,
-          });
-        }
-      }
-    }
-    return rows;
+    void refreshTick();
+    const e = envId();
+    if (!e) return [];
+    return deriveUsageLimitRows({
+      environmentId: e,
+      serverConfig: ui.activeServerConfig(),
+    });
   });
 
   const refreshUsage = () => {
     const e = envId();
     if (!e) return;
     setRefreshTick((t) => t + 1);
-    const range = dateRange();
     ui.runtime.registry.refresh(
       ui.runtime.atoms.server.usageSummary({
         environmentId: e,
-        input: {
-          sinceDay: range.sinceDay,
-          untilDay: range.untilDay,
-          timeZone: tz,
-          resolution: win() === "24h" ? "hour" : "day",
-        },
+        input: usageInput(),
       }),
     );
     void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.server.refreshProviders, {
@@ -270,19 +128,21 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
     return Math.max(0.0001, ...list.map((p) => (tab() === "tokens" ? p.tokens : p.costUsd)));
   });
 
-  const maxDayVal = createMemo(() => {
-    const list = byDay();
+  const maxActivityVal = createMemo(() => {
+    const list = activityRows();
     return Math.max(0.0001, ...list.map((d) => (tab() === "tokens" ? d.tokens : d.costUsd)));
   });
 
-  // Chronological sparkline series (oldest -> newest) inspired by `btop` / `bottom`
-  const trendSparkline = createMemo(() => {
-    const chrono = [...byDay()].reverse();
-    return renderSparkline(
-      chrono.map((d) => (tab() === "tokens" ? d.tokens : d.costUsd)),
-      16,
-    );
-  });
+  // Full-window chronological sparkline series (oldest -> newest) inspired by `btop` / `bottom`
+  const kpiSparkline = createMemo(() =>
+    renderSparkline(sampleSparklineSeries(usageView().sparklineValues, 16)),
+  );
+
+  const activitySparkline = createMemo(() =>
+    renderSparkline(
+      sampleSparklineSeries(usageView().sparklineValues, Math.max(24, dims().width - 28)),
+    ),
+  );
 
   // Multi-color stacked token composition segments for Tokens tab.
   // Note: upstream `UsageTokenTotals` includes `reasoningTokens` inside `outputTokens`,
@@ -321,14 +181,18 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
     }));
   });
 
-  const limitColor = (pct: number) =>
-    pct >= 90 ? c().error : pct >= 70 ? c().warning : ui.theme().semantic.success;
+  const limitToneColor = (tone: LimitUsageTone) =>
+    tone === "error"
+      ? c().error
+      : tone === "warning"
+        ? c().warning
+        : ui.theme().semantic.success;
 
   return (
     <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>
       <SurfaceHeader
         title={`${ui.icons().usage} Usage`}
-        subtitle={`${dateRange().sinceDay.slice(5)}→${dateRange().untilDay.slice(5)}`}
+        subtitle={`${usageInput().sinceDay.slice(5)}→${usageInput().untilDay.slice(5)}`}
         active={isFocused()}
         right={
           <box flexDirection="row" gap={2}>
@@ -359,10 +223,10 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
               <RailBlock railColor={c().accent} bg={c().surfaceRaised}>
                 <text fg={c().textMuted}>Total Spend</text>
                 <text fg={c().accent}>
-                  <strong>{formatUsd(totals().costUsd)}</strong>
+                  <strong>{formatUsageUsd(totals().costUsd)}</strong>
                 </text>
                 <text fg={ui.theme().semantic.success}>
-                  {`Cache saved ${formatUsd(totals().cacheSavingsUsd)}`}
+                  {`Cache saved ${formatUsageUsd(totals().cacheSavingsUsd)}`}
                 </text>
               </RailBlock>
             </box>
@@ -371,10 +235,10 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
               <RailBlock railColor={ui.theme().semantic.info} bg={c().surfaceRaised}>
                 <text fg={c().textMuted}>Total Tokens</text>
                 <text fg={c().text}>
-                  <strong>{formatTokens(totals().totalTokens)}</strong>
+                  <strong>{formatUsageTokens(totals().totalTokens)}</strong>
                 </text>
                 <text fg={c().textMuted}>
-                  {`${formatTokens(totals().output)} out · ${formatTokens(totals().reasoning)} reason`}
+                  {`${formatUsageTokens(totals().output)} out · ${formatUsageTokens(totals().reasoning)} reason`}
                 </text>
               </RailBlock>
             </box>
@@ -385,9 +249,9 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
                   <text fg={c().textMuted} flexShrink={0} wrapMode="none">
                     Activity
                   </text>
-                  <Show when={trendSparkline() && dims().width >= 96}>
+                  <Show when={kpiSparkline() && dims().width >= 96}>
                     <text fg={ui.theme().semantic.info} flexShrink={1} wrapMode="none">
-                      {trendSparkline()}
+                      {kpiSparkline()}
                     </text>
                   </Show>
                 </box>
@@ -440,7 +304,7 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
                             {"■ "}
                           </text>
                           <text fg={c().textMuted} flexShrink={0} wrapMode="none">
-                            {`${seg.label} ${formatTokens(seg.count)} (${seg.pct}%)`}
+                            {`${seg.label} ${formatUsageTokens(seg.count)} (${seg.pct}%)`}
                           </text>
                         </box>
                       )}
@@ -469,8 +333,8 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
                           </box>
                           <text fg={c().textMuted}>
                             {tab() === "tokens"
-                              ? `${formatTokens(row.tokens)} (${row.records} turns)`
-                              : `${formatUsd(row.costUsd)} (${formatTokens(row.tokens)})`}
+                              ? `${formatUsageTokens(row.tokens)} (${row.records} turns)`
+                              : `${formatUsageUsd(row.costUsd)} (${formatUsageTokens(row.tokens)})`}
                           </text>
                         </box>
                       );
@@ -485,23 +349,23 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
                   <text fg={c().text}>
                     <strong>{win() === "24h" ? "Hourly Activity" : "Daily Activity"}</strong>
                   </text>
-                  <Show when={trendSparkline()}>
+                  <Show when={activitySparkline()}>
                     <text fg={ui.theme().semantic.info} wrapMode="none">
-                      {trendSparkline()}
+                      {activitySparkline()}
                     </text>
                   </Show>
                 </box>
-                <For each={byDay()}>
+                <For each={activityRows()}>
                   {(d) => {
                     const val = () => (tab() === "tokens" ? d.tokens : d.costUsd);
                     return (
                       <box flexDirection="row" justifyContent="space-between" width="100%">
                         <box flexDirection="row" gap={1}>
-                          <text fg={c().textMuted}>{d.day.padEnd(11)}</text>
-                          <text fg={ui.theme().semantic.info}>{renderFractionalBar(val() / maxDayVal(), 26)}</text>
+                          <text fg={c().textMuted}>{d.label.padEnd(12)}</text>
+                          <text fg={ui.theme().semantic.info}>{renderFractionalBar(val() / maxActivityVal(), 26)}</text>
                         </box>
                         <text fg={c().text}>
-                          {tab() === "tokens" ? formatTokens(d.tokens) : formatUsd(d.costUsd)}
+                          {tab() === "tokens" ? formatUsageTokens(d.tokens) : formatUsageUsd(d.costUsd)}
                         </text>
                       </box>
                     );
@@ -519,7 +383,7 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
                     <box flexDirection="row" justifyContent="space-between" width="100%">
                       <text fg={c().text}>{truncateText(m.key, 44)}</text>
                       <text fg={c().textMuted}>
-                        {`${formatUsd(m.costUsd).padStart(8)}  ${formatTokens(m.tokens).padStart(8)}  ${String(m.records).padStart(4)}t`}
+                        {`${formatModelCost(m).padStart(8)}  ${formatUsageTokens(m.tokens).padStart(8)}  ${String(m.records).padStart(4)}t`}
                       </text>
                     </box>
                   )}
@@ -549,12 +413,12 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
                         <text fg={c().text}>
                           <strong>{truncateText(`${row.label} · ${row.windowLabel}`, 44)}</strong>
                         </text>
-                        <text fg={limitColor(row.usedPercent)}>
-                          {`${Math.round(row.usedPercent)}% used${row.resetsAt ? ` · resets ${formatRelativeTime(row.resetsAt)}` : ""}`}
+                        <text fg={limitToneColor(row.tone)}>
+                          {`${ui.icons()[row.icon]} ${Math.round(row.usedPercent)}% used${row.resetsAt ? ` · resets ${formatRelativeTime(row.resetsAt)}` : ""}`}
                         </text>
                       </box>
                       <box flexDirection="row" justifyContent="space-between" width="100%">
-                        <text fg={limitColor(row.usedPercent)}>
+                        <text fg={limitToneColor(row.tone)}>
                           {renderFractionalBar(row.usedPercent / 100, 32)}
                         </text>
                         <text fg={c().textMuted}>{truncateText(row.subtitle, 28)}</text>
