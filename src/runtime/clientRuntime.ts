@@ -16,6 +16,7 @@ import {
   type PlatformConnectionRegistration,
 } from "@t3tools/client-runtime/connection";
 import { fetchRemoteEnvironmentDescriptor } from "@t3tools/client-runtime/environment";
+import { createProviderWorkspaceSnapshotRefreshAtomFamily } from "@t3tools/client-runtime/providerSkills";
 import { DpopProof, ManagedRelay } from "@t3tools/client-runtime/relay";
 import { layerRemoteHttpClient } from "@t3tools/client-runtime/rpc";
 import * as ClientState from "@t3tools/client-runtime/state/client-state";
@@ -367,6 +368,10 @@ export async function createT3ClientRuntime(options: CreateT3RuntimeOptions = {}
     initialConfigValueAtom: session.initialConfigValueAtom,
     omitRefreshedProviders: true,
   });
+  const providerWorkspaceSnapshotRefresh = createProviderWorkspaceSnapshotRefreshAtomFamily({
+    providers: server.providersValueAtom,
+    refreshProviders: server.refreshProviders,
+  });
   const shell = createEnvironmentShellAtoms(atomRuntime);
   const shellCommands = createShellEnvironmentAtoms(atomRuntime);
   const environmentSnapshotAtom = Atom.family((environmentId: EnvironmentId) =>
@@ -454,6 +459,7 @@ export async function createT3ClientRuntime(options: CreateT3RuntimeOptions = {}
       allServerConfigsAtom,
       session,
       server,
+      providerWorkspaceSnapshotRefresh,
       shell,
       shellCommands,
       environmentProjects,

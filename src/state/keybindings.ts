@@ -46,6 +46,7 @@ export interface TuiKeyContextInput {
   readonly editableFocus?: boolean;
   readonly composerFocus?: boolean;
   readonly composerEmpty?: boolean;
+  readonly composerMenuOpen?: boolean;
   readonly terminalFocus?: boolean;
   readonly terminalOpen?: boolean;
   readonly previewFocus?: boolean;
@@ -380,6 +381,7 @@ export function createTuiKeyContext(
     editableFocus,
     composerFocus: Boolean(input.composerFocus),
     composerEmpty: Boolean(input.composerEmpty),
+    composerMenuOpen: Boolean(input.composerMenuOpen),
     terminalFocus,
     terminalOpen: Boolean(input.terminalOpen) || terminalFocus,
     previewFocus: Boolean(input.previewFocus),
@@ -458,12 +460,12 @@ export const DEFAULT_TUI_KEYBINDINGS: ReadonlyArray<RawUserKeybindingRule> = [
 
   // Global Ctrl / Alt chords (shell-colliding chords guarded by !terminalFocus)
   { key: "ctrl+k", command: "commandPalette.toggle", when: "!terminalFocus" },
-  { key: "ctrl+p", command: "filePicker.toggle", when: "!terminalFocus && !overlayOpen" },
+  { key: "ctrl+p", command: "filePicker.toggle", when: "!terminalFocus && !overlayOpen && !composerMenuOpen" },
   { key: "alt+shift+f", command: "projectSearch.toggle", when: "!terminalFocus && !overlayOpen" },
   { key: "ctrl+b", command: "sidebar.toggle", when: "!terminalFocus" },
   { key: "alt+[", command: "navigation.back", when: "!terminalFocus && !overlayOpen" },
   { key: "alt+]", command: "navigation.forward", when: "!terminalFocus && !overlayOpen" },
-  { key: "ctrl+n", command: "chat.new", when: "!terminalFocus && !overlayOpen" },
+  { key: "ctrl+n", command: "chat.new", when: "!terminalFocus && !overlayOpen && !composerMenuOpen" },
   { key: "alt+n", command: "chat.new", when: "!terminalFocus && !overlayOpen" },
   { key: "alt+d", command: "diff.toggle", when: "!terminalFocus && !overlayOpen" },
   { key: "ctrl+d", command: "diff.toggle", when: "!editableFocus && !overlayOpen" },
