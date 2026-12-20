@@ -11,15 +11,26 @@ import {
 import {
   atomCommandFailureMessage,
   isAtomCommandInterrupted,
+  type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import {
   declinePendingApprovals,
   seedUserInputDraftAnswers,
+  sendApprovalFeedback,
+  userInputDraftKey,
   type ApprovalResponder,
   type ThreadPendingApproval,
   type ThreadPendingUserInput,
 } from "@t3tools/client-runtime/state/thread-requests";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ProviderApprovalDecision, ScopedThreadRef } from "@t3tools/contracts";
+
+export const APPROVAL_NOT_LIVE_MESSAGE =
+  "This approval request is no longer live and cannot be answered.";
+export const USER_INPUT_NOT_RESUMABLE_MESSAGE = "This question can no longer be answered.";
+export const USER_INPUT_NOT_DISMISSIBLE_MESSAGE = "This question cannot be dismissed.";
+
+export type ToastLevel = "info" | "success" | "warning" | "error";
+export type PushToastFn = (message: string, level: ToastLevel) => void;
 
 const LOCAL_SLASH_COMMANDS = new Set([
   "/quit",
@@ -71,31 +82,58 @@ export function isLocalSlashCommand(text: string): boolean {
   return LOCAL_SLASH_COMMANDS.has(text.trim());
 }
 
-export type DeclineApprovalsResult =
-  | { readonly ok: true; readonly declinedCount: number }
-  | { readonly ok: false; readonly interrupted: boolean; readonly errorMessage: string };
+export type PendingApprovalRedirectResult =
+  | { readonly outcome: "proceed"; readonly declinedCount: number; readonly shouldSteer: boolean }
+  | { readonly outcome: "feedback_sent" }
+  | { readonly outcome: "failed"; readonly interrupted: boolean; readonly errorMessage: string };
 
 /**
- * Declines every live pending approval before dispatching a redirect prompt, matching
- * T3 Code's `useComposerSend`. Skips local slash commands and non-live approvals.
+ * Resolves live pending approvals before dispatching a redirect prompt, matching T3 Code's
+ * `useComposerSend`:
+ * - Local slash commands skip approval handling.
+ * - If the active live approval supports inline feedback, sends the prompt via
+ *   `sendApprovalFeedback` instead of starting a separate turn.
+ * - Otherwise declines all live pending approvals and signals the caller to steer the
+ *   redirect prompt.
  */
-export async function declineApprovalsBeforePrompt(
+export async function resolvePendingApprovalsBeforePrompt(
   approvals: ReadonlyArray<ThreadPendingApproval>,
   promptText: string,
   respond: ApprovalResponder,
-): Promise<DeclineApprovalsResult> {
+): Promise<PendingApprovalRedirectResult> {
   if (isLocalSlashCommand(promptText)) {
-    return { ok: true, declinedCount: 0 };
-  }
-  const liveApprovals = approvals.filter(isApprovalLive);
-  if (liveApprovals.length === 0) {
-    return { ok: true, declinedCount: 0 };
+    return { outcome: "proceed", declinedCount: 0, shouldSteer: false };
   }
 
-  let declinedCount = 0;
   let failureMessage = "Failed to decline pending approval.";
   let interrupted = false;
 
+  const activeApproval = approvals[0];
+  if (activeApproval && isApprovalLive(activeApproval) && activeApproval.supportsFeedback) {
+    const sent = await sendApprovalFeedback(
+      activeApproval,
+      promptText,
+      async (requestId, decision, feedback) => {
+        const res = await respond(requestId, decision, feedback);
+        if (res?._tag === "Failure") {
+          interrupted = isAtomCommandInterrupted(res);
+          failureMessage = atomCommandFailureMessage(res);
+        }
+        return res;
+      },
+    );
+    if (!sent) {
+      return { outcome: "failed", interrupted, errorMessage: failureMessage };
+    }
+    return { outcome: "feedback_sent" };
+  }
+
+  const liveApprovals = approvals.filter(isApprovalLive);
+  if (liveApprovals.length === 0) {
+    return { outcome: "proceed", declinedCount: 0, shouldSteer: false };
+  }
+
+  let declinedCount = 0;
   const ok = await declinePendingApprovals(liveApprovals, async (requestId, decision, feedback) => {
     const res = await respond(requestId, decision, feedback);
     if (res?._tag === "Success") {
@@ -108,9 +146,128 @@ export async function declineApprovalsBeforePrompt(
   });
 
   if (!ok) {
-    return { ok: false, interrupted, errorMessage: failureMessage };
+    return { outcome: "failed", interrupted, errorMessage: failureMessage };
   }
-  return { ok: true, declinedCount };
+  return { outcome: "proceed", declinedCount, shouldSteer: declinedCount > 0 };
+}
+
+/**
+ * Runs a request-scoped RPC command with duplicate in-flight protection and consistent
+ * failure toast reporting (suppressing toasts on interrupted commands).
+ */
+export async function runGuardedRequestCommand(input: {
+  readonly inFlightIds: Set<string>;
+  readonly requestId: string;
+  readonly execute: () => Promise<AtomCommandResult<unknown, unknown>>;
+  readonly failurePrefix: string;
+  readonly pushToast: PushToastFn;
+}): Promise<boolean> {
+  if (input.inFlightIds.has(input.requestId)) {
+    return false;
+  }
+  input.inFlightIds.add(input.requestId);
+  try {
+    const res = await input.execute();
+    if (res._tag === "Failure") {
+      if (!isAtomCommandInterrupted(res)) {
+        input.pushToast(`${input.failurePrefix}: ${atomCommandFailureMessage(res)}`, "error");
+      }
+      return false;
+    }
+    return true;
+  } finally {
+    input.inFlightIds.delete(input.requestId);
+  }
+}
+
+export async function executeApprovalResponse(input: {
+  readonly approval: ThreadPendingApproval;
+  readonly decision: ProviderApprovalDecision;
+  readonly inFlightIds: Set<string>;
+  readonly execute: () => Promise<AtomCommandResult<unknown, unknown>>;
+  readonly pushToast: PushToastFn;
+}): Promise<boolean> {
+  if (!isApprovalLive(input.approval)) {
+    input.pushToast(APPROVAL_NOT_LIVE_MESSAGE, "warning");
+    return false;
+  }
+  const ok = await runGuardedRequestCommand({
+    inFlightIds: input.inFlightIds,
+    requestId: input.approval.requestId,
+    execute: input.execute,
+    failurePrefix: "Approval failed",
+    pushToast: input.pushToast,
+  });
+  if (!ok) return false;
+  input.pushToast(
+    `Approval: ${input.decision}`,
+    input.decision === "decline" || input.decision === "cancel" ? "warning" : "success",
+  );
+  return true;
+}
+
+export async function executeUserInputSubmission(input: {
+  readonly request: ThreadPendingUserInput;
+  readonly drafts: Record<string, PendingUserInputDraftAnswer>;
+  readonly scopeKeyAtCall: string;
+  readonly getCurrentScopeKey: () => string;
+  readonly inFlightIds: Set<string>;
+  readonly execute: (
+    answers: Record<string, PendingUserInputAnswer>,
+  ) => Promise<AtomCommandResult<unknown, unknown>>;
+  readonly onIncomplete: (firstIncompleteIndex: number) => void;
+  readonly onReset: () => void;
+  readonly pushToast: PushToastFn;
+}): Promise<boolean> {
+  const validation = validateUserInputSubmission(input.request, input.drafts);
+  if (!validation.ok) {
+    if (validation.reason === "incomplete") {
+      input.onIncomplete(validation.firstIncompleteIndex);
+    }
+    input.pushToast(validation.message, "warning");
+    return false;
+  }
+  const ok = await runGuardedRequestCommand({
+    inFlightIds: input.inFlightIds,
+    requestId: input.request.requestId,
+    execute: () => input.execute(validation.answers),
+    failurePrefix: "Failed to submit response",
+    pushToast: input.pushToast,
+  });
+  if (!ok) return false;
+  if (input.getCurrentScopeKey() === input.scopeKeyAtCall) {
+    input.onReset();
+  }
+  input.pushToast("Response submitted", "success");
+  return true;
+}
+
+export async function executeUserInputDismissal(input: {
+  readonly request: ThreadPendingUserInput;
+  readonly scopeKeyAtCall: string;
+  readonly getCurrentScopeKey: () => string;
+  readonly inFlightIds: Set<string>;
+  readonly execute: () => Promise<AtomCommandResult<unknown, unknown>>;
+  readonly onReset: () => void;
+  readonly pushToast: PushToastFn;
+}): Promise<boolean> {
+  if (!canDismissUserInput(input.request)) {
+    input.pushToast(USER_INPUT_NOT_DISMISSIBLE_MESSAGE, "warning");
+    return false;
+  }
+  const ok = await runGuardedRequestCommand({
+    inFlightIds: input.inFlightIds,
+    requestId: input.request.requestId,
+    execute: input.execute,
+    failurePrefix: "Failed to dismiss question",
+    pushToast: input.pushToast,
+  });
+  if (!ok) return false;
+  if (input.getCurrentScopeKey() === input.scopeKeyAtCall) {
+    input.onReset();
+  }
+  input.pushToast("Question dismissed", "info");
+  return true;
 }
 
 export function getUserInputOptionValue(option: {
@@ -132,14 +289,7 @@ export function userInputRequestScopeKey(
   requestId: string | null | undefined,
 ): string {
   if (!threadRef) return "";
-  return `${threadRef.environmentId}:${threadRef.threadId}:${requestId ?? ""}`;
-}
-
-export function getSelectedUserInputOptionValues(
-  question: PendingUserInputQuestion,
-  draft: PendingUserInputDraftAnswer | undefined,
-): ReadonlyArray<string> {
-  return normalizeSelectedOptionValues(question, draft?.selectedOptionValues);
+  return userInputDraftKey(threadRef.environmentId, threadRef.threadId, requestId ?? undefined);
 }
 
 export function isUserInputOptionSelected(
@@ -195,7 +345,7 @@ export function validateUserInputSubmission(
     return {
       ok: false,
       reason: "not_resumable",
-      message: "This question can no longer be answered.",
+      message: USER_INPUT_NOT_RESUMABLE_MESSAGE,
     };
   }
 
@@ -212,7 +362,10 @@ export function validateUserInputSubmission(
 
   if (incomplete?.multiSelect) {
     const min = incomplete.minSelections ?? 1;
-    const selectedCount = getSelectedUserInputOptionValues(incomplete, drafts[incomplete.id]).length;
+    const selectedCount = normalizeSelectedOptionValues(
+      incomplete,
+      drafts[incomplete.id]?.selectedOptionValues,
+    ).length;
     const message =
       selectedCount > 0 && min > 1
         ? `Select at least ${min} options for "${incomplete.header}" (${selectedCount}/${min} selected).`

@@ -9,11 +9,7 @@ import {
   keptProviderTurns,
   latestProviderTurnTokenUsage,
 } from "@t3tools/client-runtime/state/context-window";
-import {
-  atomCommandFailureMessage,
-  isAtomCommandInterrupted,
-  runAtomCommand,
-} from "@t3tools/client-runtime/state/runtime";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { PendingUserInputDraftAnswer } from "@t3tools/client-runtime/state/pending-user-input";
 import type { ThreadPendingApproval } from "@t3tools/client-runtime/state/thread-requests";
 import {
@@ -45,18 +41,22 @@ import {
   type WorkspaceMode,
 } from "../../state/newThreadDefaults.ts";
 import {
+  APPROVAL_NOT_LIVE_MESSAGE,
+  USER_INPUT_NOT_RESUMABLE_MESSAGE,
   canDismissUserInput,
   canRespondToUserInput,
   createInitialUserInputDrafts,
-  declineApprovalsBeforePrompt,
+  executeApprovalResponse,
+  executeUserInputDismissal,
+  executeUserInputSubmission,
   hasLivePendingApproval,
   isApprovalLive,
   isUserInputOptionSelected,
+  resolvePendingApprovalsBeforePrompt,
   sortPendingApprovals,
   sortPendingUserInputs,
   toggleUserInputOption,
   userInputRequestScopeKey,
-  validateUserInputSubmission,
 } from "../../state/threadRequests.ts";
 import {
   DiffStatPips,
@@ -254,9 +254,11 @@ export function ThreadSurface(props: {
   const [expandedWorkGroups, setExpandedWorkGroups] = createSignal<ReadonlySet<string>>(new Set());
   const [expandedPlans, setExpandedPlans] = createSignal<ReadonlySet<string>>(new Set());
   const [userInputStep, setUserInputStep] = createSignal(0);
-  const [userInputAnswers, setUserInputAnswers] = createSignal<
+  const [userInputDrafts, setUserInputDrafts] = createSignal<
     Record<string, PendingUserInputDraftAnswer>
   >({});
+  const inFlightApprovalIds = new Set<string>();
+  const inFlightUserInputIds = new Set<string>();
 
   const pendingApprovals = createMemo(() =>
     sortPendingApprovals(pendingRequests()?.approvals ?? []),
@@ -273,7 +275,7 @@ export function ThreadSurface(props: {
   createEffect(
     on(activeUserInputScopeKey, () => {
       setUserInputStep(0);
-      setUserInputAnswers(createInitialUserInputDrafts(untrack(activePendingUserInput)));
+      setUserInputDrafts(createInitialUserInputDrafts(untrack(activePendingUserInput)));
     }),
   );
   const [triggerIndex, setTriggerIndex] = createSignal(0);
@@ -890,6 +892,24 @@ export function ThreadSurface(props: {
     applyComposerText(nextText, nextCursor);
   };
 
+  const clearComposerAfterSend = (key: string) => {
+    setHistoryCursor(null);
+    setHistoryDraftBackup("");
+    setTriggerMenuArmed(false);
+    setComposerText("");
+    setComposerCursorIndex(0);
+    setDismissedTriggerKey(null);
+    ui.appState.setDraftText(key, "");
+    if (textareaRef) {
+      suppressProgrammaticContentChange = true;
+      try {
+        textareaRef.clear();
+      } finally {
+        suppressProgrammaticContentChange = false;
+      }
+    }
+  };
+
   let submitInFlight = false;
   const handleSubmitPrompt = async (opts?: {
     steer?: boolean;
@@ -903,8 +923,9 @@ export function ThreadSurface(props: {
     const ref = threadRef();
     submitInFlight = true;
     try {
-      if (ref) {
-        const declineRes = await declineApprovalsBeforePrompt(
+      let shouldSteerAfterDecline = false;
+      if (ref && !isPinnedToDifferentThread()) {
+        const redirectRes = await resolvePendingApprovalsBeforePrompt(
           pendingApprovals(),
           text,
           (requestId, decision, feedback) =>
@@ -918,38 +939,30 @@ export function ThreadSurface(props: {
               },
             }),
         );
-        if (!declineRes.ok) {
-          if (!declineRes.interrupted) {
+        if (redirectRes.outcome === "failed") {
+          if (!redirectRes.interrupted) {
             ui.appState.pushToast(
-              `Failed to decline pending approval: ${declineRes.errorMessage}`,
+              `Failed to decline pending approval: ${redirectRes.errorMessage}`,
               "error",
             );
           }
           return false;
         }
+        if (redirectRes.outcome === "feedback_sent") {
+          clearComposerAfterSend(key);
+          ui.appState.pushToast("Sent approval feedback", "info");
+          return true;
+        }
+        shouldSteerAfterDecline = redirectRes.shouldSteer;
       }
       const ok = await ui.sendPrompt({
         text,
-        steer: opts?.steer,
+        steer: shouldSteerAfterDecline ? (opts?.queue ? opts?.steer : true) : opts?.steer,
         queue: opts?.queue,
         background: opts?.background,
       });
       if (ok) {
-        setHistoryCursor(null);
-        setHistoryDraftBackup("");
-        setTriggerMenuArmed(false);
-        setComposerText("");
-        setComposerCursorIndex(0);
-        setDismissedTriggerKey(null);
-        ui.appState.setDraftText(key, "");
-        if (textareaRef) {
-          suppressProgrammaticContentChange = true;
-          try {
-            textareaRef.clear();
-          } finally {
-            suppressProgrammaticContentChange = false;
-          }
-        }
+        clearComposerAfterSend(key);
       }
       return ok;
     } finally {
@@ -963,109 +976,76 @@ export function ThreadSurface(props: {
   ): Promise<boolean> => {
     const ref = threadRef();
     if (!ref) return false;
-    if (!isApprovalLive(approval)) {
-      ui.appState.pushToast(
-        "This approval request is no longer live and cannot be answered.",
-        "warning",
-      );
-      return false;
-    }
-    const res = await runAtomCommand(
-      ui.runtime.registry,
-      ui.runtime.atoms.threadCommands.respondToApproval,
-      {
-        environmentId: ref.environmentId,
-        input: {
-          threadId: ref.threadId,
-          requestId: approval.requestId,
-          decision,
-        },
-      },
-    );
-    if (res._tag === "Failure") {
-      if (!isAtomCommandInterrupted(res)) {
-        ui.appState.pushToast(`Approval failed: ${atomCommandFailureMessage(res)}`, "error");
-      }
-      return false;
-    }
-    ui.appState.pushToast(
-      `Approval: ${decision}`,
-      decision === "decline" || decision === "cancel" ? "warning" : "success",
-    );
-    return true;
+    return executeApprovalResponse({
+      approval,
+      decision,
+      inFlightIds: inFlightApprovalIds,
+      execute: () =>
+        runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.respondToApproval, {
+          environmentId: ref.environmentId,
+          input: {
+            threadId: ref.threadId,
+            requestId: approval.requestId,
+            decision,
+          },
+        }),
+      pushToast: ui.appState.pushToast,
+    });
   };
 
   const handleSubmitUserInput = async (): Promise<boolean> => {
     const ref = threadRef();
     const req = activePendingUserInput();
     if (!ref || !req) return false;
-    const validation = validateUserInputSubmission(req, userInputAnswers());
-    if (!validation.ok) {
-      if (validation.reason === "incomplete") {
-        setUserInputStep(validation.firstIncompleteIndex);
-      }
-      ui.appState.pushToast(validation.message, "warning");
-      return false;
-    }
-    const res = await runAtomCommand(
-      ui.runtime.registry,
-      ui.runtime.atoms.threadCommands.respondToUserInput,
-      {
-        environmentId: ref.environmentId,
-        input: {
-          threadId: ref.threadId,
-          requestId: req.requestId,
-          answers: validation.answers,
-        },
+    const scopeKeyAtCall = activeUserInputScopeKey();
+    return executeUserInputSubmission({
+      request: req,
+      drafts: userInputDrafts(),
+      scopeKeyAtCall,
+      getCurrentScopeKey: activeUserInputScopeKey,
+      inFlightIds: inFlightUserInputIds,
+      execute: (answers) =>
+        runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.respondToUserInput, {
+          environmentId: ref.environmentId,
+          input: {
+            threadId: ref.threadId,
+            requestId: req.requestId,
+            answers,
+          },
+        }),
+      onIncomplete: (index) => setUserInputStep(index),
+      onReset: () => {
+        setUserInputDrafts({});
+        setUserInputStep(0);
       },
-    );
-    if (res._tag === "Failure") {
-      if (!isAtomCommandInterrupted(res)) {
-        ui.appState.pushToast(
-          `Failed to submit response: ${atomCommandFailureMessage(res)}`,
-          "error",
-        );
-      }
-      return false;
-    }
-    setUserInputAnswers({});
-    setUserInputStep(0);
-    ui.appState.pushToast("Response submitted", "success");
-    return true;
+      pushToast: ui.appState.pushToast,
+    });
   };
 
   const handleDismissUserInput = async (): Promise<boolean> => {
     const ref = threadRef();
     const req = activePendingUserInput();
     if (!ref || !req) return false;
-    if (!canDismissUserInput(req)) {
-      ui.appState.pushToast("This question cannot be dismissed.", "warning");
-      return false;
-    }
-    const res = await runAtomCommand(
-      ui.runtime.registry,
-      ui.runtime.atoms.threadCommands.dismissUserInput,
-      {
-        environmentId: ref.environmentId,
-        input: {
-          threadId: ref.threadId,
-          requestId: req.requestId,
-        },
+    const scopeKeyAtCall = activeUserInputScopeKey();
+    return executeUserInputDismissal({
+      request: req,
+      scopeKeyAtCall,
+      getCurrentScopeKey: activeUserInputScopeKey,
+      inFlightIds: inFlightUserInputIds,
+      execute: () =>
+        runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.dismissUserInput, {
+          environmentId: ref.environmentId,
+          input: {
+            threadId: ref.threadId,
+            requestId: req.requestId,
+          },
+        }),
+      onReset: () => {
+        setUserInputDrafts({});
+        setUserInputStep(0);
       },
-    );
-    if (res._tag === "Failure") {
-      if (!isAtomCommandInterrupted(res)) {
-        ui.appState.pushToast(
-          `Failed to dismiss question: ${atomCommandFailureMessage(res)}`,
-          "error",
-        );
-      }
-      return false;
-    }
-    setUserInputAnswers({});
-    setUserInputStep(0);
-    ui.appState.pushToast("Question dismissed", "info");
-    return true;
+      pushToast: ui.appState.pushToast,
+    });
   };
 
   const isRunning = () => {
@@ -1247,7 +1227,7 @@ export function ThreadSurface(props: {
         const opt = q.options[Number(key.name) - 1];
         if (opt) {
           key.preventDefault();
-          setUserInputAnswers((prev) => toggleUserInputOption(q, prev, opt));
+          setUserInputDrafts((prev) => toggleUserInputOption(q, prev, opt));
           if (!q.multiSelect && userInputStep() + 1 < firstUserInput.questions.length) {
             setUserInputStep((s) => s + 1);
           }
@@ -2614,11 +2594,7 @@ export function ThreadSurface(props: {
               </Show>
               <Show
                 when={isApprovalLive(approval())}
-                fallback={
-                  <text fg={c().textMuted}>
-                    This approval request is no longer live and cannot be answered.
-                  </text>
-                }
+                fallback={<text fg={c().textMuted}>{APPROVAL_NOT_LIVE_MESSAGE}</text>}
               >
                 <box flexDirection="row" gap={3}>
                   <QuietAction
@@ -2660,7 +2636,7 @@ export function ThreadSurface(props: {
           return (
             <Show when={q()}>
               {(question) => {
-                const draft = () => userInputAnswers()[question().id];
+                const draft = () => userInputDrafts()[question().id];
                 return (
                   <box paddingLeft={1} paddingRight={1} flexShrink={0}>
                     <RailBlock railColor={ui.theme().semantic.indigo} bg={c().surfaceOverlay}>
@@ -2693,13 +2669,10 @@ export function ThreadSurface(props: {
                               gap={1}
                               onMouseDown={() => {
                                 if (!resumable()) {
-                                  ui.appState.pushToast(
-                                    "This question can no longer be answered.",
-                                    "warning",
-                                  );
+                                  ui.appState.pushToast(USER_INPUT_NOT_RESUMABLE_MESSAGE, "warning");
                                   return;
                                 }
-                                setUserInputAnswers((prev) =>
+                                setUserInputDrafts((prev) =>
                                   toggleUserInputOption(question(), prev, opt),
                                 );
                               }}
@@ -2720,7 +2693,7 @@ export function ThreadSurface(props: {
                         when={resumable()}
                         fallback={
                           <text fg={c().warning}>
-                            This question can no longer be answered.
+                            {`${ui.icons().warning} ${USER_INPUT_NOT_RESUMABLE_MESSAGE}`}
                           </text>
                         }
                       >

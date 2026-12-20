@@ -22,23 +22,30 @@ import { NoneMuxProvider } from "../src/mux/providers/none.ts";
 import type { T3ClientRuntime } from "../src/runtime/clientRuntime.ts";
 import { createAppState } from "../src/state/appState.ts";
 import {
+  APPROVAL_NOT_LIVE_MESSAGE,
+  USER_INPUT_NOT_DISMISSIBLE_MESSAGE,
+  USER_INPUT_NOT_RESUMABLE_MESSAGE,
   canDismissUserInput,
   canRespondToUserInput,
   createInitialUserInputDrafts,
-  declineApprovalsBeforePrompt,
-  getSelectedUserInputOptionValues,
+  executeApprovalResponse,
+  executeUserInputDismissal,
+  executeUserInputSubmission,
   getUserInputOptionValue,
   hasLivePendingApproval,
   isApprovalLive,
   isLocalSlashCommand,
   isUserInputOptionSelected,
+  resolvePendingApprovalsBeforePrompt,
   sortPendingApprovals,
   sortPendingUserInputs,
   toggleUserInputOption,
   userInputRequestScopeKey,
   validateUserInputSubmission,
+  type ToastLevel,
 } from "../src/state/threadRequests.ts";
 import { mountSurface } from "../src/ui/mountSurface.tsx";
+import { getIcons } from "../src/ui/theme/icons.ts";
 
 function makeApproval(
   overrides: Omit<Partial<ThreadPendingApproval>, "requestId"> & {
@@ -132,7 +139,6 @@ describe("pending user_input option values, seeding, and validation", () => {
     drafts = toggleUserInputOption(question, drafts, solidOpt);
     expect(isUserInputOptionSelected(question, drafts[question.id], solidOpt)).toBe(true);
     expect(isUserInputOptionSelected(question, drafts[question.id], reactOpt)).toBe(false);
-    expect(getSelectedUserInputOptionValues(question, drafts[question.id])).toEqual(["solid"]);
 
     const validation = validateUserInputSubmission(req, drafts);
     expect(validation).toEqual({
@@ -193,7 +199,8 @@ describe("pending user_input option values, seeding, and validation", () => {
 
     // Toggling an already-selected option removes it
     drafts = toggleUserInputOption(q, drafts, q.options[0]!);
-    expect(getSelectedUserInputOptionValues(q, drafts[q.id])).toEqual(["Windows"]);
+    expect(isUserInputOptionSelected(q, drafts[q.id], q.options[0]!)).toBe(false);
+    expect(isUserInputOptionSelected(q, drafts[q.id], q.options[2]!)).toBe(true);
   });
 
   test("seeds initialAnswer when present and allows overriding with an option", () => {
@@ -208,9 +215,7 @@ describe("pending user_input option values, seeding, and validation", () => {
           initialAnswer: "main",
           allowCustomAnswer: true,
           multiSelect: false,
-          options: [
-            { label: "Develop", description: "Integration branch", value: "develop" },
-          ],
+          options: [{ label: "Develop", description: "Integration branch", value: "develop" }],
         },
       ],
     });
@@ -250,6 +255,7 @@ describe("pending user_input option values, seeding, and validation", () => {
     expect(res.ok).toBe(false);
     if (!res.ok) {
       expect(res.reason).toBe("not_resumable");
+      expect(res.message).toBe(USER_INPUT_NOT_RESUMABLE_MESSAGE);
     }
   });
 
@@ -269,7 +275,7 @@ describe("pending user_input option values, seeding, and validation", () => {
     expect(canDismissUserInput(null)).toBe(false);
   });
 
-  test("computes distinct scope keys when threadRef or requestId changes", () => {
+  test("computes distinct scope keys via userInputDraftKey when threadRef or requestId changes", () => {
     const env = EnvironmentId.make("env-1");
     const t1 = { environmentId: env, threadId: ThreadId.make("t-1") };
     const t2 = { environmentId: env, threadId: ThreadId.make("t-2") };
@@ -285,7 +291,7 @@ describe("pending user_input option values, seeding, and validation", () => {
   });
 });
 
-describe("pending approvals live gating and decline-before-prompt", () => {
+describe("pending approvals live gating, feedback, and decline-before-prompt", () => {
   test("gates live checks strictly on responseCapability === 'live'", () => {
     const live = makeApproval({
       requestId: "a-live",
@@ -313,7 +319,7 @@ describe("pending approvals live gating and decline-before-prompt", () => {
     expect(isLocalSlashCommand("/unknown-prompt")).toBe(false);
   });
 
-  test("declines only live pending approvals before sending a redirect prompt", async () => {
+  test("declines only live pending approvals and signals shouldSteer before sending a redirect prompt", async () => {
     const live1 = makeApproval({
       requestId: "a-1",
       createdAt: "2026-12-20T12:00:00.000Z",
@@ -330,20 +336,53 @@ describe("pending approvals live gating and decline-before-prompt", () => {
       responseCapability: "live",
     });
 
-    const calls: Array<{ requestId: RuntimeRequestId; decision: string }> = [];
-    const result = await declineApprovalsBeforePrompt(
+    const calls: Array<{ requestId: RuntimeRequestId; decision: string; feedback?: string }> = [];
+    const result = await resolvePendingApprovalsBeforePrompt(
       [live1, stale, live2],
       "Actually, skip the build and run tests",
-      async (requestId, decision) => {
-        calls.push({ requestId, decision });
+      async (requestId, decision, feedback) => {
+        calls.push({ requestId, decision, ...(feedback === undefined ? {} : { feedback }) });
         return AsyncResult.success(undefined);
       },
     );
 
-    expect(result).toEqual({ ok: true, declinedCount: 2 });
+    expect(result).toEqual({ outcome: "proceed", declinedCount: 2, shouldSteer: true });
     expect(calls).toEqual([
       { requestId: RuntimeRequestId.make("a-1"), decision: "decline" },
       { requestId: RuntimeRequestId.make("a-3"), decision: "decline" },
+    ]);
+  });
+
+  test("delivers redirect text inline via sendApprovalFeedback when active live approval supportsFeedback", async () => {
+    const feedbackApproval = makeApproval({
+      requestId: "a-fb",
+      createdAt: "2026-12-20T12:00:00.000Z",
+      responseCapability: "live",
+      supportsFeedback: true,
+    });
+    const secondApproval = makeApproval({
+      requestId: "a-2",
+      createdAt: "2026-12-20T12:01:00.000Z",
+      responseCapability: "live",
+    });
+
+    const calls: Array<{ requestId: RuntimeRequestId; decision: string; feedback?: string }> = [];
+    const result = await resolvePendingApprovalsBeforePrompt(
+      [feedbackApproval, secondApproval],
+      "  Use bun test instead of npm test  ",
+      async (requestId, decision, feedback) => {
+        calls.push({ requestId, decision, feedback });
+        return AsyncResult.success(undefined);
+      },
+    );
+
+    expect(result).toEqual({ outcome: "feedback_sent" });
+    expect(calls).toEqual([
+      {
+        requestId: RuntimeRequestId.make("a-fb"),
+        decision: "decline",
+        feedback: "Use bun test instead of npm test",
+      },
     ]);
   });
 
@@ -354,12 +393,12 @@ describe("pending approvals live gating and decline-before-prompt", () => {
       responseCapability: "live",
     });
     let called = false;
-    const result = await declineApprovalsBeforePrompt([live], "/diff", async () => {
+    const result = await resolvePendingApprovalsBeforePrompt([live], "/diff", async () => {
       called = true;
       return AsyncResult.success(undefined);
     });
 
-    expect(result).toEqual({ ok: true, declinedCount: 0 });
+    expect(result).toEqual({ outcome: "proceed", declinedCount: 0, shouldSteer: false });
     expect(called).toBe(false);
   });
 
@@ -376,7 +415,7 @@ describe("pending approvals live gating and decline-before-prompt", () => {
     });
 
     const calls: RuntimeRequestId[] = [];
-    const result = await declineApprovalsBeforePrompt(
+    const result = await resolvePendingApprovalsBeforePrompt(
       [live1, live2],
       "Redirect message",
       async (requestId) => {
@@ -385,12 +424,228 @@ describe("pending approvals live gating and decline-before-prompt", () => {
       },
     );
 
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
+    expect(result.outcome).toBe("failed");
+    if (result.outcome === "failed") {
+      expect(result.interrupted).toBe(false);
       expect(result.errorMessage).toContain("RPC connection lost");
     }
-    // Stopped on first failure without continuing to a-2
     expect(calls).toEqual([RuntimeRequestId.make("a-1")]);
+  });
+});
+
+describe("RPC failure feedback, post-await scope guard, and in-flight duplicate guard", () => {
+  test("approval response toasts error on RPC failure and warns without RPC when non-live", async () => {
+    const toasts: Array<{ message: string; level: ToastLevel }> = [];
+    const pushToast = (message: string, level: ToastLevel) => toasts.push({ message, level });
+    const inFlight = new Set<string>();
+
+    const live = makeApproval({
+      requestId: "a-fail",
+      createdAt: "2026-12-20T12:00:00.000Z",
+      responseCapability: "live",
+    });
+    const failedOk = await executeApprovalResponse({
+      approval: live,
+      decision: "accept",
+      inFlightIds: inFlight,
+      execute: async () => AsyncResult.failure(Cause.fail(new Error("Approval rejected by server"))),
+      pushToast,
+    });
+    expect(failedOk).toBe(false);
+    expect(toasts).toEqual([
+      { message: "Approval failed: Approval rejected by server", level: "error" },
+    ]);
+
+    toasts.length = 0;
+    let staleCalled = false;
+    const stale = makeApproval({
+      requestId: "a-stale",
+      createdAt: "2026-12-20T12:01:00.000Z",
+      responseCapability: "not_resumable",
+    });
+    const staleOk = await executeApprovalResponse({
+      approval: stale,
+      decision: "accept",
+      inFlightIds: inFlight,
+      execute: async () => {
+        staleCalled = true;
+        return AsyncResult.success(undefined);
+      },
+      pushToast,
+    });
+    expect(staleOk).toBe(false);
+    expect(staleCalled).toBe(false);
+    expect(toasts).toEqual([{ message: APPROVAL_NOT_LIVE_MESSAGE, level: "warning" }]);
+  });
+
+  test("user-input submit and dismiss toast errors on RPC failure and preserve drafts", async () => {
+    const toasts: Array<{ message: string; level: ToastLevel }> = [];
+    const pushToast = (message: string, level: ToastLevel) => toasts.push({ message, level });
+    const inFlight = new Set<string>();
+    const req = makeUserInput({
+      requestId: "ui-fail",
+      createdAt: "2026-12-20T12:00:00.000Z",
+      dismissible: true,
+    });
+    const drafts = toggleUserInputOption(req.questions[0]!, {}, req.questions[0]!.options[0]!);
+    let resetCalls = 0;
+
+    const submitOk = await executeUserInputSubmission({
+      request: req,
+      drafts,
+      scopeKeyAtCall: "scope-1",
+      getCurrentScopeKey: () => "scope-1",
+      inFlightIds: inFlight,
+      execute: async () => AsyncResult.failure(Cause.fail(new Error("Submit RPC failed"))),
+      onIncomplete: () => {},
+      onReset: () => {
+        resetCalls += 1;
+      },
+      pushToast,
+    });
+    expect(submitOk).toBe(false);
+    expect(resetCalls).toBe(0);
+    expect(toasts).toEqual([
+      { message: "Failed to submit response: Submit RPC failed", level: "error" },
+    ]);
+
+    toasts.length = 0;
+    const dismissOk = await executeUserInputDismissal({
+      request: req,
+      scopeKeyAtCall: "scope-1",
+      getCurrentScopeKey: () => "scope-1",
+      inFlightIds: inFlight,
+      execute: async () => AsyncResult.failure(Cause.fail(new Error("Dismiss RPC failed"))),
+      onReset: () => {
+        resetCalls += 1;
+      },
+      pushToast,
+    });
+    expect(dismissOk).toBe(false);
+    expect(resetCalls).toBe(0);
+    expect(toasts).toEqual([
+      { message: "Failed to dismiss question: Dismiss RPC failed", level: "error" },
+    ]);
+
+    toasts.length = 0;
+    const nonDismissible = makeUserInput({
+      requestId: "ui-nodismiss",
+      createdAt: "2026-12-20T12:01:00.000Z",
+      dismissible: false,
+    });
+    const blockedDismiss = await executeUserInputDismissal({
+      request: nonDismissible,
+      scopeKeyAtCall: "scope-2",
+      getCurrentScopeKey: () => "scope-2",
+      inFlightIds: inFlight,
+      execute: async () => AsyncResult.success(undefined),
+      onReset: () => {
+        resetCalls += 1;
+      },
+      pushToast,
+    });
+    expect(blockedDismiss).toBe(false);
+    expect(toasts).toEqual([{ message: USER_INPUT_NOT_DISMISSIBLE_MESSAGE, level: "warning" }]);
+  });
+
+  test("does not clobber next request's seeded draft if active scope changes during RPC await", async () => {
+    const toasts: Array<{ message: string; level: ToastLevel }> = [];
+    const pushToast = (message: string, level: ToastLevel) => toasts.push({ message, level });
+    const inFlight = new Set<string>();
+    const req1 = makeUserInput({
+      requestId: "ui-1",
+      createdAt: "2026-12-20T12:00:00.000Z",
+    });
+    const drafts = toggleUserInputOption(req1.questions[0]!, {}, req1.questions[0]!.options[0]!);
+
+    let currentScopeKey = "env:thread:ui-1";
+    let resetCalls = 0;
+
+    const ok = await executeUserInputSubmission({
+      request: req1,
+      drafts,
+      scopeKeyAtCall: currentScopeKey,
+      getCurrentScopeKey: () => currentScopeKey,
+      inFlightIds: inFlight,
+      execute: async () => {
+        // Simulate advancing to a second queued request while the first RPC is in flight
+        currentScopeKey = "env:thread:ui-2";
+        return AsyncResult.success(undefined);
+      },
+      onIncomplete: () => {},
+      onReset: () => {
+        resetCalls += 1;
+      },
+      pushToast,
+    });
+
+    expect(ok).toBe(true);
+    expect(resetCalls).toBe(0);
+    expect(toasts).toEqual([{ message: "Response submitted", level: "success" }]);
+
+    // Same scope guard applies to dismiss
+    let dismissResetCalls = 0;
+    currentScopeKey = "env:thread:ui-2";
+    const dismissOk = await executeUserInputDismissal({
+      request: req1,
+      scopeKeyAtCall: "env:thread:ui-2",
+      getCurrentScopeKey: () => currentScopeKey,
+      inFlightIds: inFlight,
+      execute: async () => {
+        currentScopeKey = "env:thread:ui-3";
+        return AsyncResult.success(undefined);
+      },
+      onReset: () => {
+        dismissResetCalls += 1;
+      },
+      pushToast,
+    });
+    expect(dismissOk).toBe(true);
+    expect(dismissResetCalls).toBe(0);
+  });
+
+  test("blocks duplicate concurrent RPCs for the same requestId", async () => {
+    const inFlight = new Set<string>();
+    const toasts: Array<{ message: string; level: ToastLevel }> = [];
+    const pushToast = (message: string, level: ToastLevel) => toasts.push({ message, level });
+
+    const approval = makeApproval({
+      requestId: "a-dup",
+      createdAt: "2026-12-20T12:00:00.000Z",
+    });
+    let rpcCalls = 0;
+    let releaseRpc!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseRpc = resolve;
+    });
+
+    const first = executeApprovalResponse({
+      approval,
+      decision: "accept",
+      inFlightIds: inFlight,
+      execute: async () => {
+        rpcCalls += 1;
+        await gate;
+        return AsyncResult.success(undefined);
+      },
+      pushToast,
+    });
+    const second = executeApprovalResponse({
+      approval,
+      decision: "accept",
+      inFlightIds: inFlight,
+      execute: async () => {
+        rpcCalls += 1;
+        return AsyncResult.success(undefined);
+      },
+      pushToast,
+    });
+
+    expect(await second).toBe(false);
+    releaseRpc();
+    expect(await first).toBe(true);
+    expect(rpcCalls).toBe(1);
+    expect(toasts).toEqual([{ message: "Approval: accept", level: "success" }]);
   });
 });
 
@@ -620,7 +875,7 @@ describe("ThreadSurface pending request docks", () => {
     expect(rendered).toContain("submit");
   });
 
-  test("gates non-live approval controls and non-resumable user input submission", async () => {
+  test("gates non-live approval controls and pairs non-resumable user input warning with icon", async () => {
     const rendered = await renderThreadSurfaceWithPendingRequests({
       approvals: [
         makeApproval({
@@ -640,12 +895,13 @@ describe("ThreadSurface pending request docks", () => {
       ],
     });
 
+    const icons = getIcons(createAppState().tuiSettings().nerdFontIcons);
     expect(rendered).toContain("rm -rf /tmp/old");
-    expect(rendered).toContain("no longer live");
+    expect(rendered).toContain(APPROVAL_NOT_LIVE_MESSAGE);
     expect(rendered).not.toContain("Allow Session");
     expect(rendered).not.toContain(" APPROVE ");
 
-    expect(rendered).toContain("This question can no longer be answered.");
+    expect(rendered).toContain(`${icons.warning} ${USER_INPUT_NOT_RESUMABLE_MESSAGE}`);
     expect(rendered).not.toContain("submit");
   });
 });
