@@ -12,7 +12,12 @@ type PatchAct =
   | { op: "add-quoted-path-file"; name: string }
   | { op: "add-octal-quoted-path-file" }
   | { op: "add-space-b-path-file" }
-  | { op: "add-rename-space-b-file" };
+  | { op: "add-rename-space-b-file" }
+  | { op: "add-copy-space-b-file" }
+  | { op: "add-new-file"; name: string }
+  | { op: "add-deleted-file"; name: string }
+  | { op: "add-empty-context-file"; name: string }
+  | { op: "add-format-patch-trailer" };
 
 interface ExpectedFile {
   readonly oldPath: string;
@@ -26,6 +31,7 @@ interface PatchApp {
   rawDiff: string;
   readonly expected: ExpectedFile[];
   hasPreamble: boolean;
+  hasTrailer: boolean;
 }
 
 interface PatchSnap {
@@ -39,6 +45,7 @@ interface PatchSnap {
     readonly hasCarriageReturn: boolean;
   }>;
   readonly expected: ReadonlyArray<ExpectedFile>;
+  readonly hasTrailer: boolean;
 }
 
 function summarizeParsed(files: ReadonlyArray<ParsedPatchFile>): PatchSnap["parsed"] {
@@ -69,8 +76,9 @@ function summarizeParsed(files: ReadonlyArray<ParsedPatchFile>): PatchSnap["pars
 }
 
 const patchHost = host<PatchApp, PatchAct, null, PatchSnap>({
-  open: () => ({ rawDiff: "", expected: [], hasPreamble: false }),
+  open: () => ({ rawDiff: "", expected: [], hasPreamble: false, hasTrailer: false }),
   act(app, a) {
+    if (app.hasTrailer) return null;
     switch (a.op) {
       case "add-preamble":
         if (!app.hasPreamble && app.rawDiff === "") {
@@ -199,6 +207,94 @@ const patchHost = host<PatchApp, PatchAct, null, PatchSnap>({
         });
         break;
       }
+      case "add-copy-space-b-file": {
+        const oldName = "dir b/src.ts";
+        const newName = "dir b/dst.ts";
+        app.rawDiff += [
+          `diff --git a/${oldName} b/${newName}`,
+          "similarity index 100%",
+          `copy from ${oldName}`,
+          `copy to ${newName}`,
+          "",
+        ].join("\n");
+        app.expected.push({
+          oldPath: oldName,
+          path: newName,
+          insertions: 0,
+          deletions: 0,
+          contextLines: 0,
+        });
+        break;
+      }
+      case "add-new-file": {
+        app.rawDiff += [
+          `diff --git a/${a.name} b/${a.name}`,
+          "new file mode 100644",
+          "--- /dev/null",
+          `+++ b/${a.name}`,
+          "@@ -0,0 +1,2 @@",
+          "+line 1",
+          "+line 2",
+          "",
+          "",
+        ].join("\n");
+        app.expected.push({
+          oldPath: a.name,
+          path: a.name,
+          insertions: 2,
+          deletions: 0,
+          contextLines: 0,
+        });
+        break;
+      }
+      case "add-deleted-file": {
+        app.rawDiff += [
+          `diff --git a/${a.name} b/${a.name}`,
+          "deleted file mode 100644",
+          `--- a/${a.name}`,
+          "+++ /dev/null",
+          "@@ -1,2 +0,0 @@",
+          "-line 1",
+          "-line 2",
+          "\\ No newline at end of file",
+          "",
+          "",
+        ].join("\n");
+        app.expected.push({
+          oldPath: a.name,
+          path: a.name,
+          insertions: 0,
+          deletions: 2,
+          contextLines: 0,
+        });
+        break;
+      }
+      case "add-empty-context-file": {
+        app.rawDiff += [
+          `diff --git a/${a.name} b/${a.name}`,
+          `--- a/${a.name}`,
+          `+++ b/${a.name}`,
+          "@@ -1,3 +1,3 @@",
+          " ",
+          "",
+          "-old",
+          "+new",
+          "",
+        ].join("\n");
+        app.expected.push({
+          oldPath: a.name,
+          path: a.name,
+          insertions: 1,
+          deletions: 1,
+          contextLines: 2,
+        });
+        break;
+      }
+      case "add-format-patch-trailer": {
+        app.hasTrailer = true;
+        app.rawDiff += "-- \n2.47.0\n";
+        break;
+      }
     }
     return null;
   },
@@ -206,6 +302,7 @@ const patchHost = host<PatchApp, PatchAct, null, PatchSnap>({
     return {
       parsed: summarizeParsed(parseUnifiedPatch(app.rawDiff)),
       expected: app.expected,
+      hasTrailer: app.hasTrailer,
     };
   },
 });
@@ -215,6 +312,7 @@ export default test<PatchAct, undefined, { p: typeof patchHost }>({
   maxSteps: 6,
   hosts: { p: patchHost },
   choices(w): Choice<PatchAct>[] {
+    if (w.snapshots.p.hasTrailer) return [];
     const out: Choice<PatchAct>[] = [
       choice<PatchAct>({ op: "add-standard-file", name: "src/a.ts" }, 2),
       choice<PatchAct>({ op: "add-crlf-file", name: "src/win.ts" }),
@@ -222,9 +320,15 @@ export default test<PatchAct, undefined, { p: typeof patchHost }>({
       choice<PatchAct>({ op: "add-octal-quoted-path-file" }),
       choice<PatchAct>({ op: "add-space-b-path-file" }),
       choice<PatchAct>({ op: "add-rename-space-b-file" }),
+      choice<PatchAct>({ op: "add-copy-space-b-file" }),
+      choice<PatchAct>({ op: "add-new-file", name: "src/new.ts" }),
+      choice<PatchAct>({ op: "add-deleted-file", name: "src/deleted.ts" }),
+      choice<PatchAct>({ op: "add-empty-context-file", name: "src/empty-ctx.ts" }),
     ];
     if (w.snapshots.p.expected.length === 0) {
       out.push(choice<PatchAct>({ op: "add-preamble" }));
+    } else {
+      out.push(choice<PatchAct>({ op: "add-format-patch-trailer" }));
     }
     return out;
   },

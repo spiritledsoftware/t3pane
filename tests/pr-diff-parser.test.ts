@@ -220,4 +220,107 @@ describe("unified patch parser for PR inline review comments", () => {
     expect(files[2]!.oldPath).toBe("dir b/mode-only.sh");
     expect(files[2]!.path).toBe("dir b/mode-only.sh");
   });
+
+  test("handles added/deleted files, trailing blank lines, no-newline markers, and format-patch trailers", () => {
+    const patch = [
+      "diff --git a/src/added.ts b/src/added.ts",
+      "new file mode 100644",
+      "--- /dev/null",
+      "+++ b/src/added.ts",
+      "@@ -0,0 +1,2 @@",
+      "+export const a = 1;",
+      "+export const b = 2;",
+      "",
+      "diff --git a/src/deleted.ts b/src/deleted.ts",
+      "deleted file mode 100644",
+      "--- a/src/deleted.ts",
+      "+++ /dev/null",
+      "@@ -1,2 +0,0 @@",
+      "-export const x = 1;",
+      "-export const y = 2;",
+      "\\ No newline at end of file",
+      "",
+      "-- ",
+      "2.47.0",
+      "",
+    ].join("\n");
+
+    const files = parseUnifiedPatch(patch);
+    expect(files).toHaveLength(2);
+
+    const added = files[0]!;
+    expect(added.oldPath).toBe("src/added.ts");
+    expect(added.path).toBe("src/added.ts");
+    expect(added.insertions).toBe(2);
+    expect(added.deletions).toBe(0);
+    const addedContent = added.lines.filter(
+      (l) => l.kind === "added" || l.kind === "deleted" || l.kind === "context",
+    );
+    expect(addedContent).toHaveLength(2);
+    for (const line of addedContent) {
+      expect(lineToPullRequestReviewPosition(line)).not.toBeNull();
+    }
+
+    const deleted = files[1]!;
+    expect(deleted.oldPath).toBe("src/deleted.ts");
+    expect(deleted.path).toBe("src/deleted.ts");
+    expect(deleted.insertions).toBe(0);
+    expect(deleted.deletions).toBe(2);
+    expect(deleted.lines.some((l) => l.kind === "meta" && l.text === "\\ No newline at end of file")).toBe(
+      true,
+    );
+    const deletedContent = deleted.lines.filter(
+      (l) => l.kind === "added" || l.kind === "deleted" || l.kind === "context",
+    );
+    expect(deletedContent).toHaveLength(2);
+    for (const line of deletedContent) {
+      expect(lineToPullRequestReviewPosition(line)).not.toBeNull();
+    }
+  });
+
+  test("preserves empty context lines inside hunks and resolves copy from/to with ' b/' and BOM escapes", () => {
+    const patch = [
+      "diff --git a/src/empty-context.ts b/src/empty-context.ts",
+      "--- a/src/empty-context.ts",
+      "+++ b/src/empty-context.ts",
+      "@@ -1,4 +1,4 @@",
+      " const a = 1;",
+      " ",
+      "",
+      "-const b = 2;",
+      "+const b = 3;",
+      "diff --git a/dir b/source.ts b/dir b/copied.ts",
+      "similarity index 100%",
+      "copy from dir b/source.ts",
+      "copy to dir b/copied.ts",
+      'diff --git "a/\\357\\273\\277bom.txt" "b/\\357\\273\\277bom.txt"',
+      'rename from "\\357\\273\\277bom.txt"',
+      'rename to "\\357\\273\\277bom.txt"',
+      "",
+    ].join("\n");
+
+    const files = parseUnifiedPatch(patch);
+    expect(files).toHaveLength(3);
+
+    const emptyCtx = files[0]!;
+    const content = emptyCtx.lines.filter(
+      (l) => l.kind === "added" || l.kind === "deleted" || l.kind === "context",
+    );
+    expect(content).toEqual([
+      { kind: "context", oldLine: 1, newLine: 1, text: " const a = 1;" },
+      { kind: "context", oldLine: 2, newLine: 2, text: " " },
+      { kind: "context", oldLine: 3, newLine: 3, text: "" },
+      { kind: "deleted", oldLine: 4, newLine: null, text: "-const b = 2;" },
+      { kind: "added", oldLine: null, newLine: 4, text: "+const b = 3;" },
+    ]);
+    for (const line of content) {
+      expect(lineToPullRequestReviewPosition(line)).not.toBeNull();
+    }
+
+    expect(files[1]!.oldPath).toBe("dir b/source.ts");
+    expect(files[1]!.path).toBe("dir b/copied.ts");
+
+    expect(files[2]!.oldPath).toBe("\ufeffbom.txt");
+    expect(files[2]!.path).toBe("\ufeffbom.txt");
+  });
 });

@@ -16,10 +16,10 @@ export interface ParsedPatchFile {
   readonly lines: ReadonlyArray<ParsedPatchLine>;
 }
 
-const HUNK_HEADER_RE = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
+const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 const DIFF_GIT_HEADER_RE = /^diff --git /m;
 const textEncoder = new TextEncoder();
-const textDecoder = new TextDecoder("utf-8");
+const textDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
 function readQuotedGitPath(
   input: string,
@@ -119,9 +119,7 @@ function parseMetadataPath(raw: string, prefix: "a/" | "b/" | null): string | nu
   }
   if (raw.startsWith('"')) {
     const quoted = readQuotedGitPath(raw, 0);
-    if (quoted) {
-      return stripDiffPrefix(quoted.value, prefix);
-    }
+    return quoted ? stripDiffPrefix(quoted.value, prefix) : null;
   }
   const tabIndex = raw.indexOf("\t");
   const unquoted = tabIndex >= 0 ? raw.slice(0, tabIndex) : raw;
@@ -193,7 +191,7 @@ function parseDiffGitHeader(headerLine: string): { oldPath: string; newPath: str
 
 export function parseUnifiedPatch(rawDiff: string): ParsedPatchFile[] {
   if (!rawDiff || !rawDiff.trim()) return [];
-  const normalized = rawDiff.replace(/\r\n/g, "\n").replace(/\r/g, "");
+  const normalized = rawDiff.replace(/\r\n/g, "\n").replace(/\r$/gm, "");
   const firstHeader = DIFF_GIT_HEADER_RE.exec(normalized);
   if (!firstHeader) return [];
 
@@ -217,7 +215,10 @@ export function parseUnifiedPatch(rawDiff: string): ParsedPatchFile[] {
     let deletions = 0;
     let oldLine = 0;
     let newLine = 0;
+    let remainingOld = 0;
+    let remainingNew = 0;
     let inHunk = false;
+    let sawHunk = false;
     const lines: ParsedPatchLine[] = [];
 
     for (let i = 1; i < rawLines.length; i++) {
@@ -226,18 +227,31 @@ export function parseUnifiedPatch(rawDiff: string): ParsedPatchFile[] {
         const hm = HUNK_HEADER_RE.exec(line);
         if (hm) {
           oldLine = Number(hm[1]);
-          newLine = Number(hm[2]);
-          inHunk = true;
+          remainingOld = hm[2] !== undefined ? Number(hm[2]) : 1;
+          newLine = Number(hm[3]);
+          remainingNew = hm[4] !== undefined ? Number(hm[4]) : 1;
+          inHunk = remainingOld > 0 || remainingNew > 0;
+          sawHunk = true;
         }
         lines.push({ kind: "hunk", oldLine: null, newLine: null, text: line });
         continue;
       }
 
       if (!inHunk) {
+        if (line.startsWith("\\ No newline")) {
+          lines.push({ kind: "meta", oldLine: null, newLine: null, text: line });
+          continue;
+        }
+        if (sawHunk) continue;
+
         if (line.startsWith("rename from ")) {
           renameFrom = parseMetadataPath(line.slice("rename from ".length), null);
         } else if (line.startsWith("rename to ")) {
           renameTo = parseMetadataPath(line.slice("rename to ".length), null);
+        } else if (line.startsWith("copy from ")) {
+          renameFrom = parseMetadataPath(line.slice("copy from ".length), null);
+        } else if (line.startsWith("copy to ")) {
+          renameTo = parseMetadataPath(line.slice("copy to ".length), null);
         } else if (line.startsWith("--- ")) {
           const parsed = parseMetadataPath(line.slice(4), "a/");
           if (parsed === null) {
@@ -260,7 +274,8 @@ export function parseUnifiedPatch(rawDiff: string): ParsedPatchFile[] {
           line.startsWith("index ") ||
           line.startsWith("new file") ||
           line.startsWith("deleted file") ||
-          line.startsWith("rename ")
+          line.startsWith("rename ") ||
+          line.startsWith("copy ")
         ) {
           lines.push({ kind: "meta", oldLine: null, newLine: null, text: line });
         }
@@ -271,10 +286,12 @@ export function parseUnifiedPatch(rawDiff: string): ParsedPatchFile[] {
         insertions++;
         lines.push({ kind: "added", oldLine: null, newLine, text: line });
         newLine++;
+        remainingNew--;
       } else if (line.startsWith("-")) {
         deletions++;
         lines.push({ kind: "deleted", oldLine, newLine: null, text: line });
         oldLine++;
+        remainingOld--;
       } else if (line.startsWith("\\ No newline")) {
         lines.push({ kind: "meta", oldLine: null, newLine: null, text: line });
       } else {
@@ -283,6 +300,12 @@ export function parseUnifiedPatch(rawDiff: string): ParsedPatchFile[] {
         lines.push({ kind: "context", oldLine, newLine, text: line });
         oldLine++;
         newLine++;
+        remainingOld--;
+        remainingNew--;
+      }
+
+      if (remainingOld <= 0 && remainingNew <= 0) {
+        inHunk = false;
       }
     }
 
