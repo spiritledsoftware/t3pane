@@ -8,6 +8,7 @@ import {
 import { AsyncResult } from "effect/reactivity";
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
+import { resolveDefaultNewThreadModelSelection } from "../../state/newThreadDefaults.ts";
 import { formatRelativeTime, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
 
@@ -121,8 +122,8 @@ export function ScheduledTasksSurface(props: {
       return;
     }
 
-    const firstProvider = cfg?.providers.find((p) => p.enabled && p.models.length > 0);
-    if (!firstProvider) {
+    const defaultSelection = resolveDefaultNewThreadModelSelection(cfg, project);
+    if (!defaultSelection) {
       ui.appState.pushToast("No enabled provider available for scheduled task", "warning");
       return;
     }
@@ -140,8 +141,6 @@ export function ScheduledTasksSurface(props: {
           ),
         } as const);
 
-    const effectiveSelection = ui.resolvedModelSelection();
-
     await runAtomCommand(ui.runtime.registry, ui.runtime.atoms.server.upsertScheduledTask, {
       environmentId: e,
       input: {
@@ -151,7 +150,7 @@ export function ScheduledTasksSurface(props: {
         schedule,
         projectId: project.id,
         workspaceStrategy: { type: "root" },
-        modelSelection: effectiveSelection,
+        modelSelection: defaultSelection,
         runtimeMode: ui.appState.runtimeMode(),
         interactionMode: ui.appState.interactionMode(),
       },

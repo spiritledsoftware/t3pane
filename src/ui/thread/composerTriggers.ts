@@ -55,7 +55,7 @@ export function wrapTriggerIndex(index: number, total: number): number {
 }
 
 /**
- * Resolves the active provider for composer suggestions, matching `resolveModelSelectionForSend`
+ * Resolves the active provider for composer suggestions, matching `resolveEffectiveModelSelection`
  * precedence: explicit picker selection -> thread model selection -> server/project default
  * model selection -> first enabled provider.
  */

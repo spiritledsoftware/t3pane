@@ -743,8 +743,13 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
               detail: model.slug,
               preview: { kind: "model", provider, model },
               onSelect: () => {
+                if (isCurrent) {
+                  ui.appState.pushToast(`Model: ${rawName}`, "success");
+                  return;
+                }
                 ui.appState.setSelectedProvider(provider.instanceId);
                 ui.appState.setSelectedModel(model.slug);
+                ui.appState.setSelectedEffort(null);
                 const t = ui.activeThreadShell();
                 if (t) {
                   void runAtomCommand(

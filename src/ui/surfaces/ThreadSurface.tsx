@@ -35,8 +35,9 @@ import {
 import { formatLeaderDisplay } from "../../state/keybindings.ts";
 import {
   extractSelectionEffortLabel,
-  resolveDefaultWorkspaceMode,
   resolveEffectiveModelSelection,
+  resolveEffectiveWorkspaceMode,
+  type WorkspaceMode,
 } from "../../state/newThreadDefaults.ts";
 import {
   DiffStatPips,
@@ -817,38 +818,45 @@ export function ThreadSurface(props: {
     applyComposerText(nextText, nextCursor);
   };
 
+  let submitInFlight = false;
   const handleSubmitPrompt = async (opts?: {
     steer?: boolean;
     queue?: boolean;
     background?: boolean;
   }): Promise<boolean> => {
+    if (submitInFlight) return false;
     const text = textareaRef ? textareaRef.plainText : composerText();
     if (!text.trim()) return false;
     const key = draftKey();
-    const ok = await ui.sendPrompt({
-      text,
-      steer: opts?.steer,
-      queue: opts?.queue,
-      background: opts?.background,
-    });
-    if (ok) {
-      setHistoryCursor(null);
-      setHistoryDraftBackup("");
-      setTriggerMenuArmed(false);
-      setComposerText("");
-      setComposerCursorIndex(0);
-      setDismissedTriggerKey(null);
-      ui.appState.setDraftText(key, "");
-      if (textareaRef) {
-        suppressProgrammaticContentChange = true;
-        try {
-          textareaRef.clear();
-        } finally {
-          suppressProgrammaticContentChange = false;
+    submitInFlight = true;
+    try {
+      const ok = await ui.sendPrompt({
+        text,
+        steer: opts?.steer,
+        queue: opts?.queue,
+        background: opts?.background,
+      });
+      if (ok) {
+        setHistoryCursor(null);
+        setHistoryDraftBackup("");
+        setTriggerMenuArmed(false);
+        setComposerText("");
+        setComposerCursorIndex(0);
+        setDismissedTriggerKey(null);
+        ui.appState.setDraftText(key, "");
+        if (textareaRef) {
+          suppressProgrammaticContentChange = true;
+          try {
+            textareaRef.clear();
+          } finally {
+            suppressProgrammaticContentChange = false;
+          }
         }
       }
+      return ok;
+    } finally {
+      submitInFlight = false;
     }
-    return ok;
   };
 
   const handleApproval = async (
@@ -925,10 +933,26 @@ export function ThreadSurface(props: {
     return formatDuration(diff);
   });
 
+  const isPinnedToDifferentThread = createMemo(() => {
+    if (isPinnedToForeignEnv()) return true;
+    const sh = scopedShell();
+    if (!sh) return false;
+    const globalActive = ui.activeThreadShell();
+    return (
+      globalActive === null ||
+      globalActive.environmentId !== sh.environmentId ||
+      globalActive.thread.id !== sh.thread.id
+    );
+  });
+
+  const effectiveServerConfig = createMemo(
+    () => threadServerConfig() ?? (isPinnedToForeignEnv() ? null : ui.activeServerConfig()),
+  );
+
   const effectiveModelSelection = createMemo(() => {
-    if (isPinnedToForeignEnv()) {
+    if (isPinnedToDifferentThread()) {
       return resolveEffectiveModelSelection({
-        config: threadServerConfig(),
+        config: effectiveServerConfig(),
         project: scopedShell()?.project ?? null,
         existingSelection: scopedShell()?.thread.modelSelection ?? null,
       });
@@ -938,30 +962,33 @@ export function ThreadSurface(props: {
 
   const activeModelLabel = createMemo(() => {
     const sh = scopedShell();
-    const cfg = threadServerConfig() ?? (isPinnedToForeignEnv() ? null : ui.activeServerConfig());
-    if (!sh && !ui.appState.selectedModel() && !cfg) return "default";
+    if (!sh && !ui.appState.selectedModel() && !effectiveServerConfig()) return "default";
     return effectiveModelSelection().model;
   });
 
   const activeEffortLabel = createMemo(() =>
     extractSelectionEffortLabel(
       effectiveModelSelection(),
-      isPinnedToForeignEnv() ? null : ui.appState.selectedEffort(),
+      isPinnedToDifferentThread() ? null : ui.appState.selectedEffort(),
+      effectiveServerConfig(),
     ),
   );
 
-  const effectiveWorkspaceMode = createMemo<"local" | "worktree">(() => {
+  const effectiveWorkspaceMode = createMemo<WorkspaceMode>(() => {
     const sh = scopedShell();
     if (sh) return sh.thread.worktreePath ? "worktree" : "local";
-    const draft = ui.appState.activeDraft();
-    if (draft) return draft.workspaceMode;
-    if (ui.appState.workspaceModeExplicit()) return ui.appState.workspaceMode();
-    return resolveDefaultWorkspaceMode(
-      ui.activeServerConfig(),
-      ui.activeProject()?.project ?? null,
-      ui.appState.preferences().defaultWorkspaceMode,
-    );
+    return resolveEffectiveWorkspaceMode({
+      draftMode: ui.appState.activeDraft()?.workspaceMode ?? null,
+      workspaceModeExplicit: ui.appState.workspaceModeExplicit(),
+      workspaceMode: ui.appState.workspaceMode(),
+      config: effectiveServerConfig(),
+      project: ui.activeProject()?.project ?? null,
+      localFallback: ui.appState.preferences().defaultWorkspaceMode,
+    });
   });
+
+  const workspaceBadgeIcon = () =>
+    effectiveWorkspaceMode() === "worktree" ? ui.icons().worktree : ui.icons().branch;
 
   const toggleAllWorkGroups = (force?: "expand" | "collapse") => {
     const allKeys = timelineBlocks()
@@ -2823,8 +2850,8 @@ export function ThreadSurface(props: {
               }
             >
               {scopedShell() === null
-                ? `${effectiveWorkspaceMode() === "worktree" ? ui.icons().worktree : ui.icons().branch} ${branchBadge() ? `${effectiveWorkspaceMode()}:${truncateText(branchBadge()!, 12)}` : effectiveWorkspaceMode()}`
-                : `${effectiveWorkspaceMode() === "worktree" ? ui.icons().worktree : ui.icons().branch} ${truncateText(branchBadge()!, 16)}`}
+                ? `${workspaceBadgeIcon()} ${branchBadge() ? `${effectiveWorkspaceMode()}:${truncateText(branchBadge()!, 12)}` : effectiveWorkspaceMode()}`
+                : `${workspaceBadgeIcon()} ${truncateText(branchBadge()!, 16)}`}
             </text>
           </Show>
 

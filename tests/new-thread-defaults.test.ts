@@ -23,11 +23,13 @@ import { NoneMuxProvider } from "../src/mux/providers/none.ts";
 import type { T3ClientRuntime } from "../src/runtime/clientRuntime.ts";
 import { createAppState } from "../src/state/appState.ts";
 import {
+  applyReasoningEffortOption,
   buildNewThreadStartTurnBootstrap,
   extractSelectionEffortLabel,
   resolveDefaultNewThreadModelSelection,
   resolveDefaultWorkspaceMode,
   resolveEffectiveModelSelection,
+  resolveReasoningOptionDescriptor,
   resolveWorktreeBaseBranch,
   resolveWorktreeStartFromOrigin,
 } from "../src/state/newThreadDefaults.ts";
@@ -189,6 +191,147 @@ describe("newThreadDefaults pure helpers", () => {
       instanceId: CODEX,
       model: "gpt-5.4",
     });
+  });
+
+  test("resolveDefaultNewThreadModelSelection swaps to fallbackModelSelection when default usage window is exhausted", () => {
+    const now = Date.parse("2026-12-20T12:00:00.000Z");
+    const providers = [
+      makeProvider(
+        ANTIGRAVITY,
+        "antigravity",
+        [{ slug: "gemini-4-neon", name: "Gemini Neon", isDefault: true }],
+        {
+          usageLimits: {
+            checkedAt: "2026-12-20T11:55:00.000Z",
+            windows: [
+              {
+                id: "gemini-5h",
+                kind: "session",
+                label: "Gemini 5h",
+                usedPercent: 100,
+                resetsAt: "2026-12-20T15:00:00.000Z",
+              },
+            ],
+          },
+        } as Partial<ServerProvider>,
+      ),
+      makeProvider(CLAUDE, "claudeAgent", [
+        { slug: "claude-opus-4-6", name: "Claude Opus 4.6", isDefault: true },
+      ]),
+    ];
+    const cfg = makeConfig(providers, {
+      defaultModelSelection: { instanceId: ANTIGRAVITY, model: "gemini-4-neon" },
+      fallbackModelSelection: { instanceId: CLAUDE, model: "claude-opus-4-6" },
+    });
+
+    expect(resolveDefaultNewThreadModelSelection(cfg, null, now)).toEqual({
+      instanceId: CLAUDE,
+      model: "claude-opus-4-6",
+    });
+  });
+
+  test("resolveDefaultNewThreadModelSelection skips uninstalled/unauthenticated providers and respects project enable overrides", () => {
+    const providers = [
+      makeProvider(
+        CODEX,
+        "codex",
+        [{ slug: "gpt-5.4", name: "GPT-5.4", isDefault: true }],
+        { installed: false, auth: { status: "unauthenticated" } } as Partial<ServerProvider>,
+      ),
+      makeProvider(
+        CLAUDE,
+        "claudeAgent",
+        [{ slug: "claude-opus-4-6", name: "Claude Opus 4.6", isDefault: true }],
+        { enabled: false },
+      ),
+      makeProvider(ANTIGRAVITY, "antigravity", [
+        { slug: "gemini-4-neon", name: "Gemini Neon", isDefault: true },
+      ]),
+    ];
+    const cfg = makeConfig(providers, {
+      defaultModelSelection: null,
+      projectSettingsOverrides: {
+        [PROJ1]: {
+          defaultModelSelection: { instanceId: CLAUDE, model: "claude-opus-4-6" },
+          providerInstances: {
+            [CLAUDE]: { enabled: true },
+          },
+        },
+      },
+    });
+
+    // Global fallback skips uninstalled/unauthenticated Codex and disabled Claude -> picks healthy Antigravity
+    expect(resolveDefaultNewThreadModelSelection(cfg, null)).toEqual({
+      instanceId: ANTIGRAVITY,
+      model: "gemini-4-neon",
+    });
+
+    // Project override explicitly enables Claude -> honors project default
+    expect(resolveDefaultNewThreadModelSelection(cfg, { id: PROJ1 })).toEqual({
+      instanceId: CLAUDE,
+      model: "claude-opus-4-6",
+    });
+  });
+
+  test("applyReasoningEffortOption and resolveReasoningOptionDescriptor use model-specific option ids (thought_level / reasoningEffort)", () => {
+    const providers = [
+      {
+        ...makeProvider(ANTIGRAVITY, "antigravity", [
+          { slug: "gemini-4-neon", name: "Gemini Neon", isDefault: true },
+        ]),
+        models: [
+          {
+            slug: "gemini-4-neon",
+            name: "Gemini Neon",
+            isCustom: false,
+            isDefault: true,
+            capabilities: {
+              optionDescriptors: [
+                {
+                  id: "thought_level",
+                  label: "Thinking",
+                  type: "select",
+                  role: "reasoning",
+                  options: [
+                    { id: "low", label: "Low" },
+                    { id: "medium", label: "Medium" },
+                    { id: "high", label: "High" },
+                    { id: "xhigh", label: "XHigh" },
+                  ],
+                },
+              ],
+            },
+          },
+        ],
+      } as unknown as ServerProvider,
+    ];
+    const cfg = makeConfig(providers, {
+      defaultModelSelection: {
+        instanceId: ANTIGRAVITY,
+        model: "gemini-4-neon",
+        options: [
+          { id: "thought_level", value: "high" },
+          { id: "fastMode", value: true },
+        ],
+      },
+    });
+
+    const desc = resolveReasoningOptionDescriptor(cfg, {
+      instanceId: ANTIGRAVITY,
+      model: "gemini-4-neon",
+    });
+    expect(desc?.id).toBe("thought_level");
+
+    const updated = applyReasoningEffortOption(
+      cfg.settings.defaultModelSelection!,
+      "medium",
+      cfg,
+    );
+    expect(updated.options).toEqual([
+      { id: "fastMode", value: true },
+      { id: "thought_level", value: "medium" },
+    ]);
+    expect(extractSelectionEffortLabel(updated, null, cfg)).toBe("medium");
   });
 
   test("resolveEffectiveModelSelection follows explicit pick -> existing thread -> server default", () => {
@@ -410,7 +553,7 @@ describe("appState draft synchronization & model reset", () => {
 
 describe("live OpenTUI new-thread worktree & server default model flow", () => {
   async function launchLiveNewThreadHarness(settingsPatch: Partial<ServerConfig["settings"]> = {}) {
-    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-live-newthread-"));
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "t3p-nt-"));
     const cwd = "/workspace/demo-repo";
     const providers = [
       makeProvider(CODEX, "codex", [{ slug: "gpt-5.4", name: "GPT-5.4", isDefault: true }]),
@@ -496,6 +639,7 @@ describe("live OpenTUI new-thread worktree & server default model flow", () => {
           readRefs: {
             run: () =>
               Effect.succeed({
+                isRepo: true,
                 refs: [
                   { name: "main", current: false, isDefault: true, isRemote: false },
                   { name: "dev", current: true, isDefault: false, isRemote: false },
@@ -514,10 +658,7 @@ describe("live OpenTUI new-thread worktree & server default model flow", () => {
     const appState = createAppState();
     appState.selectThread(ENV1, T1, false);
     const mux = new NoneMuxProvider();
-    const socketPath = path.join(
-      tmpHome,
-      `newthread-${process.pid}-${Math.random().toString(36).slice(2)}.sock`,
-    );
+    const socketPath = path.join(tmpHome, "d.sock");
     let capturedOutput = "";
 
     const daemon = await startDaemonServer({
@@ -648,6 +789,30 @@ describe("live OpenTUI new-thread worktree & server default model flow", () => {
         baseBranch: "main",
         startFromOrigin: true,
       });
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  test("starting a new draft after picking a base branch on a prior draft does not leak stale baseBranch", async () => {
+    const h = await launchLiveNewThreadHarness({ defaultThreadEnvMode: "worktree" });
+    try {
+      // Open draft 1 and pick a custom branch
+      h.sendKeys("\x0e");
+      await h.waitFor(() => h.appState.activeDraft() !== null);
+      h.appState.setBaseBranch("feat/custom-branch");
+      expect(h.appState.activeDraft()?.baseBranch).toBe("feat/custom-branch");
+
+      // Open draft 2 via Ctrl+N: must NOT inherit draft 1's baseBranch
+      const draft1Id = h.appState.activeDraft()!.draftId;
+      h.sendKeys("\x0e");
+      await h.waitFor(() => h.appState.activeDraft()?.draftId !== draft1Id);
+      expect(h.appState.activeDraft()?.baseBranch).toBeNull();
+
+      // Navigating back still preserves draft 1's custom branch
+      h.appState.goBack();
+      expect(h.appState.activeDraft()?.draftId).toBe(draft1Id);
+      expect(h.appState.activeDraft()?.baseBranch).toBe("feat/custom-branch");
     } finally {
       await h.cleanup();
     }

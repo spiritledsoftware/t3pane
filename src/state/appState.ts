@@ -23,6 +23,7 @@ import {
   watchTuiSettings,
   type TuiSettings,
 } from "../runtime/tuiSettings.ts";
+import type { DraftThreadOptions, WorkspaceMode } from "./newThreadDefaults.ts";
 import type { TuiKeybindingCommand } from "./keybindingCommands.ts";
 import {
   compileKeybindingTable,
@@ -346,7 +347,7 @@ export function createAppState() {
   const [selectedEffort, setSelectedEffort] = createSignal<string | null>(null);
   const [runtimeMode, setRuntimeMode] = createSignal<RuntimeMode>(preferences().defaultRuntimeMode);
   const [interactionMode, setInteractionMode] = createSignal<"default" | "plan">("default");
-  const [workspaceMode, setWorkspaceModeRaw] = createSignal<"local" | "worktree">(
+  const [workspaceMode, setWorkspaceModeRaw] = createSignal<WorkspaceMode>(
     preferences().defaultWorkspaceMode,
   );
   const [workspaceModeExplicit, setWorkspaceModeExplicit] = createSignal(false);
@@ -368,7 +369,7 @@ export function createAppState() {
     );
   };
 
-  const setWorkspaceMode = (next: "local" | "worktree") => {
+  const setWorkspaceMode = (next: WorkspaceMode) => {
     batch(() => {
       setWorkspaceModeRaw(next);
       setWorkspaceModeExplicit(true);
@@ -563,11 +564,7 @@ export function createAppState() {
   const startNewDraft = (
     environmentId: EnvironmentId,
     projectId: ProjectId | null,
-    options?: {
-      readonly workspaceMode?: "local" | "worktree";
-      readonly baseBranch?: string | null;
-      readonly worktreePath?: string | null;
-    },
+    options?: DraftThreadOptions,
   ) => {
     const draftId = `draft-${Date.now()}-${++draftSeq}`;
     const mode = options?.workspaceMode ?? workspaceMode();

@@ -48,12 +48,15 @@ import {
   type TuiKeyContextInput,
 } from "../state/keybindings.ts";
 import {
+  applyReasoningEffortOption,
   buildNewThreadStartTurnBootstrap,
   extractSelectionEffortLabel,
-  resolveDefaultWorkspaceMode,
   resolveEffectiveModelSelection,
+  resolveEffectiveWorkspaceMode,
+  resolveReasoningOptionDescriptor,
   resolveWorktreeBaseBranch,
   resolveWorktreeStartFromOrigin,
+  type DraftThreadOptions,
 } from "../state/newThreadDefaults.ts";
 import { filterListedThreads, stepListedThread } from "../state/threadVisibility.ts";
 import {
@@ -218,11 +221,7 @@ export interface T3UiContextValue extends SurfaceManagerContext {
   readonly startNewDraftForProject: (
     envId: EnvironmentId,
     projectId: ProjectId | null,
-    options?: {
-      readonly workspaceMode?: "local" | "worktree";
-      readonly baseBranch?: string | null;
-      readonly worktreePath?: string | null;
-    },
+    options?: DraftThreadOptions,
   ) => void;
   readonly dispatchCommand: (command: TuiCommandId) => Promise<void>;
   readonly copyToClipboard: (text: string, label?: string) => void;
@@ -393,7 +392,13 @@ export const T3UiProvider: ParentComponent<{
     }
     const draft = appState.activeDraft();
     if (draft?.projectId) {
-      return allProjects().find((p) => p.project.id === draft.projectId) ?? null;
+      return (
+        allProjects().find(
+          (p) => p.environmentId === draft.environmentId && p.project.id === draft.projectId,
+        ) ??
+        allProjects().find((p) => p.project.id === draft.projectId) ??
+        null
+      );
     }
     const filterProj = appState.selectedProjectId();
     if (filterProj) {
@@ -585,6 +590,9 @@ export const T3UiProvider: ParentComponent<{
     }
   };
 
+  const resolveConfigForEnv = (envId: EnvironmentId | null | undefined): ServerConfig | null =>
+    (envId ? serverConfigsByEnv().get(envId) : null) ?? activeServerConfig();
+
   const resolvedModelSelection = createMemo<ModelSelection>(() => {
     const active = activeThreadShell();
     const proj = activeProject();
@@ -593,10 +601,8 @@ export const T3UiProvider: ParentComponent<{
       appState.activeDraft()?.environmentId ??
       proj?.environmentId ??
       primaryEnvId();
-    const cfg =
-      (targetEnvId ? serverConfigsByEnv().get(targetEnvId) : null) ?? activeServerConfig();
     return resolveEffectiveModelSelection({
-      config: cfg,
+      config: resolveConfigForEnv(targetEnvId),
       project: active?.project ?? proj?.project ?? null,
       existingSelection: active?.thread.modelSelection ?? null,
       pickedProvider: appState.selectedProvider(),
@@ -608,28 +614,42 @@ export const T3UiProvider: ParentComponent<{
   const startNewDraftForProject = (
     envId: EnvironmentId,
     projectId: ProjectId | null,
-    options?: {
-      readonly workspaceMode?: "local" | "worktree";
-      readonly baseBranch?: string | null;
-      readonly worktreePath?: string | null;
-    },
+    options?: DraftThreadOptions,
   ) => {
+    const curDraft = appState.activeDraft();
+    const curProj = activeProject();
+    const sameProjectContext =
+      curDraft === null &&
+      curProj !== null &&
+      curProj.environmentId === envId &&
+      curProj.project.id === projectId;
+    const baseBranch =
+      options?.baseBranch !== undefined
+        ? options.baseBranch
+        : sameProjectContext
+          ? appState.baseBranch()
+          : null;
     if (options?.workspaceMode !== undefined) {
-      appState.startNewDraft(envId, projectId, options);
+      appState.startNewDraft(envId, projectId, { ...options, baseBranch });
       return;
     }
-    const cfg = serverConfigsByEnv().get(envId) ?? activeServerConfig();
+    const cfg = resolveConfigForEnv(envId);
     const proj =
       projectId !== null
         ? (allProjects().find((p) => p.environmentId === envId && p.project.id === projectId)
             ?.project ?? null)
         : null;
-    const mode = appState.workspaceModeExplicit()
-      ? appState.workspaceMode()
-      : resolveDefaultWorkspaceMode(cfg, proj, appState.preferences().defaultWorkspaceMode);
+    const mode = resolveEffectiveWorkspaceMode({
+      workspaceModeExplicit: sameProjectContext && appState.workspaceModeExplicit(),
+      workspaceMode: appState.workspaceMode(),
+      config: cfg,
+      project: proj,
+      localFallback: appState.preferences().defaultWorkspaceMode,
+    });
     appState.startNewDraft(envId, projectId, {
       ...options,
       workspaceMode: mode,
+      baseBranch,
     });
   };
 
@@ -722,9 +742,8 @@ export const T3UiProvider: ParentComponent<{
     const fullText = `${quotePrefix}${trimmed}${attachSuffix}`;
 
     if (active) {
-      const activeConfig = serverConfigsByEnv().get(active.environmentId) ?? activeServerConfig();
       const modelSelection = resolveEffectiveModelSelection({
-        config: activeConfig,
+        config: resolveConfigForEnv(active.environmentId),
         project: active.project,
         existingSelection: active.thread.modelSelection,
         pickedProvider: appState.selectedProvider(),
@@ -778,8 +797,7 @@ export const T3UiProvider: ParentComponent<{
       return false;
     }
 
-    const targetConfig =
-      serverConfigsByEnv().get(targetProject.environmentId) ?? activeServerConfig();
+    const targetConfig = resolveConfigForEnv(targetProject.environmentId);
     const modelSelection = resolveEffectiveModelSelection({
       config: targetConfig,
       project: targetProject.project,
@@ -790,25 +808,29 @@ export const T3UiProvider: ParentComponent<{
     });
     const newThreadId = ThreadId.make(crypto.randomUUID());
     const titleSeed = trimmed.slice(0, 64).replace(/\s+/g, " ");
-    const effectiveWorkspaceMode = draft
-      ? draft.workspaceMode
-      : appState.workspaceModeExplicit()
-        ? appState.workspaceMode()
-        : resolveDefaultWorkspaceMode(
-            targetConfig,
-            targetProject.project,
-            appState.preferences().defaultWorkspaceMode,
-          );
+    const effectiveWorkspaceMode = resolveEffectiveWorkspaceMode({
+      draftMode: draft?.workspaceMode ?? null,
+      workspaceModeExplicit: appState.workspaceModeExplicit(),
+      workspaceMode: appState.workspaceMode(),
+      config: targetConfig,
+      project: targetProject.project,
+      localFallback: appState.preferences().defaultWorkspaceMode,
+    });
     const explicitWorktreePath =
       effectiveWorkspaceMode === "worktree" ? (draft?.worktreePath ?? null) : null;
     const pickedBaseBranch = draft ? draft.baseBranch : appState.baseBranch();
     let resolvedBaseBranch: string | null = pickedBaseBranch;
     if (effectiveWorkspaceMode === "worktree" && !explicitWorktreePath) {
       if (!pickedBaseBranch && runtime.atoms.vcs?.readRefs) {
-        const refsRes = await runAtomCommand(runtime.registry, runtime.atoms.vcs.readRefs, {
-          environmentId: targetProject.environmentId,
-          input: { cwd: targetProject.project.workspaceRoot },
-        });
+        const refsRes = await runAtomCommand(
+          runtime.registry,
+          runtime.atoms.vcs.readRefs,
+          {
+            environmentId: targetProject.environmentId,
+            input: { cwd: targetProject.project.workspaceRoot },
+          },
+          { signal: AbortSignal.timeout(4000), reportFailure: false },
+        );
         const refs = refsRes._tag === "Success" ? refsRes.value.refs : null;
         resolvedBaseBranch = resolveWorktreeBaseBranch(pickedBaseBranch, refs);
       } else {
@@ -1000,28 +1022,20 @@ export const T3UiProvider: ParentComponent<{
     appState.getSurfaceReferenceHint(currentFocusedSurfaceKind());
 
   const stepEffort = (delta: 1 | -1) => {
-    const cfg = activeServerConfig();
     const active = activeThreadShell();
+    const targetEnvId =
+      active?.environmentId ??
+      appState.activeDraft()?.environmentId ??
+      activeProject()?.environmentId ??
+      primaryEnvId();
+    const cfg = resolveConfigForEnv(targetEnvId);
     const threadSelection = active?.thread.modelSelection;
     const effective = resolvedModelSelection();
-    const selProvider = effective.instanceId;
-    const selModel = effective.model;
-    let levels: ReadonlyArray<string> = ["low", "medium", "high", "xhigh"];
-    if (cfg && selProvider && selModel) {
-      const prov = cfg.providers.find((p) => p.instanceId === selProvider);
-      const model = prov?.models.find((m) => m.slug === selModel);
-      const effortDescriptor = model?.capabilities?.optionDescriptors?.find(
-        (d) => d.id === "effort" && d.type === "select",
-      );
-      if (
-        effortDescriptor &&
-        effortDescriptor.type === "select" &&
-        effortDescriptor.options.length > 0
-      ) {
-        levels = effortDescriptor.options.map((o) => o.id);
-      }
-    }
-    const cur = extractSelectionEffortLabel(effective, appState.selectedEffort()) || "medium";
+    const effortDescriptor = resolveReasoningOptionDescriptor(cfg, effective);
+    const levels: ReadonlyArray<string> = effortDescriptor
+      ? effortDescriptor.options.map((o) => o.id)
+      : ["low", "medium", "high", "xhigh"];
+    const cur = extractSelectionEffortLabel(effective, appState.selectedEffort(), cfg) || "medium";
     const curIdx = levels.indexOf(cur);
     const nextIdx =
       curIdx < 0
@@ -1032,15 +1046,11 @@ export const T3UiProvider: ParentComponent<{
     const next = levels[nextIdx]!;
     appState.setSelectedEffort(next);
     if (active && threadSelection) {
-      const otherOpts = (threadSelection.options ?? []).filter((o) => o.id !== "effort");
       void runAtomCommand(runtime.registry, runtime.atoms.threadCommands.setModelSelection, {
         environmentId: active.environmentId,
         input: {
           threadId: active.thread.id,
-          modelSelection: {
-            ...threadSelection,
-            options: [...otherOpts, { id: "effort", value: next }],
-          },
+          modelSelection: applyReasoningEffortOption(threadSelection, next, cfg),
         },
       });
     }
@@ -1145,7 +1155,6 @@ export const T3UiProvider: ParentComponent<{
       case "chat.newLocal": {
         const envId = primaryEnvId();
         if (envId) {
-          appState.setWorkspaceMode("local");
           appState.startNewDraft(envId, activeProject()?.project.id ?? null, {
             workspaceMode: "local",
             baseBranch: null,
@@ -1384,15 +1393,18 @@ export const T3UiProvider: ParentComponent<{
         return;
       }
       case "composer.workspace": {
-        const cur =
-          appState.activeDraft()?.workspaceMode ??
-          (appState.workspaceModeExplicit()
-            ? appState.workspaceMode()
-            : resolveDefaultWorkspaceMode(
-                activeServerConfig(),
-                activeProject()?.project ?? null,
-                appState.preferences().defaultWorkspaceMode,
-              ));
+        const proj = activeProject();
+        const cfg = resolveConfigForEnv(
+          appState.activeDraft()?.environmentId ?? proj?.environmentId ?? primaryEnvId(),
+        );
+        const cur = resolveEffectiveWorkspaceMode({
+          draftMode: appState.activeDraft()?.workspaceMode ?? null,
+          workspaceModeExplicit: appState.workspaceModeExplicit(),
+          workspaceMode: appState.workspaceMode(),
+          config: cfg,
+          project: proj?.project ?? null,
+          localFallback: appState.preferences().defaultWorkspaceMode,
+        });
         const next = cur === "local" ? "worktree" : "local";
         appState.setWorkspaceMode(next);
         appState.pushToast(`Workspace mode: ${next}`, "info");
@@ -1418,11 +1430,9 @@ export const T3UiProvider: ParentComponent<{
           appState.pushToast("No previous worktree found for this project", "info");
           return;
         }
-        appState.setWorkspaceMode("worktree");
-        if (match.thread.branch) appState.setBaseBranch(match.thread.branch);
         appState.startNewDraft(proj.environmentId, proj.project.id, {
           workspaceMode: "worktree",
-          baseBranch: match.thread.branch ?? appState.baseBranch(),
+          baseBranch: match.thread.branch ?? null,
           worktreePath: match.thread.worktreePath,
         });
         appState.pushToast(`Reusing worktree: ${match.thread.branch ?? match.thread.worktreePath}`, "success");
