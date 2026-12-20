@@ -1071,6 +1071,23 @@ export const T3UiProvider: ParentComponent<{
     ),
   );
 
+  // Clear stale file selection when active workspace cwd changes, even while FilesSurface is unmounted
+  const activeWorkspaceCwd = createMemo(
+    () =>
+      activeThreadShell()?.thread.worktreePath ??
+      activeProject()?.project.workspaceRoot ??
+      null,
+  );
+  createEffect(
+    on(
+      activeWorkspaceCwd,
+      () => {
+        appState.setSelectedFilePath(null);
+      },
+      { defer: true },
+    ),
+  );
+
   const switchEnvironment = (nextEnv: EnvironmentId) => {
     appState.setActiveEnvironmentId(nextEnv);
     const curDraft = appState.activeDraft();

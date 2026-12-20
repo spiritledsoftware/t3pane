@@ -931,7 +931,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
           matchIndices: fm ? fm.indices.map((i) => i + prefix.length) : undefined,
           preview: entry.kind === "file" ? { kind: "file", path: entry.path } : undefined,
           onSelect: async () => {
-            ui.appState.setSelectedFilePath(entry.path);
+            ui.appState.setSelectedFilePath(entry.path, activeCwd());
             await ui.surfaceManager.openSurface("files");
           },
         };
@@ -952,7 +952,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
           matchText: match.lineContent.trim(),
         },
         onSelect: async () => {
-          ui.appState.setSelectedFilePath(match.path);
+          ui.appState.setSelectedFilePath(match.path, activeCwd());
           await ui.surfaceManager.openSurface("files");
         },
       }));

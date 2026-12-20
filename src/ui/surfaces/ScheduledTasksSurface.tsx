@@ -1,6 +1,6 @@
 import { useKeyboard } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import type { ScheduledTask } from "@t3tools/contracts";
+import { reportedScheduledRunStatus, type ScheduledTask } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
@@ -108,12 +108,14 @@ export function ScheduledTasksSurface(props: {
     const prompt = newPrompt().trim();
     const schedStr = newSchedule().trim();
     if (!e || !project || !title || !prompt) {
+      setCreateError(null);
       ui.appState.pushToast("Provide title, prompt, and have an active project", "warning");
       return;
     }
 
     const defaultSelection = resolveDefaultNewThreadModelSelection(cfg, project);
     if (!defaultSelection) {
+      setCreateError(null);
       ui.appState.pushToast("No enabled provider available for scheduled task", "warning");
       return;
     }
@@ -122,7 +124,7 @@ export function ScheduledTasksSurface(props: {
     if (!parsedSchedule.ok) {
       setCreateError(parsedSchedule.error);
       setCreateField("schedule");
-      ui.appState.pushToast(parsedSchedule.error, "warning");
+      ui.appState.pushToast(parsedSchedule.error, "error");
       return;
     }
 
@@ -259,7 +261,7 @@ export function ScheduledTasksSurface(props: {
           </box>
           <Show when={createError()}>
             {(err) => (
-              <text fg={c().error}>{`${ui.icons().warning} ${err()}`}</text>
+              <text fg={c().error}>{`${ui.icons().error} ${err()}`}</text>
             )}
           </Show>
           <box flexDirection="row" gap={1}>
@@ -303,7 +305,8 @@ export function ScheduledTasksSurface(props: {
               <For each={tasks()}>
                 {(task, idx) => {
                   const active = () => selectedIdx() === idx();
-                  const statusPres = () => deriveScheduledTaskStatusPresentation(task);
+                  const statusPres = deriveScheduledTaskStatusPresentation(task);
+                  const isBlocked = task.blockedByPolicy !== undefined;
                   return (
                     <box
                       flexDirection="column"
@@ -313,11 +316,11 @@ export function ScheduledTasksSurface(props: {
                       onMouseDown={() => setSelectedIdx(idx())}
                     >
                       <box flexDirection="row" justifyContent="space-between">
-                        <text fg={task.enabled && !statusPres().blockedByPolicy ? c().text : c().textMuted}>
-                          <strong>{`${statusPres().blockedByPolicy ? ui.icons().warning : task.enabled ? ui.icons().schedule : ui.icons().idle} ${truncateText(task.title, 24)}`}</strong>
+                        <text fg={task.enabled && !isBlocked ? c().text : c().textMuted}>
+                          <strong>{`${isBlocked ? ui.icons().warning : task.enabled ? ui.icons().schedule : ui.icons().idle} ${truncateText(task.title, 24)}`}</strong>
                         </text>
-                        <text fg={toneColor(ui.theme(), statusPres().tone)}>
-                          {`${ui.icons()[statusPres().icon]} ${statusPres().label}`}
+                        <text fg={toneColor(ui.theme(), statusPres.tone)}>
+                          {`${ui.icons()[statusPres.icon]} ${statusPres.label}`}
                         </text>
                       </box>
                       <text fg={c().sidebarMutedForeground}>
@@ -376,7 +379,7 @@ export function ScheduledTasksSurface(props: {
                   {`Model: ${task().modelSelection.instanceId}/${task().modelSelection.model} · Mode: ${task().runtimeMode} · Runs: ${task().runCount}`}
                 </text>
                 <text fg={c().textMuted}>
-                  {`Next: ${task().blockedByPolicy !== undefined ? "blocked by policy" : task().nextRunAt ? formatRelativeTime(task().nextRunAt!) : "—"} · Last: ${task().lastRunAt ? formatRelativeTime(task().lastRunAt!) : "never"} (${deriveScheduledTaskStatusPresentation(task()).label})`}
+                  {`Next: ${task().blockedByPolicy !== undefined ? "blocked by policy" : task().nextRunAt ? formatRelativeTime(task().nextRunAt!) : "—"} · Last: ${task().lastRunAt ? formatRelativeTime(task().lastRunAt!) : "never"} (${reportedScheduledRunStatus(task())})`}
                 </text>
 
                 <Show when={task().blockedByPolicy !== undefined}>

@@ -26,7 +26,14 @@ import {
 import * as DateTime from "effect/DateTime";
 
 export type SurfaceSemanticTone = "success" | "info" | "warning" | "error" | "indigo" | "muted";
-export type SurfaceStatusIcon = "done" | "running" | "warning" | "error" | "question" | "idle";
+export type SurfaceStatusIcon =
+  | "done"
+  | "running"
+  | "warning"
+  | "error"
+  | "question"
+  | "idle"
+  | "queued";
 
 // ---------------------------------------------------------------------------
 // Workflows surface state

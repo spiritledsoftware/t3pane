@@ -2,6 +2,7 @@ import { canResolvePullRequestThread } from "@t3tools/client-runtime/pull-reques
 import { reviewGuideState } from "@t3tools/client-runtime/review-guide-tour";
 import {
   pullRequestConversationThreads,
+  type ProjectId,
   type PullRequestAction,
   type PullRequestActivity,
   type PullRequestCheckStatus,
@@ -11,8 +12,36 @@ import {
   type PullRequestReviewGuide,
   type PullRequestReviewGuideResult,
   type PullRequestReviewVerdict,
+  type ServerSettings,
 } from "@t3tools/contracts";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import type { SurfaceSemanticTone, SurfaceStatusIcon } from "./secondarySurfaces.ts";
+
+// ---------------------------------------------------------------------------
+// Shared PullRequestDetail slices
+// ---------------------------------------------------------------------------
+
+export type PullRequestCapabilitySubject = Pick<
+  PullRequestDetail,
+  "capabilities" | "viewerPermissions"
+>;
+
+export type PullRequestMergeableDetail = Pick<
+  PullRequestDetail,
+  "capabilities" | "mergeCapabilities"
+>;
+
+export type PullRequestActionableDetail = Pick<
+  PullRequestDetail,
+  | "state"
+  | "isDraft"
+  | "mergeability"
+  | "capabilities"
+  | "viewerPermissions"
+  | "mergeCapabilities"
+  | "autoMergeEnabled"
+  | "workflowApprovalsRequired"
+>;
 
 // ---------------------------------------------------------------------------
 // Check status presentation (all 7 PullRequestCheckStatus literals)
@@ -80,7 +109,7 @@ export function deriveReviewGuidePresentation(
     });
   }
 
-  if (state.failure !== null) {
+  if (state.failure !== null && state.guide !== null) {
     notices.push({
       kind: "failed",
       tone: "error",
@@ -94,15 +123,15 @@ export function deriveReviewGuidePresentation(
       kind: "stale",
       tone: "warning",
       icon: "warning",
-      message: "Review Guide is stale — newer commits have been pushed. Press g to refresh.",
+      message: "Review Guide is stale — newer commits have been pushed. Press G to refresh.",
     });
   }
 
   const emptyMessage = state.running
     ? "Generating AI Review Guide…"
     : state.failure !== null
-      ? "Review Guide generation failed. Press g to retry."
-      : "No review guide generated yet for this PR. Press g to generate one.";
+      ? `Review Guide generation failed: ${state.failure}. Press G to retry.`
+      : "No review guide generated yet for this PR. Press G to generate one.";
 
   return {
     guide: state.guide,
@@ -136,17 +165,6 @@ export function formatConversationThreadLocation(
 // Merge methods & capability / viewerPermissions guards
 // ---------------------------------------------------------------------------
 
-type ActionableDetail = Pick<
-  PullRequestDetail,
-  | "state"
-  | "isDraft"
-  | "capabilities"
-  | "viewerPermissions"
-  | "mergeCapabilities"
-  | "autoMergeEnabled"
-  | "workflowApprovalsRequired"
->;
-
 const MERGE_METHOD_PRIORITY: ReadonlyArray<PullRequestMergeMethod> = [
   "squash",
   "merge",
@@ -154,8 +172,16 @@ const MERGE_METHOD_PRIORITY: ReadonlyArray<PullRequestMergeMethod> = [
   "fast-forward",
 ];
 
+export function resolvePullRequestPreferredMergeSetting(
+  settings: ServerSettings | null | undefined,
+  projectId: ProjectId | null,
+): PullRequestMergeMethod | null {
+  if (!settings) return null;
+  return resolveProjectSettings(settings, projectId).settings.pullRequestMergeMethod ?? null;
+}
+
 export function allowedPullRequestMergeMethods(
-  detail: Pick<PullRequestDetail, "capabilities" | "mergeCapabilities"> | null,
+  detail: PullRequestMergeableDetail | null,
 ): ReadonlyArray<PullRequestMergeMethod> {
   if (!detail) return [];
   return detail.capabilities.mergeMethods.filter(
@@ -164,7 +190,7 @@ export function allowedPullRequestMergeMethods(
 }
 
 export function resolvePreferredMergeMethod(
-  detail: Pick<PullRequestDetail, "capabilities" | "mergeCapabilities"> | null,
+  detail: PullRequestMergeableDetail | null,
   preferredSetting: PullRequestMergeMethod | null = null,
 ): PullRequestMergeMethod | null {
   const allowed = allowedPullRequestMergeMethods(detail);
@@ -179,7 +205,7 @@ export function resolvePreferredMergeMethod(
 }
 
 export function canPerformPullRequestAction(
-  detail: Pick<PullRequestDetail, "capabilities" | "viewerPermissions"> | null,
+  detail: PullRequestCapabilitySubject | null,
   action: PullRequestAction,
 ): boolean {
   if (!detail) return false;
@@ -197,15 +223,16 @@ export interface PullRequestLifecycleActionItem {
 }
 
 export function deriveAvailablePullRequestActions(
-  detail: ActionableDetail | null,
+  detail: PullRequestActionableDetail | null,
   preferredSetting: PullRequestMergeMethod | null = null,
 ): ReadonlyArray<PullRequestLifecycleActionItem> {
   if (!detail) return [];
   const items: PullRequestLifecycleActionItem[] = [];
   const mergeMethod = resolvePreferredMergeMethod(detail, preferredSetting);
+  const canMergeNow = !detail.isDraft && detail.mergeability !== "conflicting";
 
   if (detail.state === "open") {
-    if (canPerformPullRequestAction(detail, "merge") && mergeMethod !== null) {
+    if (canMergeNow && canPerformPullRequestAction(detail, "merge") && mergeMethod !== null) {
       items.push({
         action: "merge",
         label: `merge:${mergeMethod}`,
@@ -240,6 +267,7 @@ export function deriveAvailablePullRequestActions(
         });
       }
     } else if (
+      canMergeNow &&
       canPerformPullRequestAction(detail, "enable-auto-merge") &&
       mergeMethod !== null
     ) {
@@ -277,20 +305,44 @@ export function deriveAvailablePullRequestActions(
         tone: "success",
       });
     }
+    if (
+      detail.capabilities.deleteBranch === true &&
+      canPerformPullRequestAction(detail, "delete-branch")
+    ) {
+      items.push({
+        action: "delete-branch",
+        label: "delete-branch",
+        tone: "error",
+      });
+    }
+  } else if (detail.state === "merged") {
+    if (canPerformPullRequestAction(detail, "revert")) {
+      items.push({
+        action: "revert",
+        label: "revert",
+        tone: "warning",
+      });
+    }
+    if (
+      detail.capabilities.deleteBranch === true &&
+      canPerformPullRequestAction(detail, "delete-branch")
+    ) {
+      items.push({
+        action: "delete-branch",
+        label: "delete-branch",
+        tone: "error",
+      });
+    }
   }
 
   return items;
 }
 
-export function canCommentOnPullRequest(
-  detail: Pick<PullRequestDetail, "capabilities" | "viewerPermissions"> | null,
-): boolean {
+export function canCommentOnPullRequest(detail: PullRequestCapabilitySubject | null): boolean {
   return detail !== null && detail.capabilities.comment && detail.viewerPermissions.comment;
 }
 
-export function canInlineCommentOnPullRequest(
-  detail: Pick<PullRequestDetail, "capabilities" | "viewerPermissions"> | null,
-): boolean {
+export function canInlineCommentOnPullRequest(detail: PullRequestCapabilitySubject | null): boolean {
   return (
     detail !== null &&
     detail.capabilities.review.inlineComment &&
@@ -298,9 +350,7 @@ export function canInlineCommentOnPullRequest(
   );
 }
 
-export function canReplyToPullRequestThread(
-  detail: Pick<PullRequestDetail, "capabilities" | "viewerPermissions"> | null,
-): boolean {
+export function canReplyToPullRequestThread(detail: PullRequestCapabilitySubject | null): boolean {
   return (
     detail !== null &&
     detail.capabilities.review.reply &&
@@ -309,7 +359,7 @@ export function canReplyToPullRequestThread(
 }
 
 export function canResolvePullRequestConversationThread(
-  detail: Pick<PullRequestDetail, "capabilities" | "viewerPermissions"> | null,
+  detail: PullRequestCapabilitySubject | null,
   thread: Pick<PullRequestConversationThread, "canResolve">,
 ): boolean {
   return (
@@ -320,7 +370,7 @@ export function canResolvePullRequestConversationThread(
 }
 
 export function allowedPullRequestReviewVerdicts(
-  detail: Pick<PullRequestDetail, "capabilities" | "viewerPermissions"> | null,
+  detail: PullRequestCapabilitySubject | null,
 ): ReadonlyArray<PullRequestReviewVerdict> {
   if (!detail) return [];
   return detail.capabilities.review.verdicts.filter((verdict) =>

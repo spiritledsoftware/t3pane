@@ -115,7 +115,7 @@ export function deriveScheduledTaskStatusPresentation(
     case "running":
       return { label: "running", tone: "info", icon: "running", blockedByPolicy: null };
     case "queued":
-      return { label: "queued", tone: "info", icon: "running", blockedByPolicy: null };
+      return { label: "queued", tone: "info", icon: "queued", blockedByPolicy: null };
     case "never":
       return { label: "never", tone: "muted", icon: "idle", blockedByPolicy: null };
   }

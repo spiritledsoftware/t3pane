@@ -6,7 +6,7 @@ import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { clampSelectionIndex } from "../../state/secondarySurfaces.ts";
 import {
   deriveFileRowVisualState,
-  shouldResetSelectedFilePath,
+  resolveSelectedFilePathForCwd,
 } from "../../state/workspaceSurfaces.ts";
 import { truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import {
@@ -64,12 +64,14 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
 
   // Reset stale file selection when cwd changes across threads/projects/worktrees
   createEffect(
-    on(cwd, (nextCwd, prevCwd) => {
-      if (shouldResetSelectedFilePath(prevCwd, nextCwd)) {
+    on(
+      cwd,
+      () => {
         ui.appState.setSelectedFilePath(null);
         setCursorIdx(0);
-      }
-    }),
+      },
+      { defer: true },
+    ),
   );
 
   createEffect(() => {
@@ -77,15 +79,25 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
     setCursorIdx((i) => clampSelectionIndex(i, count));
   });
 
+  const activeFilePath = () =>
+    resolveSelectedFilePathForCwd(
+      ui.appState.selectedFilePath(),
+      ui.appState.selectedFileCwd(),
+      cwd(),
+    );
+
   createEffect(() => {
-    const sel = ui.appState.selectedFilePath();
+    const dir = cwd();
+    const rawSel = ui.appState.selectedFilePath();
+    const sel = activeFilePath();
+    if (rawSel !== null && sel === null) {
+      ui.appState.setSelectedFilePath(null);
+    }
     if (!sel) {
       const firstFile = entries().find((e) => e.kind === "file");
-      if (firstFile) ui.appState.setSelectedFilePath(firstFile.path);
+      if (firstFile && dir) ui.appState.setSelectedFilePath(firstFile.path, dir);
     }
   });
-
-  const activeFilePath = () => ui.appState.selectedFilePath();
 
   createEffect(() => {
     const rel = activeFilePath();
@@ -155,7 +167,7 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
     } else if (key.name === "return") {
       const item = list[cursorIdx()];
       if (item && item.kind === "file") {
-        ui.appState.setSelectedFilePath(item.path);
+        ui.appState.setSelectedFilePath(item.path, cwd());
       }
     } else if (key.name === "a") {
       const rel = activeFilePath();
@@ -237,8 +249,13 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
           <scrollbox flexGrow={1} width="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }}>
             <For each={entries()}>
               {(entry, idx) => {
-                const rowVisual = () =>
-                  deriveFileRowVisualState(cursorIdx() === idx(), activeFilePath() === entry.path);
+                const rowVisual = createMemo(() =>
+                  deriveFileRowVisualState(
+                    cursorIdx() === idx(),
+                    activeFilePath() === entry.path,
+                    entry.kind === "directory",
+                  ),
+                );
                 const treeW = () => (dims().width < 76 ? 22 : 30);
                 const q = () => filter().trim();
                 const maxChars = () => Math.max(10, treeW() - 6);
@@ -266,13 +283,7 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
                   return role ? c()[role] : undefined;
                 };
 
-                const labelFg = () => {
-                  if (entry.kind === "directory") return c().accent;
-                  const kind = rowVisual().kind;
-                  if (kind === "active") return c().accent;
-                  if (kind === "active-and-cursor" || kind === "cursor") return c().text;
-                  return c().sidebarForeground;
-                };
+                const labelFg = () => c()[rowVisual().labelFgRole];
 
                 return (
                   <box
@@ -286,7 +297,7 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
                     backgroundColor={rowBg()}
                     onMouseDown={() => {
                       setCursorIdx(idx());
-                      if (entry.kind === "file") ui.appState.setSelectedFilePath(entry.path);
+                      if (entry.kind === "file") ui.appState.setSelectedFilePath(entry.path, cwd());
                     }}
                   >
                     <text

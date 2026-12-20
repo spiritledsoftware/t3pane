@@ -22,6 +22,7 @@ import {
   derivePullRequestConversationThreads,
   deriveReviewGuidePresentation,
   formatConversationThreadLocation,
+  resolvePullRequestPreferredMergeSetting,
   resolvePullRequestSelection,
   stepPullRequestSelection,
 } from "../../state/pullRequestsSurface.ts";
@@ -120,6 +121,11 @@ export function PullRequestsSurface(props: {
       if (wanted) setSelectedPrUrl(wanted);
     }),
   );
+
+  const selectPrUrl = (url: string) => {
+    setSelectedPrUrl(url);
+    ui.appState.setSelectedPrUrl(url);
+  };
 
   const selection = createMemo(() => resolvePullRequestSelection(items(), selectedPrUrl()));
   const selectedPr = () => selection().item;
@@ -272,7 +278,10 @@ export function PullRequestsSurface(props: {
   });
 
   const preferredMergeSetting = () =>
-    ui.activeServerConfig()?.settings.pullRequestMergeMethod ?? null;
+    resolvePullRequestPreferredMergeSetting(
+      ui.activeServerConfig()?.settings,
+      selectedPr()?.projectId ?? null,
+    );
 
   const availableActions = createMemo(() =>
     deriveAvailablePullRequestActions(detail(), preferredMergeSetting()),
@@ -533,6 +542,23 @@ export function PullRequestsSurface(props: {
       return;
     }
 
+    if (actionsMenuOpen()) {
+      if (key.name === "escape") {
+        key.preventDefault();
+        setActionsMenuOpen(false);
+        return;
+      }
+      if (/^[1-9]$/.test(key.name)) {
+        const idx = Number(key.name) - 1;
+        const item = availableActions()[idx];
+        if (item) {
+          key.preventDefault();
+          void runPrAction(item.action, item.mergeMethod);
+          return;
+        }
+      }
+    }
+
     const list = items();
     if (key.name === "down" || key.name === "j") {
       key.preventDefault();
@@ -542,7 +568,7 @@ export function PullRequestsSurface(props: {
         setSelectedThreadIdx((i) => Math.min(conversationThreads().length - 1, i + 1));
       } else if (list.length > 0) {
         const nextUrl = stepPullRequestSelection(list, selection().url, 1);
-        if (nextUrl) setSelectedPrUrl(nextUrl);
+        if (nextUrl) selectPrUrl(nextUrl);
       }
     } else if (key.name === "up" || key.name === "k") {
       key.preventDefault();
@@ -552,7 +578,7 @@ export function PullRequestsSurface(props: {
         setSelectedThreadIdx((i) => Math.max(0, i - 1));
       } else if (list.length > 0) {
         const prevUrl = stepPullRequestSelection(list, selection().url, -1);
-        if (prevUrl) setSelectedPrUrl(prevUrl);
+        if (prevUrl) selectPrUrl(prevUrl);
       }
     } else if (key.name === "[" && detailTab() === "diff") {
       setDiffFileIdx((i) => Math.max(0, i - 1));
@@ -562,7 +588,9 @@ export function PullRequestsSurface(props: {
       setDiffLineIdx(0);
     } else if (key.name === "i" && detailTab() === "diff" && activeDiffLine()) {
       key.preventDefault();
-      if (!canInlineCommentOnPullRequest(detail())) {
+      if (detail() === null) {
+        ui.appState.pushToast("Pull request details still loading…", "info");
+      } else if (!canInlineCommentOnPullRequest(detail())) {
         ui.appState.pushToast("Inline comments are not permitted on this pull request", "warning");
       } else if (!lineToPullRequestReviewPosition(activeDiffLine()!)) {
         ui.appState.pushToast("Select an added, deleted, or context code line", "warning");
@@ -571,7 +599,9 @@ export function PullRequestsSurface(props: {
       }
     } else if (key.name === "s" && key.shift && selectedPr()) {
       key.preventDefault();
-      if (allowedVerdicts().length === 0) {
+      if (detail() === null) {
+        ui.appState.pushToast("Pull request details still loading…", "info");
+      } else if (allowedVerdicts().length === 0) {
         ui.appState.pushToast("Submitting reviews is not permitted on this pull request", "warning");
       } else {
         setReviewSubmitOpen(true);
@@ -579,14 +609,31 @@ export function PullRequestsSurface(props: {
     } else if (key.name === "a" && selectedPr()) {
       key.preventDefault();
       setActionsMenuOpen((v) => !v);
+    } else if (key.name === "p" && detailTab() === "timeline") {
+      const th = conversationThreads()[selectedThreadIdx()];
+      if (th) {
+        key.preventDefault();
+        if (detail() === null) {
+          ui.appState.pushToast("Pull request details still loading…", "info");
+        } else if (!canReplyToPullRequestThread(detail())) {
+          ui.appState.pushToast("Replying is not permitted on this pull request", "warning");
+        } else {
+          setReplyThreadId(th.id);
+        }
+      }
     } else if (key.name === "x" && detailTab() === "timeline") {
       const th = conversationThreads()[selectedThreadIdx()];
-      if (th && canResolvePullRequestConversationThread(detail(), th)) {
-        void toggleThreadResolution(th.id, th.isResolved);
-      } else if (th) {
-        ui.appState.pushToast("You do not have permission to resolve this thread", "warning");
+      if (th) {
+        if (detail() === null) {
+          ui.appState.pushToast("Pull request details still loading…", "info");
+        } else if (canResolvePullRequestConversationThread(detail(), th)) {
+          void toggleThreadResolution(th.id, th.isResolved);
+        } else {
+          ui.appState.pushToast("You do not have permission to resolve this thread", "warning");
+        }
       }
-    } else if (key.name === "g" && detailTab() === "guide" && selectedPr()) {
+    } else if (key.name === "g" && key.shift && detailTab() === "guide" && selectedPr()) {
+      key.preventDefault();
       void triggerReviewGuide();
     } else if (key.name === "/") {
       key.preventDefault();
@@ -601,7 +648,9 @@ export function PullRequestsSurface(props: {
       setDetailTab("guide");
     } else if (key.name === "c" && selectedPr()) {
       key.preventDefault();
-      if (!canCommentOnPullRequest(detail())) {
+      if (detail() === null) {
+        ui.appState.pushToast("Pull request details still loading…", "info");
+      } else if (!canCommentOnPullRequest(detail())) {
         ui.appState.pushToast("Commenting is not permitted on this pull request", "warning");
       } else {
         setCommentOpen(true);
@@ -760,7 +809,7 @@ export function PullRequestsSurface(props: {
                       paddingLeft={1}
                       paddingRight={1}
                       backgroundColor={active() ? c().sidebarRowActive : undefined}
-                      onMouseDown={() => setSelectedPrUrl(pr.url)}
+                      onMouseDown={() => selectPrUrl(pr.url)}
                     >
                       <box flexDirection="row" justifyContent="space-between" gap={1}>
                         <text fg={stateColor(pr.state)} wrapMode="none" flexShrink={1}>
@@ -883,8 +932,9 @@ export function PullRequestsSurface(props: {
                       }
                     >
                       <For each={availableActions()}>
-                        {(item) => (
+                        {(item, idx) => (
                           <QuietAction
+                            keyHint={String(idx() + 1)}
                             label={item.label}
                             color={toneColor(ui.theme(), item.tone)}
                             onPress={() => void runPrAction(item.action, item.mergeMethod)}
@@ -1092,6 +1142,7 @@ export function PullRequestsSurface(props: {
                                       </text>
                                       <Show when={canReply()}>
                                         <QuietAction
+                                          keyHint="p"
                                           label="Reply"
                                           color={c().accent}
                                           onPress={() => setReplyThreadId(th.id)}
@@ -1300,7 +1351,7 @@ export function PullRequestsSurface(props: {
                           <strong>AI Review Guide</strong>
                         </text>
                         <QuietAction
-                          keyHint="g"
+                          keyHint="G"
                           label={reviewGuide().guide ? "Refresh Guide" : "Generate Guide"}
                           color={c().accent}
                           onPress={() => void triggerReviewGuide()}
@@ -1336,7 +1387,7 @@ export function PullRequestsSurface(props: {
                                   : c().textMuted
                             }
                           >
-                            {`${reviewGuide().running ? `${ui.icons().running} ` : ""}${reviewGuide().emptyMessage}`}
+                            {`${reviewGuide().running ? `${ui.icons().running} ` : reviewGuide().failure !== null ? `${ui.icons().error} ` : ""}${reviewGuide().emptyMessage}`}
                           </text>
                         }
                       >

@@ -122,10 +122,14 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
     [],
   );
 
+  const fullThreadDiffTurnCount = createMemo(() =>
+    resolveFullThreadDiffTurnCount(ui.appState.diffScope(), checkpoints()),
+  );
+
   const fullThreadDiffRes = useDynamicAtom(
     ui.runtime.registry,
     () => {
-      const latestTurn = resolveFullThreadDiffTurnCount(ui.appState.diffScope(), checkpoints());
+      const latestTurn = fullThreadDiffTurnCount();
       const t = thread();
       if (!t || latestTurn === null) return null;
       return ui.runtime.atoms.orchestration.fullThreadDiff({
@@ -754,7 +758,7 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
                   <text fg={c().textMuted}>
                     {diffLoading()
                       ? "Loading diff…"
-                      : ui.appState.diffScope() === "latest" && checkpoints().length === 0
+                      : ui.appState.diffScope() === "latest" && fullThreadDiffTurnCount() === null
                         ? "No thread checkpoints yet."
                         : "Working tree clean."}
                   </text>

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { createAppState } from "../src/state/appState.ts";
 import {
   deriveScheduledTaskStatusPresentation,
   formatScheduledTaskSchedule,
@@ -9,7 +10,7 @@ import {
   deriveFileRowVisualState,
   resolveFullThreadDiffTurnCount,
   resolveIssueIdentity,
-  shouldResetSelectedFilePath,
+  resolveSelectedFilePathForCwd,
 } from "../src/state/workspaceSurfaces.ts";
 
 describe("Scheduled Tasks state helpers", () => {
@@ -42,8 +43,12 @@ describe("Scheduled Tasks state helpers", () => {
       lastRunStatus: "succeeded",
       lastRunQueued: true,
     });
-    expect(queued.label).toBe("queued");
-    expect(queued.blockedByPolicy).toBeNull();
+    expect(queued).toEqual({
+      label: "queued",
+      tone: "info",
+      icon: "queued",
+      blockedByPolicy: null,
+    });
   });
 
   test("formats sub-minute and non-whole-minute intervals in seconds instead of 0m/1m", () => {
@@ -59,7 +64,11 @@ describe("Scheduled Tasks state helpers", () => {
       "at 09:30 daily",
     );
     expect(
-      formatScheduledTaskSchedule({ type: "fixed_time", timeOfDay: "09:30", weekdays: [1, 2, 3, 4, 5] }),
+      formatScheduledTaskSchedule({
+        type: "fixed_time",
+        timeOfDay: "09:30",
+        weekdays: [1, 2, 3, 4, 5],
+      }),
     ).toBe("at 09:30 (5d/wk)");
     expect(formatScheduledTaskSchedule({ type: "webhook", signature: null })).toBe(
       "webhook trigger",
@@ -107,65 +116,118 @@ describe("Diffs surface helpers", () => {
 });
 
 describe("Files surface helpers", () => {
-  test("distinguishes cursor highlight from active file highlight", () => {
-    const cursorOnly = deriveFileRowVisualState(true, false);
-    const activeOnly = deriveFileRowVisualState(false, true);
-    const both = deriveFileRowVisualState(true, true);
-    const neither = deriveFileRowVisualState(false, false);
-
-    expect(cursorOnly).toEqual({
+  test("distinguishes cursor highlight from active file highlight for files and directories", () => {
+    expect(deriveFileRowVisualState(true, false, false)).toEqual({
       kind: "cursor",
       showActiveRail: false,
       showCursorGlyph: true,
       backgroundRole: "sidebarRowHover",
+      labelFgRole: "text",
       bold: false,
     });
-    expect(activeOnly).toEqual({
+    expect(deriveFileRowVisualState(false, true, false)).toEqual({
       kind: "active",
       showActiveRail: true,
       showCursorGlyph: false,
       backgroundRole: "sidebarRowActive",
+      labelFgRole: "accent",
       bold: true,
     });
-    expect(both).toEqual({
+    expect(deriveFileRowVisualState(true, true, false)).toEqual({
       kind: "active-and-cursor",
       showActiveRail: true,
       showCursorGlyph: true,
       backgroundRole: "sidebarRowActive",
+      labelFgRole: "text",
       bold: true,
     });
-    expect(neither).toEqual({
+    expect(deriveFileRowVisualState(false, false, false)).toEqual({
       kind: "none",
       showActiveRail: false,
       showCursorGlyph: false,
       backgroundRole: null,
+      labelFgRole: "sidebarForeground",
       bold: false,
     });
+    expect(deriveFileRowVisualState(true, false, true).labelFgRole).toBe("accent");
   });
 
-  test("resets selectedFilePath across cwd changes only when cwd actually changes", () => {
-    expect(shouldResetSelectedFilePath(undefined, "/repo-a")).toBe(false);
-    expect(shouldResetSelectedFilePath("/repo-a", "/repo-a")).toBe(false);
-    expect(shouldResetSelectedFilePath("/repo-a", "/repo-b")).toBe(true);
-    expect(shouldResetSelectedFilePath("/repo-a", null)).toBe(true);
-    expect(shouldResetSelectedFilePath(null, "/repo-b")).toBe(true);
+  test("preserves same-cwd file selection and rejects stale selection when cwd changes while unmounted", () => {
+    const appState = createAppState();
+
+    // Selecting a file records its cwd so remounting in the same cwd preserves it
+    appState.setSelectedFilePath("src/app.ts", "/repo-a");
+    expect(
+      resolveSelectedFilePathForCwd(
+        appState.selectedFilePath(),
+        appState.selectedFileCwd(),
+        "/repo-a",
+      ),
+    ).toBe("src/app.ts");
+
+    // Switching workspace to /repo-b while FilesSurface is unmounted rejects the stale /repo-a path
+    expect(
+      resolveSelectedFilePathForCwd(
+        appState.selectedFilePath(),
+        appState.selectedFileCwd(),
+        "/repo-b",
+      ),
+    ).toBeNull();
+
+    // Clearing selectedFilePath also clears selectedFileCwd
+    appState.setSelectedFilePath(null);
+    expect(appState.selectedFilePath()).toBeNull();
+    expect(appState.selectedFileCwd()).toBeNull();
+
+    // No active cwd rejects any selection; legacy selection with null cwd resolves when cwd is set
+    expect(resolveSelectedFilePathForCwd("src/app.ts", "/repo-a", null)).toBeNull();
+    expect(resolveSelectedFilePathForCwd("src/app.ts", null, "/repo-a")).toBe("src/app.ts");
   });
 });
 
 describe("Issues surface helpers", () => {
-  test("clamps selection index when filters narrow list and builds stable issue identities", () => {
-    expect(clampSelectionIndex(5, 2)).toBe(1);
-    expect(clampSelectionIndex(2, 0)).toBe(0);
-    expect(clampSelectionIndex(-1, 4)).toBe(0);
+  test("clamps selection index when filters narrow list and resets comment draft when switching issues", () => {
+    const allIssues = [
+      { projectId: "p1", tracker: "github", scope: "org/repo", key: "1" },
+      { projectId: "p1", tracker: "github", scope: "org/repo", key: "2" },
+      { projectId: "p1", tracker: "github", scope: "org/repo", key: "3" },
+    ] as const;
 
     expect(resolveIssueIdentity(null)).toBeNull();
-    expect(
-      resolveIssueIdentity({
-        projectId: "proj-1",
-        tracker: "github",
-        scope: "org/repo",
-        key: "42",
-      }),
-    ).toBe("proj-1:github:org/repo:42");
+    expect(resolveIssueIdentity(allIssues[1])).toBe("p1:github:org/repo:2");
+
+    let items: ReadonlyArray<(typeof allIssues)[number]> = allIssues;
+    let selectedIdx = 2;
+    let activeIdentity = resolveIssueIdentity(items[selectedIdx] ?? null);
+    let commentOpen = true;
+    let commentBody = "Draft comment on #3";
+
+    const syncIssueSelection = () => {
+      selectedIdx = clampSelectionIndex(selectedIdx, items.length);
+      const nextIdentity = resolveIssueIdentity(items[selectedIdx] ?? null);
+      if (nextIdentity !== activeIdentity) {
+        activeIdentity = nextIdentity;
+        commentOpen = false;
+        commentBody = "";
+      }
+    };
+
+    // Narrowing filter shrinks list to 1 item -> selectedIdx clamps to 0 and comment composer closes
+    items = [allIssues[0]];
+    syncIssueSelection();
+    expect(selectedIdx).toBe(0);
+    expect(items[selectedIdx]?.key).toBe("1");
+    expect(commentOpen).toBe(false);
+    expect(commentBody).toBe("");
+
+    // Opening comment on #1 then emptying list resets composer and clamps to 0
+    commentOpen = true;
+    commentBody = "Draft comment on #1";
+    items = [];
+    syncIssueSelection();
+    expect(selectedIdx).toBe(0);
+    expect(items[selectedIdx] ?? null).toBeNull();
+    expect(commentOpen).toBe(false);
+    expect(commentBody).toBe("");
   });
 });

@@ -457,7 +457,16 @@ export function createAppState() {
   const [usageWindow, setUsageWindow] = createSignal<UsageWindow>("7d");
   const [selectedPrUrl, setSelectedPrUrl] = createSignal<string | null>(null);
   const [selectedIssueId, setSelectedIssueId] = createSignal<string | null>(null);
-  const [selectedFilePath, setSelectedFilePath] = createSignal<string | null>(null);
+  const [selectedFilePath, setSelectedFilePathRaw] = createSignal<string | null>(null);
+  const [selectedFileCwd, setSelectedFileCwd] = createSignal<string | null>(null);
+  const setSelectedFilePath = (path: string | null, cwd?: string | null) => {
+    setSelectedFilePathRaw(path);
+    if (path === null) {
+      setSelectedFileCwd(null);
+    } else if (cwd !== undefined) {
+      setSelectedFileCwd(cwd);
+    }
+  };
   const [diffScope, setDiffScope] = createSignal<"branch" | "unstaged" | "latest">("branch");
   const [referenceHintsBySurface, setReferenceHintsBySurface] = createSignal<
     ReadonlyMap<SurfaceKind, ActiveReferenceHint>
@@ -836,6 +845,7 @@ export function createAppState() {
     selectedIssueId,
     setSelectedIssueId,
     selectedFilePath,
+    selectedFileCwd,
     setSelectedFilePath,
     diffScope,
     setDiffScope,

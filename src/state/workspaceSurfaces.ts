@@ -23,12 +23,14 @@ export interface FileRowVisualState {
   readonly showActiveRail: boolean;
   readonly showCursorGlyph: boolean;
   readonly backgroundRole: "sidebarRowActive" | "sidebarRowHover" | null;
+  readonly labelFgRole: "accent" | "text" | "sidebarForeground";
   readonly bold: boolean;
 }
 
 export function deriveFileRowVisualState(
   isCursor: boolean,
   isActiveFile: boolean,
+  isDirectory = false,
 ): FileRowVisualState {
   if (isCursor && isActiveFile) {
     return {
@@ -36,6 +38,7 @@ export function deriveFileRowVisualState(
       showActiveRail: true,
       showCursorGlyph: true,
       backgroundRole: "sidebarRowActive",
+      labelFgRole: isDirectory ? "accent" : "text",
       bold: true,
     };
   }
@@ -45,6 +48,7 @@ export function deriveFileRowVisualState(
       showActiveRail: true,
       showCursorGlyph: false,
       backgroundRole: "sidebarRowActive",
+      labelFgRole: "accent",
       bold: true,
     };
   }
@@ -54,6 +58,7 @@ export function deriveFileRowVisualState(
       showActiveRail: false,
       showCursorGlyph: true,
       backgroundRole: "sidebarRowHover",
+      labelFgRole: isDirectory ? "accent" : "text",
       bold: false,
     };
   }
@@ -62,15 +67,19 @@ export function deriveFileRowVisualState(
     showActiveRail: false,
     showCursorGlyph: false,
     backgroundRole: null,
+    labelFgRole: isDirectory ? "accent" : "sidebarForeground",
     bold: false,
   };
 }
 
-export function shouldResetSelectedFilePath(
-  prevCwd: string | null | undefined,
-  nextCwd: string | null,
-): boolean {
-  return prevCwd !== undefined && prevCwd !== nextCwd;
+export function resolveSelectedFilePathForCwd(
+  selectedPath: string | null,
+  selectedCwd: string | null,
+  currentCwd: string | null,
+): string | null {
+  if (!selectedPath || !currentCwd) return null;
+  if (selectedCwd !== null && selectedCwd !== currentCwd) return null;
+  return selectedPath;
 }
 
 // ---------------------------------------------------------------------------
