@@ -34,8 +34,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           token: ${{ steps.app-token.outputs.token }}
-          submodules: recursive
           fetch-depth: 0
+      - name: Shallow checkout vendor/t3code submodule
+        run: git -c protocol.version=2 submodule update --init --force --depth=1 -- vendor/t3code
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
