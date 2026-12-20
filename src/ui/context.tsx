@@ -47,7 +47,7 @@ import {
   type TuiKeyContext,
   type TuiKeyContextInput,
 } from "../state/keybindings.ts";
-import { filterListedThreads } from "../state/threadVisibility.ts";
+import { filterListedThreads, stepListedThread } from "../state/threadVisibility.ts";
 import {
   buildSyntaxStyleForRenderer,
   resolveTuiTheme,
@@ -1568,12 +1568,8 @@ export const T3UiProvider: ParentComponent<{
       }
       case "thread.previous":
       case "thread.next": {
-        const list = listedThreads();
-        if (list.length === 0) return;
-        const cur = appState.activeThread();
-        const idx = cur ? list.findIndex((t) => t.thread.id === cur.threadId) : 0;
         const delta = command === "thread.next" ? 1 : -1;
-        const next = list[(idx + delta + list.length) % list.length];
+        const next = stepListedThread(listedThreads(), appState.activeThread(), delta, allThreads());
         if (next) appState.selectThread(next.environmentId, next.thread.id);
         return;
       }

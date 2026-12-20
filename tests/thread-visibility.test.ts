@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProjectId,
+  ThreadId,
+  type OrchestrationV2ThreadHandoff,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import type net from "node:net";
@@ -11,6 +16,7 @@ import { createAppState } from "../src/state/appState.ts";
 import {
   filterListedThreads,
   resolveListedAncestorRef,
+  stepListedThread,
   type ListedThreadCandidate,
 } from "../src/state/threadVisibility.ts";
 import { mountSurface } from "../src/ui/mountSurface.tsx";
@@ -18,11 +24,27 @@ import { mountSurface } from "../src/ui/mountSurface.tsx";
 const ENV_LOCAL = EnvironmentId.make("env-local");
 const ENV_REMOTE = EnvironmentId.make("env-remote");
 const ENV_OFFLINE = EnvironmentId.make("env-offline");
+const PROJ_LOCAL = ProjectId.make("proj-local");
+const PROJ_REMOTE = ProjectId.make("proj-remote");
+
+function departedHandoff(
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+): OrchestrationV2ThreadHandoff {
+  return {
+    state: "departed",
+    handoffId: "handoff-1",
+    environmentId,
+    label: "Remote",
+    threadId,
+  };
+}
 
 function makeCandidate(
   id: string,
   opts: {
     environmentId?: EnvironmentId;
+    projectId?: ProjectId;
     parentThreadId?: ThreadId | null;
     relationshipToParent?: "fork" | "subagent" | null;
     rootThreadId?: ThreadId;
@@ -30,10 +52,7 @@ function makeCandidate(
     workflowStep?: boolean;
     omitLineage?: boolean;
     delegatedFrom?: { environmentId: EnvironmentId; threadId: ThreadId; title?: string } | null;
-    handoff?:
-      | { state: "departed"; environmentId: EnvironmentId; threadId: ThreadId }
-      | { state: "arrived"; environmentId: EnvironmentId; threadId: ThreadId }
-      | null;
+    handoff?: OrchestrationV2ThreadHandoff | null;
     archivedAt?: DateTime.Utc | null;
     deletedAt?: DateTime.Utc | null;
   } = {},
@@ -43,6 +62,7 @@ function makeCandidate(
     environmentId: opts.environmentId ?? ENV_LOCAL,
     thread: {
       id: threadId,
+      projectId: opts.projectId ?? PROJ_LOCAL,
       deletedAt: opts.deletedAt ?? null,
       archivedAt: opts.archivedAt ?? null,
       ...(opts.omitLineage
@@ -64,7 +84,7 @@ function makeCandidate(
                 : { ...opts.delegatedFrom, title: opts.delegatedFrom.title ?? "Parent" },
           }
         : {}),
-      ...(opts.handoff !== undefined ? { handoff: opts.handoff as never } : {}),
+      ...(opts.handoff !== undefined ? { handoff: opts.handoff } : {}),
     },
   };
 }
@@ -155,34 +175,49 @@ describe("filterListedThreads", () => {
     ]);
   });
 
-  test("excludes departed handoff copies only when their continuation is also listed", () => {
+  test("excludes departed handoff copies only when their continuation is also listed in the active scope", () => {
     const destId = ThreadId.make("dest");
     const missingDestId = ThreadId.make("missing-dest");
 
     const threads = [
       makeCandidate("departed-with-dest", {
         environmentId: ENV_LOCAL,
-        handoff: { state: "departed", environmentId: ENV_REMOTE, threadId: destId },
+        projectId: PROJ_LOCAL,
+        handoff: departedHandoff(ENV_REMOTE, destId),
       }),
-      makeCandidate("dest", { environmentId: ENV_REMOTE }),
+      makeCandidate("dest", { environmentId: ENV_REMOTE, projectId: PROJ_REMOTE }),
       makeCandidate("departed-without-dest", {
         environmentId: ENV_LOCAL,
-        handoff: { state: "departed", environmentId: ENV_OFFLINE, threadId: missingDestId },
+        projectId: PROJ_LOCAL,
+        handoff: departedHandoff(ENV_OFFLINE, missingDestId),
       }),
     ];
 
+    // Unscoped: continuation is listed, so source departed copy is hidden
     expect(filterListedThreads(threads).map((t) => t.thread.id)).toEqual([
       destId,
       ThreadId.make("departed-without-dest"),
     ]);
+
+    // Scoped to source environment: continuation is out of scope, so source copy stays visible
+    expect(
+      filterListedThreads(threads, { environmentId: ENV_LOCAL }).map((t) => t.thread.id),
+    ).toEqual([ThreadId.make("departed-with-dest"), ThreadId.make("departed-without-dest")]);
+
+    // Scoped to source project: continuation is in another project, so source copy stays visible
+    expect(
+      filterListedThreads(threads, { projectId: PROJ_LOCAL }).map((t) => t.thread.id),
+    ).toEqual([ThreadId.make("departed-with-dest"), ThreadId.make("departed-without-dest")]);
   });
 });
 
 describe("resolveListedAncestorRef", () => {
-  test("walks nested subagents and cross-environment delegated chains back to the listed parent", () => {
+  test("walks nested subagents, cross-environment delegated chains, and departed handoffs in scope", () => {
     const rootId = ThreadId.make("root");
     const subId = ThreadId.make("sub");
     const remoteChildId = ThreadId.make("remote-child");
+    const destId = ThreadId.make("dest");
+    const departedId = ThreadId.make("departed");
 
     const threads = [
       makeCandidate("root", { environmentId: ENV_LOCAL }),
@@ -196,6 +231,12 @@ describe("resolveListedAncestorRef", () => {
         environmentId: ENV_REMOTE,
         delegatedFrom: { environmentId: ENV_LOCAL, threadId: subId },
       }),
+      makeCandidate("departed", {
+        environmentId: ENV_LOCAL,
+        projectId: PROJ_LOCAL,
+        handoff: departedHandoff(ENV_REMOTE, destId),
+      }),
+      makeCandidate("dest", { environmentId: ENV_REMOTE, projectId: PROJ_REMOTE }),
     ];
 
     expect(resolveListedAncestorRef({ environmentId: ENV_LOCAL, threadId: rootId }, threads)).toEqual({
@@ -211,6 +252,23 @@ describe("resolveListedAncestorRef", () => {
     ).toEqual({
       environmentId: ENV_LOCAL,
       threadId: rootId,
+    });
+    expect(
+      resolveListedAncestorRef({ environmentId: ENV_LOCAL, threadId: departedId }, threads),
+    ).toEqual({
+      environmentId: ENV_REMOTE,
+      threadId: destId,
+    });
+    // When scoped to ENV_LOCAL, the continuation on ENV_REMOTE is out of scope so departed stays self
+    expect(
+      resolveListedAncestorRef(
+        { environmentId: ENV_LOCAL, threadId: departedId },
+        threads,
+        { environmentId: ENV_LOCAL },
+      ),
+    ).toEqual({
+      environmentId: ENV_LOCAL,
+      threadId: departedId,
     });
   });
 
@@ -237,30 +295,104 @@ describe("resolveListedAncestorRef", () => {
   });
 });
 
+describe("stepListedThread", () => {
+  test("advances relative to a subagent's listed ancestor and wraps cleanly for orphaned threads", () => {
+    const t1 = ThreadId.make("t-1");
+    const t2 = ThreadId.make("t-2");
+    const t3 = ThreadId.make("t-3");
+    const sub2 = ThreadId.make("sub-2");
+    const orphanSub = ThreadId.make("orphan-sub");
+
+    const all = [
+      makeCandidate("t-1", { environmentId: ENV_LOCAL }),
+      makeCandidate("t-2", { environmentId: ENV_LOCAL }),
+      makeCandidate("t-3", { environmentId: ENV_LOCAL }),
+      makeCandidate("sub-2", {
+        environmentId: ENV_LOCAL,
+        parentThreadId: t2,
+        relationshipToParent: "subagent",
+        rootThreadId: t2,
+      }),
+      makeCandidate("orphan-sub", {
+        environmentId: ENV_LOCAL,
+        parentThreadId: ThreadId.make("missing"),
+        relationshipToParent: "subagent",
+        rootThreadId: orphanSub,
+      }),
+    ];
+    const listed = filterListedThreads(all);
+
+    // Stepping from sub-2 resolves to t-2 (index 1) -> next is t-3, previous is t-1
+    expect(
+      stepListedThread(listed, { environmentId: ENV_LOCAL, threadId: sub2 }, 1, all)?.thread.id,
+    ).toBe(t3);
+    expect(
+      stepListedThread(listed, { environmentId: ENV_LOCAL, threadId: sub2 }, -1, all)?.thread.id,
+    ).toBe(t1);
+
+    // Stepping from an orphaned unlisted thread picks first on next and last on previous (never skips last)
+    expect(
+      stepListedThread(listed, { environmentId: ENV_LOCAL, threadId: orphanSub }, 1, all)?.thread.id,
+    ).toBe(t1);
+    expect(
+      stepListedThread(listed, { environmentId: ENV_LOCAL, threadId: orphanSub }, -1, all)?.thread.id,
+    ).toBe(t3);
+  });
+
+  test("distinguishes identical thread IDs across different environments", () => {
+    const sharedId = ThreadId.make("shared");
+    const localNext = ThreadId.make("local-next");
+    const remoteNext = ThreadId.make("remote-next");
+
+    const listed = [
+      makeCandidate("shared", { environmentId: ENV_LOCAL }),
+      makeCandidate("local-next", { environmentId: ENV_LOCAL }),
+      makeCandidate("shared", { environmentId: ENV_REMOTE }),
+      makeCandidate("remote-next", { environmentId: ENV_REMOTE }),
+    ];
+
+    const stepped = stepListedThread(
+      listed,
+      { environmentId: ENV_REMOTE, threadId: sharedId },
+      1,
+      listed,
+    );
+    expect(stepped?.environmentId).toBe(ENV_REMOTE);
+    expect(stepped?.thread.id).toBe(remoteNext);
+    expect(stepped?.thread.id).not.toBe(localNext);
+  });
+});
+
 describe("SidebarSurface subagent filtering", () => {
   test("hides subagent, side-chat, workflow-step, and delegated child threads from the main sidebar and auto-select", async () => {
     const registry = AtomRegistry.make();
-    const env = EnvironmentId.make("env-macbook");
-    const proj = ProjectId.make("proj-t3pane");
+    const envMac = EnvironmentId.make("env-macbook");
+    const envLinux = EnvironmentId.make("env-linux");
+    const projLocal = ProjectId.make("proj-t3pane");
+    const projRemote = ProjectId.make("proj-worker");
     const now = DateTime.nowUnsafe();
     const parentId = ThreadId.make("t-parent");
+    const destId = ThreadId.make("t-handoff-dest");
 
     const catalogAtom = Atom.make({
       isReady: true,
-      entries: new Map([[env, { enabled: true, target: { environmentId: env, label: "MacBook" } }]]),
+      entries: new Map([
+        [envMac, { enabled: true, target: { environmentId: envMac, label: "MacBook" } }],
+        [envLinux, { enabled: true, target: { environmentId: envLinux, label: "LinuxRig" } }],
+      ]),
     });
 
     const snapshotsAtom = Atom.make(
       new Map([
         [
-          env,
+          envMac,
           {
-            projects: [{ id: proj, title: "t3pane", workspaceRoot: "/repo", scripts: [] }],
+            projects: [{ id: projLocal, title: "t3pane", workspaceRoot: "/repo", scripts: [] }],
             threads: [
               // Subagent listed FIRST in snapshot to ensure startup auto-select skips it
               {
                 id: ThreadId.make("t-sub-spec"),
-                projectId: proj,
+                projectId: projLocal,
                 title: "Review #27 Spec (C1)",
                 status: "running",
                 activeRunId: "run-sub-1",
@@ -275,7 +407,7 @@ describe("SidebarSurface subagent filtering", () => {
               },
               {
                 id: ThreadId.make("t-sub-standards"),
-                projectId: proj,
+                projectId: projLocal,
                 title: "Standards review (Cycle 1)",
                 status: "running",
                 activeRunId: "run-sub-2",
@@ -290,7 +422,7 @@ describe("SidebarSurface subagent filtering", () => {
               },
               {
                 id: ThreadId.make("t-side-chat"),
-                projectId: proj,
+                projectId: projLocal,
                 title: "Side chat scratchpad",
                 status: "idle",
                 lineage: {
@@ -305,7 +437,7 @@ describe("SidebarSurface subagent filtering", () => {
               },
               {
                 id: ThreadId.make("t-workflow-step"),
-                projectId: proj,
+                projectId: projLocal,
                 title: "Workflow agent step",
                 status: "running",
                 activeRunId: "run-wf",
@@ -321,7 +453,7 @@ describe("SidebarSurface subagent filtering", () => {
               },
               {
                 id: parentId,
-                projectId: proj,
+                projectId: projLocal,
                 title: "Bug hunting with Tear models",
                 status: "running",
                 activeRunId: "run-parent",
@@ -336,13 +468,70 @@ describe("SidebarSurface subagent filtering", () => {
               },
               {
                 id: ThreadId.make("t-fork"),
-                projectId: proj,
+                projectId: projLocal,
                 title: "Forked exploration",
                 status: "idle",
                 lineage: {
                   parentThreadId: parentId,
                   relationshipToParent: "fork",
                   rootThreadId: parentId,
+                },
+                updatedAt: now,
+                createdAt: now,
+                pullRequests: [],
+              },
+              {
+                id: ThreadId.make("t-handoff-src"),
+                projectId: projLocal,
+                title: "Moved thread copy",
+                status: "idle",
+                handoff: departedHandoff(envLinux, destId),
+                lineage: {
+                  parentThreadId: null,
+                  relationshipToParent: null,
+                  rootThreadId: ThreadId.make("t-handoff-src"),
+                },
+                updatedAt: now,
+                createdAt: now,
+                pullRequests: [],
+              },
+            ],
+          },
+        ],
+        [
+          envLinux,
+          {
+            projects: [{ id: projRemote, title: "worker", workspaceRoot: "/worker", scripts: [] }],
+            threads: [
+              {
+                id: ThreadId.make("t-remote-delegated"),
+                projectId: projRemote,
+                title: "Remote delegated review",
+                status: "running",
+                activeRunId: "run-remote-sub",
+                delegatedFrom: {
+                  environmentId: envMac,
+                  threadId: parentId,
+                  title: "Bug hunting with Tear models",
+                },
+                lineage: {
+                  parentThreadId: null,
+                  relationshipToParent: null,
+                  rootThreadId: ThreadId.make("t-remote-delegated"),
+                },
+                updatedAt: now,
+                createdAt: now,
+                pullRequests: [],
+              },
+              {
+                id: destId,
+                projectId: projRemote,
+                title: "Moved thread continuation",
+                status: "idle",
+                lineage: {
+                  parentThreadId: null,
+                  relationshipToParent: null,
+                  rootThreadId: destId,
                 },
                 updatedAt: now,
                 createdAt: now,
@@ -398,7 +587,7 @@ describe("SidebarSurface subagent filtering", () => {
     const tty = await createSocketRenderer(fakeSocket, {
       surfaceId: "sidebar",
       cols: 44,
-      rows: 26,
+      rows: 28,
       pid: process.pid,
       env: {},
     });
@@ -427,22 +616,36 @@ describe("SidebarSurface subagent filtering", () => {
       await Bun.sleep(50);
 
       // Auto-select must pick the listed parent thread, not the subagent first in the snapshot
-      expect(appState.activeThread()).toEqual({ environmentId: env, threadId: parentId });
+      expect(appState.activeThread()).toEqual({ environmentId: envMac, threadId: parentId });
 
       const rendered = dumpRenderer(tty.renderer);
       expect(rendered).toContain("Bug hunting with Tear models");
       expect(rendered).toContain("Forked exploration");
+      expect(rendered).toContain("Moved thread continuation");
       expect(rendered).not.toContain("Review #27 Spec");
       expect(rendered).not.toContain("Standards review");
       expect(rendered).not.toContain("Side chat scratchpad");
       expect(rendered).not.toContain("Workflow agent step");
+      expect(rendered).not.toContain("Remote delegated review");
+      expect(rendered).not.toContain("Moved thread copy");
 
-      // Working shelf header count must reflect only listed working threads (1), not subagents
+      // Working shelf header count must reflect only listed working threads (1), not subagents/delegated
       const workingHeader = rendered
         .split("\n")
         .find((line) => line.includes("Working") && !line.includes("t3pane"));
       expect(workingHeader).toBeDefined();
       expect(workingHeader).toMatch(/Working\s+1\b/);
+
+      // Scoping to MacBook brings back the departed source copy since its Linux continuation is out of scope
+      appState.setSelectedEnvFilter(envMac);
+      await Bun.sleep(100);
+      tty.renderer.requestRender();
+      await Bun.sleep(50);
+
+      const macOnly = dumpRenderer(tty.renderer);
+      expect(macOnly).toContain("Moved thread copy");
+      expect(macOnly).not.toContain("Moved thread continuation");
+      expect(macOnly).not.toContain("Remote delegated review");
     } finally {
       await tty.destroy();
       await stubRuntime.dispose();
