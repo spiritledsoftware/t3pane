@@ -1,5 +1,6 @@
 import { useRenderer, useTerminalDimensions } from "@opentui/solid";
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   CommandId,
@@ -12,6 +13,7 @@ import {
   type OrchestrationV2ThreadShell,
   type ProjectId,
   type RuntimeMode,
+  type ScopedThreadRef,
   type ServerConfig,
 } from "@t3tools/contracts";
 import type { ThemeDefinition } from "@t3tools/shared/themePalettes";
@@ -60,6 +62,10 @@ import {
 } from "../state/newThreadDefaults.ts";
 import { filterListedThreads, stepListedThread } from "../state/threadVisibility.ts";
 import {
+  computeNextSnoozeWakeDelayMs,
+  resolveArchiveActionState,
+  resolveNextSnoozeWakeAt,
+  resolveSnoozeActionState,
   resolveThreadPullRequestSummary,
   sortListedThreadsForSidebar,
 } from "../state/sidebarThreads.ts";
@@ -176,10 +182,19 @@ export interface T3UiContextValue extends SurfaceManagerContext {
   readonly allProjects: Accessor<ReadonlyArray<ScopedProject>>;
   readonly allThreads: Accessor<ReadonlyArray<ScopedThread>>;
   readonly threadStatusContext: Accessor<ThreadStatusContext>;
+  readonly snoozeWakeClock: Accessor<number>;
   readonly resolveThreadBadge: (
     scoped: Pick<ScopedThread, "environmentId" | "thread">,
   ) => ThreadStatusBadge;
   readonly listedThreads: Accessor<ReadonlyArray<ScopedThread>>;
+  readonly setSidebarJumpTargets: (targets: ReadonlyArray<ScopedThreadRef> | null) => void;
+  readonly snoozeThread: (
+    presented: EnvironmentThreadShell,
+    durationMs: number,
+    toastLabel: string,
+  ) => boolean;
+  readonly unsnoozeThread: (presented: EnvironmentThreadShell) => void;
+  readonly archiveThread: (presented: EnvironmentThreadShell) => boolean;
   readonly activeThreadShell: Accessor<ScopedThread | null>;
   readonly activeProject: Accessor<ScopedProject | null>;
   readonly resolvedModelSelection: Accessor<ModelSelection>;
@@ -315,20 +330,88 @@ export const T3UiProvider: ParentComponent<{
     buildThreadStatusContext(allThreads()),
   );
 
+  // Hoisted one-shot snooze wake clock shared across SidebarSurface, DetailsSurface, OverlaySurface,
+  // listedThreads, and thread.jump.1..9. Uses `{ equals: false }` so an early-firing setTimeout
+  // within the same millisecond still re-evaluates and never stalls.
+  const [snoozeWakeClock, setSnoozeWakeClock] = createSignal(Date.now(), { equals: false });
+  const nextSnoozeWakeAt = createMemo(() =>
+    resolveNextSnoozeWakeAt(filterListedThreads(allThreads()), {
+      context: threadStatusContext(),
+      nowMs: snoozeWakeClock(),
+    }),
+  );
+  createEffect(() => {
+    const delay = computeNextSnoozeWakeDelayMs(nextSnoozeWakeAt(), snoozeWakeClock());
+    if (delay === null) return;
+    const timer = setTimeout(() => {
+      setSnoozeWakeClock(Date.now());
+    }, delay);
+    onCleanup(() => clearTimeout(timer));
+  });
+
   const resolveThreadBadge = (
     scoped: Pick<ScopedThread, "environmentId" | "thread">,
   ): ThreadStatusBadge =>
     resolveThreadStatusBadge(scoped.thread, icons(), {
       environmentId: scoped.environmentId,
       context: threadStatusContext(),
+      nowMs: snoozeWakeClock(),
     });
 
   const listedThreads = createMemo<ReadonlyArray<ScopedThread>>(() =>
     sortListedThreadsForSidebar(filterListedThreads(allThreads()), {
       context: threadStatusContext(),
+      nowMs: snoozeWakeClock(),
       boringSidebar: appState.preferences().boringSidebar,
     }),
   );
+
+  const [sidebarJumpTargets, setSidebarJumpTargets] =
+    createSignal<ReadonlyArray<ScopedThreadRef> | null>(null);
+
+  const snoozeThread = (
+    presented: EnvironmentThreadShell,
+    durationMs: number,
+    toastLabel: string,
+  ): boolean => {
+    const nowMs = Date.now();
+    const state = resolveSnoozeActionState(presented, nowMs);
+    if (!state.canSnooze) {
+      appState.pushToast(state.blockedReason, "warning");
+      return false;
+    }
+    void runAtomCommand(runtime.registry, runtime.atoms.threadCommands.snooze, {
+      environmentId: presented.environmentId,
+      input: {
+        threadId: presented.id,
+        snoozedUntil: new Date(nowMs + durationMs).toISOString(),
+      },
+    });
+    appState.pushToast(toastLabel, "info");
+    return true;
+  };
+
+  const unsnoozeThread = (presented: EnvironmentThreadShell): void => {
+    void runAtomCommand(runtime.registry, runtime.atoms.threadCommands.unsnooze, {
+      environmentId: presented.environmentId,
+      input: { threadId: presented.id, reason: "user" },
+    });
+    appState.pushToast("Thread woken", "info");
+  };
+
+  const archiveThread = (presented: EnvironmentThreadShell): boolean => {
+    const state = resolveArchiveActionState(presented);
+    if (!state.canArchive) {
+      appState.pushToast(state.blockedReason, "warning");
+      return false;
+    }
+    void runAtomCommand(runtime.registry, runtime.atoms.threadCommands.archive, {
+      environmentId: presented.environmentId,
+      input: { threadId: presented.id },
+    });
+    appState.pushToast("Archived thread", "info");
+    return true;
+  };
 
   // Auto-select first environment and first active listed thread across all connected environments
   createEffect(() => {
@@ -1003,6 +1086,14 @@ export const T3UiProvider: ParentComponent<{
   const activeFocusedReferenceHint = () =>
     appState.getSurfaceReferenceHint(currentFocusedSurfaceKind());
 
+  const resolveActiveThreadCurrentPr = (scoped: ScopedThread) =>
+    resolveThreadPullRequestSummary(
+      presentThreadForStatus(scoped.thread, {
+        environmentId: scoped.environmentId,
+        context: threadStatusContext(),
+      }),
+    ).current;
+
   const stepEffort = (delta: 1 | -1) => {
     const active = activeThreadShell();
     const targetEnvId =
@@ -1074,9 +1165,18 @@ export const T3UiProvider: ParentComponent<{
 
     if (command.startsWith("thread.jump.")) {
       const idx = Number(command.slice("thread.jump.".length)) - 1;
-      const target = listedThreads()[idx];
+      const targets = sidebarJumpTargets();
+      const target =
+        targets !== null
+          ? targets[idx]
+          : (() => {
+              const entry = listedThreads()[idx];
+              return entry
+                ? { environmentId: entry.environmentId, threadId: entry.thread.id }
+                : undefined;
+            })();
       if (target) {
-        appState.selectThread(target.environmentId, target.thread.id);
+        appState.selectThread(target.environmentId, target.threadId);
       } else {
         appState.pushToast(`No thread at position #${idx + 1}`, "info");
       }
@@ -1538,12 +1638,7 @@ export const T3UiProvider: ParentComponent<{
           appState.pushToast("No active reference to copy", "info");
           return;
         }
-        const currentPr = resolveThreadPullRequestSummary(
-          presentThreadForStatus(t.thread, {
-            environmentId: t.environmentId,
-            context: threadStatusContext(),
-          }),
-        ).current;
+        const currentPr = resolveActiveThreadCurrentPr(t);
         if (currentPr?.url) {
           copyToClipboard(currentPr.url, "Copied linked PR URL");
           return;
@@ -1558,14 +1653,7 @@ export const T3UiProvider: ParentComponent<{
           return;
         }
         const t = activeThreadShell();
-        const currentPr = t
-          ? resolveThreadPullRequestSummary(
-              presentThreadForStatus(t.thread, {
-                environmentId: t.environmentId,
-                context: threadStatusContext(),
-              }),
-            ).current
-          : null;
+        const currentPr = t ? resolveActiveThreadCurrentPr(t) : null;
         if (currentPr?.number) {
           copyToClipboard(`#${currentPr.number}`, `Copied #${currentPr.number}`);
           return;
@@ -1884,8 +1972,13 @@ export const T3UiProvider: ParentComponent<{
     allProjects,
     allThreads,
     threadStatusContext,
+    snoozeWakeClock,
     resolveThreadBadge,
     listedThreads,
+    setSidebarJumpTargets,
+    snoozeThread,
+    unsnoozeThread,
+    archiveThread,
     activeThreadShell,
     activeProject,
     resolvedModelSelection,

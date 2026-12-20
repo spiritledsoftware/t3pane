@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { threadGroupCollapsed } from "@t3tools/client-runtime/state/thread-groups";
 import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
 import {
   EnvironmentId,
@@ -11,6 +12,7 @@ import {
   type ThreadPullRequestLink,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import type net from "node:net";
 import { createSocketRenderer } from "../src/daemon/virtualTty.ts";
@@ -21,25 +23,35 @@ import { createAppState } from "../src/state/appState.ts";
 import {
   MAX_TIMER_DELAY_MS,
   computeNextSnoozeWakeDelayMs,
+  pageSettledThreads,
   partitionSidebarThreads,
+  presentSidebarThreads,
   resolveArchiveActionState,
   resolveNextSnoozeWakeAt,
   resolveSidebarRowTimeDescriptor,
   resolveSnoozeActionState,
   resolveThreadPullRequestSummary,
-  sortBoringFolderThreads,
   sortListedThreadsForSidebar,
+  toggleSidebarGroupCollapsed,
 } from "../src/state/sidebarThreads.ts";
 import {
   buildThreadStatusContext,
   presentThreadForStatus,
   resolveThreadStatusKind,
 } from "../src/state/threadStatus.ts";
-import { formatRelativeTime } from "../src/ui/context.tsx";
+import { formatRelativeTime, T3UiProvider, useT3Ui, type T3UiContextValue } from "../src/ui/context.tsx";
 import { mountSurface } from "../src/ui/mountSurface.tsx";
+import { SidebarSurface } from "../src/ui/surfaces/SidebarSurface.tsx";
+import { render } from "@opentui/solid";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createComponent } from "solid-js";
 
 const ENV_LOCAL = EnvironmentId.make("env-local");
+const ENV_REMOTE = EnvironmentId.make("env-remote");
 const PROJ_1 = ProjectId.make("proj-1");
+const PROJ_2 = ProjectId.make("proj-2");
 const NOW_ISO = "2026-12-20T12:00:00.000Z";
 const NOW_MS = Date.parse(NOW_ISO);
 
@@ -141,6 +153,59 @@ function dumpRenderer(renderer: {
     .getSpanLines()
     .map((line) => line.spans.map((s) => s.text).join(""))
     .join("\n");
+}
+
+function createStubRuntime(
+  registry: AtomRegistry.AtomRegistry,
+  threads: ReadonlyArray<OrchestrationV2ThreadShell>,
+  projects: ReadonlyArray<{ id: ProjectId; title: string; workspaceRoot: string; scripts: [] }> = [
+    { id: PROJ_1, title: "t3pane", workspaceRoot: "/repo", scripts: [] },
+  ],
+  recordedCommands?: Array<{ kind: string; input: unknown }>,
+): T3ClientRuntime {
+  const catalogAtom = Atom.make({
+    isReady: true,
+    entries: new Map([
+      [ENV_LOCAL, { enabled: true, target: { environmentId: ENV_LOCAL, label: "Local" } }],
+    ]),
+  });
+  const snapshotsAtom = Atom.make(new Map([[ENV_LOCAL, { projects, threads }]]));
+  const makeCmd = (kind: string) => ({
+    run: (_reg: unknown, arg: { input: unknown }) =>
+      Effect.sync(() => {
+        recordedCommands?.push({ kind, input: arg.input });
+      }),
+  });
+  return {
+    discovered: null,
+    hasAuth: false,
+    registry,
+    atoms: {
+      catalog: { catalogValueAtom: catalogAtom },
+      allShellSnapshotsAtom: snapshotsAtom,
+      allServerConfigsAtom: Atom.make(new Map()),
+      server: { configValueAtom: () => Atom.make(null) },
+      shell: { stateValueAtom: () => Atom.make(null) },
+      vcs: { status: () => Atom.make({ _tag: "Initial" }) },
+      threadCommands: {
+        snooze: makeCmd("snooze"),
+        unsnooze: makeCmd("unsnooze"),
+        archive: makeCmd("archive"),
+      },
+      threadDetails: {
+        threadAtom: () => Atom.make(null),
+        isolatedTimelineVisibleTurnItemsAtom: () => Atom.make([]),
+        pendingRequestsAtom: () => Atom.make(null),
+        queueWorkflowAtom: () => Atom.make(null),
+        checkpointSummariesAtom: () => Atom.make([]),
+        turnSubagentsAtom: () => Atom.make(null),
+      },
+    },
+    notifyWakeup() {},
+    async dispose() {
+      await registry.dispose();
+    },
+  } as unknown as T3ClientRuntime;
 }
 
 describe("sidebar shelf sorting & listedThreads parity", () => {
@@ -262,7 +327,6 @@ describe("sidebar shelf sorting & listedThreads parity", () => {
     ]);
     expect(part.nextSnoozeWakeAt).toBe("2026-12-20T12:30:00.000Z");
 
-    // listedThreads order matches Pinned -> Active -> Working -> Snoozed -> Settled
     expect(sortListedThreadsForSidebar(entries, { nowMs: NOW_MS }).map((e) => e.thread.id)).toEqual(
       [
         ThreadId.make("pin-a"),
@@ -279,8 +343,21 @@ describe("sidebar shelf sorting & listedThreads parity", () => {
     );
   });
 
-  test("sorts boring-mode project folders by send time (sortWorkingThreadsBySend)", () => {
+  test("boring mode keeps Pinned (with placePinnedGroups), Snoozed, and Settled shelves while sorting Active by send", () => {
+    const group = { id: "grp-pin", name: "Core" };
     const entries = [
+      {
+        environmentId: ENV_LOCAL,
+        thread: makeThread("pin-1", {
+          group,
+          pinnedAt: DateTime.makeUnsafe("2026-12-20T10:00:00.000Z"),
+          pinOrderKey: "a",
+        }),
+      },
+      {
+        environmentId: ENV_LOCAL,
+        thread: makeThread("pin-sibling", { group, pinnedAt: null }),
+      },
       {
         environmentId: ENV_LOCAL,
         thread: makeThread("older-send", {
@@ -291,15 +368,42 @@ describe("sidebar shelf sorting & listedThreads parity", () => {
       {
         environmentId: ENV_LOCAL,
         thread: makeThread("newer-send", {
+          status: "running",
+          activeRunId: RunId.make("run-newer"),
+          activityRunStatus: "running",
           latestRunRequestedAt: DateTime.makeUnsafe("2026-12-20T11:45:00.000Z"),
-          updatedAt: DateTime.makeUnsafe("2026-12-20T11:45:00.000Z"),
+          latestRunCompletedAt: null,
+        }),
+      },
+      {
+        environmentId: ENV_LOCAL,
+        thread: makeThread("snoozed-1", {
+          snoozedAt: DateTime.makeUnsafe("2026-12-20T11:00:00.000Z"),
+          snoozedUntil: DateTime.makeUnsafe("2026-12-20T13:00:00.000Z"),
+        }),
+      },
+      {
+        environmentId: ENV_LOCAL,
+        thread: makeThread("settled-1", {
+          settledOverride: "settled",
+          settledAt: DateTime.makeUnsafe("2026-12-20T10:30:00.000Z"),
         }),
       },
     ];
-    expect(sortBoringFolderThreads(entries).map((e) => e.item.thread.id)).toEqual([
+
+    const part = partitionSidebarThreads(entries, { nowMs: NOW_MS, boringSidebar: true });
+    expect(part.pinned.map((e) => e.item.thread.id)).toEqual([
+      ThreadId.make("pin-1"),
+      ThreadId.make("pin-sibling"),
+    ]);
+    // In boring mode, Working shelf is disabled; running thread stays in active sorted by send
+    expect(part.working).toEqual([]);
+    expect(part.active.map((e) => e.item.thread.id)).toEqual([
       ThreadId.make("newer-send"),
       ThreadId.make("older-send"),
     ]);
+    expect(part.snoozed.map((e) => e.item.thread.id)).toEqual([ThreadId.make("snoozed-1")]);
+    expect(part.settled.map((e) => e.item.thread.id)).toEqual([ThreadId.make("settled-1")]);
   });
 
   test("pulls unpinned active group siblings into Pinned via placePinnedGroups while keeping settled/snoozed per-thread", () => {
@@ -341,6 +445,39 @@ describe("sidebar shelf sorting & listedThreads parity", () => {
     ]);
     expect(part.active.map((e) => e.item.thread.id)).toEqual([ThreadId.make("other-active")]);
     expect(part.settled.map((e) => e.item.thread.id)).toEqual([ThreadId.make("grp-settled")]);
+  });
+
+  test("toggleSidebarGroupCollapsed shares keys across Pinned/Active, scopes Snoozed/Settled, and pageSettledThreads groups paged members", () => {
+    let toggled: ReadonlySet<string> = new Set();
+    // Active/Pinned start expanded; Snoozed/Settled start collapsed
+    expect(threadGroupCollapsed("active", "g1", toggled)).toBe(false);
+    expect(threadGroupCollapsed("pinned", "g1", toggled)).toBe(false);
+    expect(threadGroupCollapsed("settled", "g1", toggled)).toBe(true);
+
+    // Collapsing g1 in active also collapses it in pinned, without expanding settled
+    toggled = toggleSidebarGroupCollapsed(toggled, "active", "g1");
+    expect(threadGroupCollapsed("active", "g1", toggled)).toBe(true);
+    expect(threadGroupCollapsed("pinned", "g1", toggled)).toBe(true);
+    expect(threadGroupCollapsed("settled", "g1", toggled)).toBe(true);
+
+    // Expanding g1 in settled does not affect active/pinned
+    toggled = toggleSidebarGroupCollapsed(toggled, "settled", "g1");
+    expect(threadGroupCollapsed("settled", "g1", toggled)).toBe(false);
+    expect(threadGroupCollapsed("active", "g1", toggled)).toBe(true);
+
+    // pageSettledThreads gathers non-adjacent group members within the page
+    const grp = { id: "g-set", name: "Archived Group" };
+    const settled = presentSidebarThreads([
+      { environmentId: ENV_LOCAL, thread: makeThread("s1", { group: grp, settledOverride: "settled" }) },
+      { environmentId: ENV_LOCAL, thread: makeThread("s2", { settledOverride: "settled" }) },
+      { environmentId: ENV_LOCAL, thread: makeThread("s3", { group: grp, settledOverride: "settled" }) },
+      { environmentId: ENV_LOCAL, thread: makeThread("s4", { group: grp, settledOverride: "settled" }) },
+    ]);
+    expect(pageSettledThreads(settled, 3).map((e) => e.item.thread.id)).toEqual([
+      ThreadId.make("s1"),
+      ThreadId.make("s3"),
+      ThreadId.make("s2"),
+    ]);
   });
 });
 
@@ -434,8 +571,38 @@ describe("pull request summary parity", () => {
 });
 
 describe("snooze/archive action guards & wake clock", () => {
-  test("treats early-woken snoozed threads as not effectively snoozed and blocks unsnoozeable states", () => {
-    const earlyWoken = makeThread("early-woken", {
+  test("handles early-woken snoozeable threads (fresh failure / user_input) and blocks unsnoozeable states", () => {
+    // Early-woken by a fresh failure: snoozed is false, yet canSnooze is true (re-snoozeable!)
+    const earlyWokenFailed = makeThread("early-woken-failed", {
+      status: "failed",
+      lastError: "Transient failure",
+      snoozedAt: DateTime.makeUnsafe("2026-12-20T11:00:00.000Z"),
+      snoozedUntil: DateTime.makeUnsafe("2026-12-20T15:00:00.000Z"),
+      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-20T11:30:00.000Z"),
+    });
+    expect(resolveSnoozeActionState(presentThreadForStatus(earlyWokenFailed), NOW_MS)).toEqual({
+      snoozed: false,
+      canSnooze: true,
+    });
+
+    // Early-woken by a fresh user_input question: snoozed is false, yet canSnooze is true
+    const earlyWokenQuestion = makeThread("early-woken-question", {
+      snoozedAt: DateTime.makeUnsafe("2026-12-20T11:00:00.000Z"),
+      snoozedUntil: DateTime.makeUnsafe("2026-12-20T15:00:00.000Z"),
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("req-q"),
+        kind: "user_input",
+        blocking: true,
+        createdAt: DateTime.makeUnsafe("2026-12-20T11:30:00.000Z"),
+      },
+    });
+    expect(resolveSnoozeActionState(presentThreadForStatus(earlyWokenQuestion), NOW_MS)).toEqual({
+      snoozed: false,
+      canSnooze: true,
+    });
+
+    // Early-woken by approval: snoozed is false AND canSnooze is false with approval reason
+    const earlyWokenApproval = makeThread("early-woken-approval", {
       snoozedAt: DateTime.makeUnsafe("2026-12-20T11:00:00.000Z"),
       snoozedUntil: DateTime.makeUnsafe("2026-12-20T15:00:00.000Z"),
       pendingRuntimeRequest: {
@@ -445,19 +612,41 @@ describe("snooze/archive action guards & wake clock", () => {
         createdAt: DateTime.makeUnsafe("2026-12-20T11:30:00.000Z"),
       },
     });
-    const state = resolveSnoozeActionState(presentThreadForStatus(earlyWoken), NOW_MS);
-    expect(state.snoozed).toBe(false);
-    expect(state.canSnooze).toBe(false);
-    expect(state.blockedReason).toContain("approval");
+    const approvalState = resolveSnoozeActionState(
+      presentThreadForStatus(earlyWokenApproval),
+      NOW_MS,
+    );
+    expect(approvalState.snoozed).toBe(false);
+    expect(approvalState.canSnooze).toBe(false);
+    if (!approvalState.canSnooze) {
+      expect(approvalState.blockedReason).toContain("approval");
+    }
+
+    // auth_refresh request is NOT mislabeled as an approval
+    const authRefresh = makeThread("auth-refresh", {
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("req-auth"),
+        kind: "auth_refresh",
+        blocking: true,
+        createdAt: DateTime.makeUnsafe("2026-12-20T11:30:00.000Z"),
+      },
+    });
+    const authState = resolveSnoozeActionState(presentThreadForStatus(authRefresh), NOW_MS);
+    expect(authState.canSnooze).toBe(false);
+    if (!authState.canSnooze) {
+      expect(authState.blockedReason).toContain("authentication");
+      expect(authState.blockedReason).not.toContain("approval");
+    }
 
     // Normal snoozed thread
     const activelySnoozed = makeThread("actively-snoozed", {
       snoozedAt: DateTime.makeUnsafe("2026-12-20T11:00:00.000Z"),
       snoozedUntil: DateTime.makeUnsafe("2026-12-20T15:00:00.000Z"),
     });
-    const snoozedState = resolveSnoozeActionState(presentThreadForStatus(activelySnoozed), NOW_MS);
-    expect(snoozedState.snoozed).toBe(true);
-    expect(snoozedState.canSnooze).toBe(true);
+    expect(resolveSnoozeActionState(presentThreadForStatus(activelySnoozed), NOW_MS)).toEqual({
+      snoozed: true,
+      canSnooze: true,
+    });
 
     // Rolled-up subagent approval also blocks snoozing
     const parentId = ThreadId.make("parent-sub");
@@ -493,7 +682,9 @@ describe("snooze/archive action guards & wake clock", () => {
       NOW_MS,
     );
     expect(parentSnooze.canSnooze).toBe(false);
-    expect(parentSnooze.blockedReason).toContain("subagent");
+    if (!parentSnooze.canSnooze) {
+      expect(parentSnooze.blockedReason).toContain("subagent");
+    }
   });
 
   test("guards archive against actively running threads via threadRuntimeCanArchive", () => {
@@ -504,10 +695,14 @@ describe("snooze/archive action guards & wake clock", () => {
     });
     const runningState = resolveArchiveActionState(presentThreadForStatus(running));
     expect(runningState.canArchive).toBe(false);
-    expect(runningState.blockedReason).toContain("running");
+    if (!runningState.canArchive) {
+      expect(runningState.blockedReason).toContain("running");
+    }
 
     const completed = makeThread("completed", { status: "completed", activeRunId: null });
-    expect(resolveArchiveActionState(presentThreadForStatus(completed)).canArchive).toBe(true);
+    expect(resolveArchiveActionState(presentThreadForStatus(completed))).toEqual({
+      canArchive: true,
+    });
   });
 
   test("computes one-shot snooze wake delay with MAX_TIMER_DELAY_MS clamp and zero idle timers", () => {
@@ -550,12 +745,12 @@ describe("snooze/archive action guards & wake clock", () => {
 
 describe("sidebar row timestamps & durations parity", () => {
   test("uses resolveThreadWorkingStartedAt for spinning, latestRun.completedAt for waiting, settledAt for settled, and activity timestamp for active", () => {
-    // Spinning without activityRunStartedAt falls back to latestRun.startedAt
+    // Legacy spinning thread (activityRunStartedAt omitted) falls back via resolveThreadWorkingStartedAt to latestRun.startedAt
     const spinning = makeThread("spin", {
       status: "running",
       activeRunId: RunId.make("run-spin"),
       latestRunId: RunId.make("run-spin"),
-      activityRunStartedAt: null,
+      activityRunStartedAt: undefined,
       latestRunStartedAt: DateTime.makeUnsafe("2026-12-20T11:58:00.000Z"),
       latestRunCompletedAt: null,
     });
@@ -568,6 +763,56 @@ describe("sidebar row timestamps & durations parity", () => {
     ).toEqual({
       kind: "duration",
       startedAtMs: Date.parse("2026-12-20T11:58:00.000Z"),
+    });
+
+    // Preparing thread with an old completed latestRun must NOT show a bogus duration from that old run
+    const preparingWithOldRun = makeThread("prep-old", {
+      status: "preparing",
+      activeRunId: RunId.make("run-new-prep"),
+      activityRunStartedAt: null,
+      latestRunId: RunId.make("run-old"),
+      latestRunStartedAt: DateTime.makeUnsafe("2026-12-20T08:00:00.000Z"),
+      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-20T08:05:00.000Z"),
+    });
+    const prepPresented = presentThreadForStatus(preparingWithOldRun);
+    expect(
+      resolveSidebarRowTimeDescriptor(
+        prepPresented,
+        resolveThreadStatusKind(prepPresented, NOW_MS),
+      ),
+    ).toEqual({
+      kind: "relative",
+      timestampIso: "2026-12-20T10:00:00.000Z",
+    });
+
+    // Remote-working parent with an old completed latestRun must NOT show a bogus duration from that old run
+    const parentId = ThreadId.make("remote-parent");
+    const remoteParent = makeThread("remote-parent", {
+      id: parentId,
+      status: "completed",
+      activeRunId: null,
+      activityRunStartedAt: null,
+      latestRunStartedAt: DateTime.makeUnsafe("2026-12-20T08:00:00.000Z"),
+      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-20T08:05:00.000Z"),
+    });
+    const remoteChild = makeThread("remote-child", {
+      status: "running",
+      activeRunId: RunId.make("run-remote"),
+      activityRunStatus: "running",
+      delegatedFrom: { environmentId: ENV_LOCAL, threadId: parentId, title: remoteParent.title },
+    });
+    const remoteCtx = buildThreadStatusContext([
+      { environmentId: ENV_LOCAL, thread: remoteParent },
+      { environmentId: ENV_REMOTE, thread: remoteChild },
+    ]);
+    const remotePresented = presentThreadForStatus(remoteParent, {
+      environmentId: ENV_LOCAL,
+      context: remoteCtx,
+    });
+    expect(resolveThreadStatusKind(remotePresented, NOW_MS)).toBe("working");
+    expect(resolveSidebarRowTimeDescriptor(remotePresented, "working")).toEqual({
+      kind: "relative",
+      timestampIso: "2026-12-20T10:00:00.000Z",
     });
 
     // Waiting uses latestRun.completedAt
@@ -603,7 +848,9 @@ describe("sidebar row timestamps & durations parity", () => {
       kind: "relative",
       timestampIso: "2026-12-20T10:00:00.000Z",
     });
-    expect(formatRelativeTime(settledDesc.kind === "relative" ? settledDesc.timestampIso : null, NOW_MS)).toBe("2h");
+    expect(
+      formatRelativeTime(settledDesc.kind === "relative" ? settledDesc.timestampIso : null, NOW_MS),
+    ).toBe("2h");
 
     // Active uses latest activity timestamp, NOT updatedAt from a rename/visit
     const renamed = makeThread("renamed", {
@@ -622,97 +869,61 @@ describe("sidebar row timestamps & durations parity", () => {
       kind: "relative",
       timestampIso: "2026-12-20T09:00:00.000Z",
     });
-    expect(formatRelativeTime(renamedDesc.kind === "relative" ? renamedDesc.timestampIso : null, NOW_MS)).toBe("3h");
+    expect(
+      formatRelativeTime(renamedDesc.kind === "relative" ? renamedDesc.timestampIso : null, NOW_MS),
+    ).toBe("3h");
   });
 });
 
-describe("SidebarSurface parity rendering", () => {
+describe("SidebarSurface, DetailsSurface, and context parity", () => {
   test("renders pinned groups together, filters dismissed PR badges, highlights open PR, and wakes expired snoozes", async () => {
+    const prevXdg = process.env.XDG_CONFIG_HOME;
+    const tempXdg = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-sidebar-parity-"));
+    process.env.XDG_CONFIG_HOME = tempXdg;
     const registry = AtomRegistry.make();
     const nowMs = Date.now();
-    const wakeSoonIso = new Date(nowMs + 220).toISOString();
+    const wakeSoonIso = new Date(nowMs + 600).toISOString();
     const group = { id: "grp-1", name: "Release" };
 
-    const catalogAtom = Atom.make({
-      isReady: true,
-      entries: new Map([
-        [ENV_LOCAL, { enabled: true, target: { environmentId: ENV_LOCAL, label: "Local" } }],
-      ]),
-    });
-
-    const snapshotsAtom = Atom.make(
-      new Map([
-        [
-          ENV_LOCAL,
-          {
-            projects: [{ id: PROJ_1, title: "t3pane", workspaceRoot: "/repo", scripts: [] }],
-            threads: [
-              makeThread("t-pin", {
-                title: "Pinned leader",
-                group,
-                pinnedAt: DateTime.makeUnsafe(new Date(nowMs - 60_000).toISOString()),
-                pinOrderKey: "a",
-                pullRequests: [
-                  makePrLink(12, {
-                    snapshot: {
-                      title: "Merged PR",
-                      state: "merged",
-                      isDraft: false,
-                      updatedAt: new Date(nowMs - 3600_000).toISOString(),
-                      syncedAt: new Date(nowMs - 3600_000).toISOString(),
-                      mergedAt: new Date(nowMs - 3600_000).toISOString(),
-                      closedAt: null,
-                      headBranch: "feat/old",
-                      baseBranch: "main",
-                      checksState: "passing",
-                      reviewDecision: "approved",
-                      mergeability: "mergeable",
-                    },
-                  }),
-                  makePrLink(77),
-                  makePrLink(88, { source: "stack-dismissed" }),
-                ],
-              }),
-              makeThread("t-sibling", {
-                title: "Group sibling",
-                group,
-                pinnedAt: null,
-                pullRequests: [makePrLink(99, { source: "stack-dismissed" })],
-              }),
-              makeThread("t-snooze", {
-                title: "Waking soon",
-                snoozedAt: DateTime.makeUnsafe(new Date(nowMs - 60_000).toISOString()),
-                snoozedUntil: DateTime.makeUnsafe(wakeSoonIso),
-              }),
-            ],
-          },
+    const stubRuntime = createStubRuntime(registry, [
+      makeThread("t-pin", {
+        title: "Pinned leader",
+        group,
+        pinnedAt: DateTime.makeUnsafe(new Date(nowMs - 60_000).toISOString()),
+        pinOrderKey: "a",
+        pullRequests: [
+          makePrLink(12, {
+            snapshot: {
+              title: "Merged PR",
+              state: "merged",
+              isDraft: false,
+              updatedAt: new Date(nowMs - 3600_000).toISOString(),
+              syncedAt: new Date(nowMs - 3600_000).toISOString(),
+              mergedAt: new Date(nowMs - 3600_000).toISOString(),
+              closedAt: null,
+              headBranch: "feat/old",
+              baseBranch: "main",
+              checksState: "passing",
+              reviewDecision: "approved",
+              mergeability: "mergeable",
+            },
+          }),
+          makePrLink(77),
+          makePrLink(88, { source: "stack-dismissed" }),
         ],
-      ]),
-    );
-
-    const stubRuntime = {
-      discovered: null,
-      hasAuth: false,
-      registry,
-      atoms: {
-        catalog: { catalogValueAtom: catalogAtom },
-        allShellSnapshotsAtom: snapshotsAtom,
-        allServerConfigsAtom: Atom.make(new Map()),
-        server: { configValueAtom: () => Atom.make(null) },
-        shell: { stateValueAtom: () => Atom.make(null) },
-        threadDetails: {
-          threadAtom: () => Atom.make(null),
-          isolatedTimelineVisibleTurnItemsAtom: () => Atom.make([]),
-          pendingRequestsAtom: () => Atom.make(null),
-          queueWorkflowAtom: () => Atom.make(null),
-          checkpointSummariesAtom: () => Atom.make([]),
-        },
-      },
-      notifyWakeup() {},
-      async dispose() {
-        await registry.dispose();
-      },
-    } as unknown as T3ClientRuntime;
+      }),
+      makeThread("t-sibling", {
+        title: "Group sibling",
+        group,
+        pinnedAt: null,
+        pullRequests: [makePrLink(99, { source: "stack-dismissed" })],
+      }),
+      makeThread("t-snooze", {
+        title: "Waking soon",
+        snoozedAt: DateTime.makeUnsafe(new Date(nowMs - 60_000).toISOString()),
+        snoozedUntil: DateTime.makeUnsafe(wakeSoonIso),
+      }),
+    ]);
 
     const appState = createAppState();
     const mux = new NoneMuxProvider();
@@ -758,27 +969,24 @@ describe("SidebarSurface parity rendering", () => {
         mux,
         surfaceManager,
       });
-      await Bun.sleep(80);
+      await Bun.sleep(100);
       tty.renderer.requestRender();
-      await Bun.sleep(30);
+      await Bun.sleep(40);
 
       const beforeWake = dumpRenderer(tty.renderer);
-      // Pinned shelf should hold both members of the Release group (count = 2)
       expect(beforeWake).toMatch(/Pinned\s+2\b/);
       expect(beforeWake).toContain("Release");
       expect(beforeWake).toContain("Pinned leader");
       expect(beforeWake).toContain("Group sibling");
-      // Multi-PR thread highlights open #77 (+1 for merged #12), excluding dismissed #88
       expect(beforeWake).toContain("#77+1");
       expect(beforeWake).not.toContain("#88");
       expect(beforeWake).not.toContain("#99");
-      // Snoozed shelf is initially shown
       expect(beforeWake).toMatch(/Snoozed\s+1\b/);
 
-      // Wait for the one-shot snooze wake timer to fire without any snapshot update
-      await Bun.sleep(260);
+      // Wait for the hoisted one-shot snooze wake timer to fire without any snapshot update
+      await Bun.sleep(700);
       tty.renderer.requestRender();
-      await Bun.sleep(40);
+      await Bun.sleep(50);
 
       const afterWake = dumpRenderer(tty.renderer);
       expect(afterWake).not.toMatch(/Snoozed\s+1\b/);
@@ -786,6 +994,297 @@ describe("SidebarSurface parity rendering", () => {
     } finally {
       await tty.destroy();
       await stubRuntime.dispose();
+      if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = prevXdg;
+      fs.rmSync(tempXdg, { recursive: true, force: true });
+    }
+  });
+
+  test("aligns thread.jump.1..9 with rendered sidebar rows across collapsed groups, boring mode, and guards snooze/archive/copy commands", async () => {
+    const prevXdg = process.env.XDG_CONFIG_HOME;
+    const tempXdg = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-sidebar-parity-"));
+    process.env.XDG_CONFIG_HOME = tempXdg;
+    const registry = AtomRegistry.make();
+    const recordedCommands: Array<{ kind: string; input: unknown }> = [];
+    const group = { id: "grp-col", name: "Collapsed Group" };
+    const nowMs = Date.now();
+
+    const stubRuntime = createStubRuntime(
+      registry,
+      [
+        makeThread("t-pin", {
+          title: "Pinned One",
+          pinnedAt: DateTime.makeUnsafe(new Date(nowMs - 60_000).toISOString()),
+          pinOrderKey: "a",
+          pullRequests: [makePrLink(55), makePrLink(66, { source: "stack-dismissed" })],
+        }),
+        makeThread("t-grp-1", {
+          title: "Grouped A",
+          group,
+          latestRunCompletedAt: DateTime.makeUnsafe(new Date(nowMs - 10_000).toISOString()),
+        }),
+        makeThread("t-active-2", {
+          projectId: PROJ_2,
+          title: "Second Active",
+          latestRunRequestedAt: DateTime.makeUnsafe(new Date(nowMs - 20_000).toISOString()),
+          latestRunCompletedAt: DateTime.makeUnsafe(new Date(nowMs - 20_000).toISOString()),
+          pullRequests: [makePrLink(99, { source: "stack-dismissed" })],
+          branchPullRequest: {
+            projectId: PROJ_2,
+            number: 99,
+            repository: "spiritledsoftware/t3pane",
+            url: "https://github.com/spiritledsoftware/t3pane/pull/99",
+          },
+        }),
+        makeThread("t-running", {
+          title: "Busy Runner",
+          status: "running",
+          activeRunId: RunId.make("run-busy"),
+          activityRunStatus: "running",
+          latestRunCompletedAt: null,
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("req-busy"),
+            kind: "command",
+            blocking: true,
+            createdAt: DateTime.makeUnsafe(new Date(nowMs - 5_000).toISOString()),
+          },
+        }),
+        makeThread("t-settled", {
+          title: "Settled Item",
+          settledOverride: "settled",
+          settledAt: DateTime.makeUnsafe(new Date(nowMs - 30_000).toISOString()),
+        }),
+      ],
+      [
+        { id: PROJ_1, title: "Alpha", workspaceRoot: "/alpha", scripts: [] },
+        { id: PROJ_2, title: "Beta", workspaceRoot: "/beta", scripts: [] },
+      ],
+      recordedCommands,
+    );
+
+    const appState = createAppState();
+    appState.updatePreferences({ settledExpanded: true });
+    const mux = new NoneMuxProvider();
+    const surfaceManager = new SurfaceManager({
+      runtime: stubRuntime,
+      appState,
+      mux,
+      socketPath: "/tmp/unused.sock",
+      cliEntryPath: "/unused",
+      mountFn: mountSurface,
+      onQuit: async () => {},
+    });
+
+    const writtenOsc: string[] = [];
+    const fakeSocket = {
+      destroyed: false,
+      writable: true,
+      write: (chunk: string | Uint8Array) => {
+        writtenOsc.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+        return true;
+      },
+    } as unknown as net.Socket;
+    const tty = await createSocketRenderer(fakeSocket, {
+      surfaceId: "sidebar",
+      cols: 44,
+      rows: 30,
+      pid: process.pid,
+      env: {},
+    });
+
+    const surface: SurfaceRecord = {
+      id: "sidebar",
+      kind: "sidebar",
+      primary: true,
+      floating: false,
+      params: {},
+      paneId: null,
+      socket: null,
+      tty,
+      title: "Sidebar",
+    };
+
+    let capturedUi: T3UiContextValue | null = null;
+    function CaptureHarness() {
+      capturedUi = useT3Ui();
+      return createComponent(SidebarSurface, { standalone: true });
+    }
+
+    try {
+      await render(
+        () =>
+          createComponent(T3UiProvider, {
+            managerContext: { runtime: stubRuntime, appState, mux, surfaceManager },
+            surface,
+            get children() {
+              return createComponent(CaptureHarness, {});
+            },
+          }),
+        tty.renderer,
+      );
+      await Bun.sleep(100);
+      tty.renderer.requestRender();
+      await Bun.sleep(40);
+
+      expect(capturedUi).not.toBeNull();
+      const ui = capturedUi!;
+
+      // Collapse the active group: jump #2 must skip the hidden Grouped A and land on Busy Runner / Second Active!
+      appState.setCollapsedGroups(new Set(["grp-col"]));
+      await Bun.sleep(50);
+
+      await ui.dispatchCommand("thread.jump.1");
+      expect(appState.activeThread()?.threadId).toBe(ThreadId.make("t-pin"));
+
+      await ui.dispatchCommand("thread.jump.2");
+      expect(appState.activeThread()?.threadId).not.toBe(ThreadId.make("t-grp-1"));
+
+      // Expanded Settled shelf receives continuous jumpIndex when < 9 rows precede it
+      await ui.dispatchCommand("thread.jump.4");
+      expect(appState.activeThread()?.threadId).toBe(ThreadId.make("t-settled"));
+
+      // Boring mode keeps Pinned and Settled shelves while grouping Active under project folders (Alpha / Beta)
+      appState.updatePreferences({ boringSidebar: true });
+      await Bun.sleep(50);
+      tty.renderer.requestRender();
+      await Bun.sleep(30);
+      const boringRender = dumpRenderer(tty.renderer);
+      expect(boringRender).toMatch(/Pinned\s+1\b/);
+      expect(boringRender).toContain("Alpha");
+      expect(boringRender).toContain("Beta");
+      expect(boringRender).toMatch(/Settled\s+1\b/);
+
+      // Guarded snooze/archive on blocked running+approval thread must NOT dispatch and must warn
+      const busyScoped = ui.allThreads().find((t) => t.thread.id === ThreadId.make("t-running"))!;
+      const busyPresented = presentThreadForStatus(busyScoped.thread, {
+        environmentId: busyScoped.environmentId,
+        context: ui.threadStatusContext(),
+      });
+      expect(ui.snoozeThread(busyPresented, 3600_000, "Snoozed 1h")).toBe(false);
+      expect(ui.archiveThread(busyPresented)).toBe(false);
+      expect(recordedCommands).toEqual([]);
+
+      // Guarded snooze/archive on idle thread dispatches cleanly
+      const pinScoped = ui.allThreads().find((t) => t.thread.id === ThreadId.make("t-pin"))!;
+      const pinPresented = presentThreadForStatus(pinScoped.thread, {
+        environmentId: pinScoped.environmentId,
+        context: ui.threadStatusContext(),
+      });
+      expect(ui.snoozeThread(pinPresented, 3600_000, "Snoozed 1h")).toBe(true);
+      expect(ui.archiveThread(pinPresented)).toBe(true);
+      expect(recordedCommands.map((c) => c.kind)).toEqual(["snooze", "archive"]);
+
+      // pullRequest.copyNumber & thread.copyReference exclude dismissed tombstones
+      appState.selectThread(ENV_LOCAL, ThreadId.make("t-active-2"));
+      await Bun.sleep(20);
+      await ui.dispatchCommand("pullRequest.copyNumber");
+      expect(appState.toasts().some((t) => t.message === "No active pull request selected")).toBe(
+        true,
+      );
+
+      appState.selectThread(ENV_LOCAL, ThreadId.make("t-pin"));
+      await Bun.sleep(20);
+      await ui.dispatchCommand("pullRequest.copyNumber");
+      expect(appState.toasts().some((t) => t.message === "Copied #55")).toBe(true);
+    } finally {
+      await tty.destroy();
+      await stubRuntime.dispose();
+      if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = prevXdg;
+      fs.rmSync(tempXdg, { recursive: true, force: true });
+    }
+  });
+
+  test("DetailsSurface excludes stack-dismissed tombstones and highlights the current open PR", async () => {
+    const prevXdg = process.env.XDG_CONFIG_HOME;
+    const tempXdg = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-sidebar-parity-"));
+    process.env.XDG_CONFIG_HOME = tempXdg;
+    const registry = AtomRegistry.make();
+    const stubRuntime = createStubRuntime(registry, [
+      makeThread("t-details", {
+        title: "Details PR test",
+        pullRequests: [
+          makePrLink(14, { source: "stack-dismissed" }),
+          makePrLink(42),
+          makePrLink(11, {
+            snapshot: {
+              title: "Merged PR",
+              state: "merged",
+              isDraft: false,
+              updatedAt: "2026-12-20T09:00:00.000Z",
+              syncedAt: "2026-12-20T09:00:00.000Z",
+              mergedAt: "2026-12-20T09:00:00.000Z",
+              closedAt: null,
+              headBranch: "feat/old",
+              baseBranch: "main",
+              checksState: "passing",
+              reviewDecision: "approved",
+              mergeability: "mergeable",
+            },
+          }),
+        ],
+      }),
+    ]);
+
+    const appState = createAppState();
+    appState.selectThread(ENV_LOCAL, ThreadId.make("t-details"));
+    const mux = new NoneMuxProvider();
+    const surfaceManager = new SurfaceManager({
+      runtime: stubRuntime,
+      appState,
+      mux,
+      socketPath: "/tmp/unused.sock",
+      cliEntryPath: "/unused",
+      mountFn: mountSurface,
+      onQuit: async () => {},
+    });
+
+    const fakeSocket = {
+      destroyed: false,
+      writable: true,
+      write: () => true,
+    } as unknown as net.Socket;
+    const tty = await createSocketRenderer(fakeSocket, {
+      surfaceId: "details",
+      cols: 44,
+      rows: 26,
+      pid: process.pid,
+      env: {},
+    });
+
+    const surface: SurfaceRecord = {
+      id: "details",
+      kind: "details",
+      primary: false,
+      floating: true,
+      params: { environmentId: ENV_LOCAL, threadId: ThreadId.make("t-details") },
+      paneId: null,
+      socket: null,
+      tty,
+      title: "Thread Info",
+    };
+
+    try {
+      await mountSurface(tty.renderer, surface, {
+        runtime: stubRuntime,
+        appState,
+        mux,
+        surfaceManager,
+      });
+      await Bun.sleep(100);
+      tty.renderer.requestRender();
+      await Bun.sleep(40);
+
+      const rendered = dumpRenderer(tty.renderer);
+      expect(rendered).toContain("#42");
+      expect(rendered).toContain("(+1)");
+      expect(rendered).not.toContain("#14");
+    } finally {
+      await tty.destroy();
+      await stubRuntime.dispose();
+      if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = prevXdg;
+      fs.rmSync(tempXdg, { recursive: true, force: true });
     }
   });
 });

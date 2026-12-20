@@ -20,10 +20,7 @@ import {
   getCheatsheetKeybindingRows,
   validateLeaderKeyChord,
 } from "../../state/keybindings.ts";
-import {
-  resolveArchiveActionState,
-  resolveSnoozeActionState,
-} from "../../state/sidebarThreads.ts";
+import { resolveSnoozeActionState } from "../../state/sidebarThreads.ts";
 import { isThreadSettled, presentThreadForStatus } from "../../state/threadStatus.ts";
 import {
   formatRelativeTime,
@@ -973,19 +970,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
       });
       const settled = isThreadSettled(thread);
       const pinned = Boolean(thread.pinnedAt);
-      const snoozeState = resolveSnoozeActionState(presented);
-      const dispatchGuardedSnooze = (durationMs: number, label: string) => {
-        const latest = resolveSnoozeActionState(presented, Date.now());
-        if (!latest.canSnooze) {
-          ui.appState.pushToast(latest.blockedReason ?? "Thread cannot be snoozed right now", "warning");
-          return;
-        }
-        void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.snooze, {
-          environmentId,
-          input: { threadId: thread.id, snoozedUntil: new Date(Date.now() + durationMs).toISOString() },
-        });
-        ui.appState.pushToast(label, "info");
-      };
+      const snoozeState = resolveSnoozeActionState(presented, ui.snoozeWakeClock());
       return [
         {
           id: "ctx:split",
@@ -1028,13 +1013,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
                 id: "ctx:unsnooze",
                 group: "Snooze",
                 label: "Unsnooze thread",
-                onSelect: () => {
-                  void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.unsnooze, {
-                    environmentId,
-                    input: { threadId: thread.id, reason: "user" },
-                  });
-                  ui.appState.pushToast("Thread woken", "info");
-                },
+                onSelect: () => ui.unsnoozeThread(presented),
               },
             ]
           : []),
@@ -1042,13 +1021,17 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
           id: "ctx:snooze-1h",
           group: "Snooze",
           label: "Snooze for 1 hour",
-          onSelect: () => dispatchGuardedSnooze(3600_000, "Snoozed 1h"),
+          onSelect: () => {
+            ui.snoozeThread(presented, 3600_000, "Snoozed 1h");
+          },
         },
         {
           id: "ctx:snooze-tmrw",
           group: "Snooze",
           label: "Snooze until tomorrow",
-          onSelect: () => dispatchGuardedSnooze(86400_000, "Snoozed until tomorrow"),
+          onSelect: () => {
+            ui.snoozeThread(presented, 86400_000, "Snoozed until tomorrow");
+          },
         },
         {
           id: "ctx:regen",
@@ -1094,19 +1077,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
           group: "Remove",
           label: "Archive thread",
           onSelect: () => {
-            const archiveState = resolveArchiveActionState(presented);
-            if (!archiveState.canArchive) {
-              ui.appState.pushToast(
-                archiveState.blockedReason ?? "Cannot archive while thread is actively running",
-                "warning",
-              );
-              return;
-            }
-            void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.archive, {
-              environmentId,
-              input: { threadId: thread.id },
-            });
-            ui.appState.pushToast("Archived thread", "info");
+            ui.archiveThread(presented);
           },
         },
         {
