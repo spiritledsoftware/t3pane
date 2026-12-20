@@ -11,3 +11,4 @@ packages/t3pane/LICENSE
 .t3pane-*
 .worktrees/
 coverage/
+.tear-failures/
