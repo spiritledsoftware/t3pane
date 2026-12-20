@@ -1,6 +1,11 @@
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, test } from "bun:test";
 import { detectMuxCandidates, resolveMuxProvider } from "../src/mux/detect.ts";
 import { parseSemverPair, versionAtLeast } from "../src/mux/exec.ts";
+import { HerdrMuxProvider } from "../src/mux/providers/herdr.ts";
 import { TmuxMuxProvider, extractTmuxSocket } from "../src/mux/providers/tmux.ts";
 
 describe("mux detection & capabilities", () => {
@@ -67,5 +72,126 @@ describe("mux detection & capabilities", () => {
     const p37 = new TmuxMuxProvider("/tmp/sock", v37);
     expect(p37.capabilities.nativeSplits).toBe(true);
     expect(p37.capabilities.nativeFloats).toBe(true);
+  });
+});
+
+async function withMockHerdrSnapshot<T>(
+  snapshot: Record<string, unknown>,
+  fn: (mux: HerdrMuxProvider) => Promise<T>,
+): Promise<T> {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-herdr-test-"));
+  const sockPath = path.join(tmpDir, "herdr.sock");
+  const server = net.createServer((sock) => {
+    let buf = "";
+    sock.on("data", (chunk: Buffer) => {
+      buf += chunk.toString("utf8");
+      const nl = buf.indexOf("\n");
+      if (nl === -1) return;
+      const req = JSON.parse(buf.slice(0, nl)) as { id: string; method: string };
+      if (req.method === "session.snapshot") {
+        sock.end(`${JSON.stringify({ id: req.id, result: { snapshot } })}\n`);
+      } else {
+        sock.end(`${JSON.stringify({ id: req.id, error: { code: "unknown_method", message: req.method } })}\n`);
+      }
+    });
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(sockPath, () => resolve());
+  });
+
+  try {
+    return await fn(new HerdrMuxProvider(sockPath, "pane-1"));
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+describe("HerdrMuxProvider.listPanes", () => {
+  test("lists panes from standard snapshot pane_ids with accurate focus", async () => {
+    const panes = await withMockHerdrSnapshot(
+      {
+        focused_pane_id: "pane-2",
+        tabs: [
+          { tab_id: "t-1", workspace_id: "ws-1", pane_ids: ["pane-1", "pane-2"] },
+          { tab_id: "t-2", workspace_id: "ws-1", pane_ids: ["pane-3"] },
+        ],
+      },
+      (mux) => mux.listPanes(),
+    );
+
+    expect(panes).toEqual([
+      { id: "pane-1", focused: false },
+      { id: "pane-2", focused: true },
+      { id: "pane-3", focused: false },
+    ]);
+  });
+
+  test("falls back to layouts panes when snapshot omits pane_ids", async () => {
+    const panes = await withMockHerdrSnapshot(
+      {
+        focused_pane_id: "pane-2",
+        tabs: [{ tab_id: "t-1", workspace_id: "ws-1" }],
+        layouts: [
+          {
+            tab_id: "t-1",
+            zoomed: false,
+            panes: [{ pane_id: "pane-1" }, { pane_id: "pane-2" }],
+          },
+        ],
+      },
+      (mux) => mux.listPanes(),
+    );
+
+    expect(panes).toEqual([
+      { id: "pane-1", focused: false },
+      { id: "pane-2", focused: true },
+    ]);
+  });
+
+  test("deduplicates panes when both pane_ids and layouts panes are present", async () => {
+    const panes = await withMockHerdrSnapshot(
+      {
+        focused_pane_id: "pane-3",
+        tabs: [{ tab_id: "t-1", workspace_id: "ws-1", pane_ids: ["pane-1", "pane-2"] }],
+        layouts: [
+          {
+            tab_id: "t-1",
+            zoomed: false,
+            panes: [{ pane_id: "pane-2" }, { pane_id: "pane-1" }, { pane_id: "pane-3" }],
+          },
+        ],
+      },
+      (mux) => mux.listPanes(),
+    );
+
+    expect(panes).toEqual([
+      { id: "pane-1", focused: false },
+      { id: "pane-2", focused: false },
+      { id: "pane-3", focused: true },
+    ]);
+  });
+
+  test("ignores empty or non-string pane IDs across both sources", async () => {
+    const panes = await withMockHerdrSnapshot(
+      {
+        focused_pane_id: "pane-1",
+        tabs: [{ tab_id: "t-1", workspace_id: "ws-1", pane_ids: ["", "pane-1", null] }],
+        layouts: [
+          {
+            tab_id: "t-1",
+            panes: [{ pane_id: "" }, { pane_id: "pane-2" }, { pane_id: undefined }],
+          },
+        ],
+      },
+      (mux) => mux.listPanes(),
+    );
+
+    expect(panes).toEqual([
+      { id: "pane-1", focused: true },
+      { id: "pane-2", focused: false },
+    ]);
   });
 });
