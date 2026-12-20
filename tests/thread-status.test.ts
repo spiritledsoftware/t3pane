@@ -17,16 +17,20 @@ import { NoneMuxProvider } from "../src/mux/providers/none.ts";
 import type { T3ClientRuntime } from "../src/runtime/clientRuntime.ts";
 import { createAppState } from "../src/state/appState.ts";
 import {
+  buildThreadStatusContext,
+  effectiveSnoozed,
   isThreadActivelySpinning,
-  isThreadBadgeSpinning,
-  isThreadInWorkingShelf,
-  isThreadWaitingOnBackgroundWork,
+  isThreadStatusSpinning,
+  isThreadWorkingStatus,
+  presentThreadForStatus,
   resolveThreadStatusBadge,
   shouldShowSidebarStatusLabel,
 } from "../src/state/threadStatus.ts";
 import { mountSurface } from "../src/ui/mountSurface.tsx";
 import { getIcons, UNICODE_ICONS } from "../src/ui/theme/icons.ts";
 
+const ENV_LOCAL = EnvironmentId.make("env-local");
+const ENV_REMOTE = EnvironmentId.make("env-remote");
 const NOW_ISO = "2026-12-20T12:00:00.000Z";
 const NOW_MS = Date.parse(NOW_ISO);
 
@@ -109,17 +113,17 @@ describe("resolveThreadStatusBadge", () => {
       runningSubagentCount: 1,
     });
 
-    const badge = resolveThreadStatusBadge(thread, UNICODE_ICONS, NOW_MS);
+    const badge = resolveThreadStatusBadge(thread, UNICODE_ICONS, { nowMs: NOW_MS });
     expect(badge).toEqual({
+      kind: "waiting",
       icon: UNICODE_ICONS.queued,
       label: "Waiting",
       tone: "muted",
       urgent: false,
     });
-    expect(isThreadWaitingOnBackgroundWork(thread)).toBe(true);
-    expect(isThreadBadgeSpinning(badge)).toBe(false);
-    expect(isThreadActivelySpinning(thread, NOW_MS)).toBe(false);
-    expect(isThreadInWorkingShelf(thread, NOW_MS)).toBe(true);
+    expect(isThreadStatusSpinning(badge.kind)).toBe(false);
+    expect(isThreadActivelySpinning(thread, { nowMs: NOW_MS })).toBe(false);
+    expect(isThreadWorkingStatus(thread)).toBe(true);
     expect(shouldShowSidebarStatusLabel(badge)).toBe(true);
   });
 
@@ -130,8 +134,8 @@ describe("resolveThreadStatusBadge", () => {
       runningSubagentCount: 0,
     });
 
-    expect(resolveThreadStatusBadge(thread, UNICODE_ICONS, NOW_MS).label).toBe("Waiting");
-    expect(isThreadInWorkingShelf(thread, NOW_MS)).toBe(true);
+    expect(resolveThreadStatusBadge(thread, UNICODE_ICONS, { nowMs: NOW_MS }).kind).toBe("waiting");
+    expect(isThreadWorkingStatus(thread)).toBe(true);
   });
 
   test("shows Waiting when runningSubagentCount > 0 even if pendingBackgroundTasks is empty", () => {
@@ -141,22 +145,26 @@ describe("resolveThreadStatusBadge", () => {
       runningSubagentCount: 2,
     });
 
-    expect(resolveThreadStatusBadge(thread, UNICODE_ICONS, NOW_MS).label).toBe("Waiting");
-    expect(isThreadInWorkingShelf(thread, NOW_MS)).toBe(true);
+    expect(resolveThreadStatusBadge(thread, UNICODE_ICONS, { nowMs: NOW_MS }).kind).toBe("waiting");
+    expect(isThreadWorkingStatus(thread)).toBe(true);
   });
 
   test("shows Waiting for awaited commands, PR watch monitors, and background_task entries", () => {
     for (const task of [
       { taskId: "cmd-wait", kind: "command" as const, awaited: true as const },
-      { taskId: "pull-request-watch:github/org/repo#1", kind: "monitor" as const, awaited: true as const },
+      {
+        taskId: "pull-request-watch:github/org/repo#1",
+        kind: "monitor" as const,
+        awaited: true as const,
+      },
       { taskId: "bg-1", kind: "background_task" as const },
     ]) {
       const thread = makeThreadShell({
         status: "completed",
         pendingBackgroundTasks: [task],
       });
-      expect(resolveThreadStatusBadge(thread, UNICODE_ICONS, NOW_MS).label).toBe("Waiting");
-      expect(isThreadInWorkingShelf(thread, NOW_MS)).toBe(true);
+      expect(resolveThreadStatusBadge(thread, UNICODE_ICONS, { nowMs: NOW_MS }).kind).toBe("waiting");
+      expect(isThreadWorkingStatus(thread)).toBe(true);
     }
   });
 
@@ -170,14 +178,15 @@ describe("resolveThreadStatusBadge", () => {
         pendingBackgroundTasks: [task],
         runningSubagentCount: 0,
       });
-      const badge = resolveThreadStatusBadge(thread, UNICODE_ICONS, NOW_MS);
+      const badge = resolveThreadStatusBadge(thread, UNICODE_ICONS, { nowMs: NOW_MS });
       expect(badge).toEqual({
+        kind: "done",
         icon: UNICODE_ICONS.done,
         label: "Done",
         tone: "success",
         urgent: false,
       });
-      expect(isThreadInWorkingShelf(thread, NOW_MS)).toBe(false);
+      expect(isThreadWorkingStatus(thread)).toBe(false);
     }
   });
 
@@ -190,10 +199,38 @@ describe("resolveThreadStatusBadge", () => {
       pendingBackgroundTasks: [],
     });
 
-    const badge = resolveThreadStatusBadge(thread, UNICODE_ICONS, NOW_MS);
+    const badge = resolveThreadStatusBadge(thread, UNICODE_ICONS, { nowMs: NOW_MS });
+    expect(badge.kind).toBe("working");
     expect(badge.label).toBe("Working");
-    expect(isThreadBadgeSpinning(badge)).toBe(true);
-    expect(isThreadInWorkingShelf(thread, NOW_MS)).toBe(true);
+    expect(isThreadStatusSpinning(badge.kind)).toBe(true);
+    expect(isThreadWorkingStatus(thread)).toBe(true);
+  });
+
+  test("shows Working during checkpoint-settling run status 'waiting' without subagents, and Waiting when subagents hold completion", () => {
+    const checkpointSettling = makeThreadShell({
+      status: "waiting",
+      activeRunId: null,
+      activityRunStatus: "waiting",
+      pendingBackgroundTasks: [],
+    });
+    const settlingBadge = resolveThreadStatusBadge(checkpointSettling, UNICODE_ICONS, {
+      nowMs: NOW_MS,
+    });
+    expect(settlingBadge.kind).toBe("working");
+    expect(isThreadStatusSpinning(settlingBadge.kind)).toBe(true);
+
+    const settlingWithSubagent = makeThreadShell({
+      status: "waiting",
+      activeRunId: null,
+      activityRunStatus: "waiting",
+      pendingBackgroundTasks: [{ taskId: "sub-1", kind: "subagent" }],
+      runningSubagentCount: 1,
+    });
+    const subagentBadge = resolveThreadStatusBadge(settlingWithSubagent, UNICODE_ICONS, {
+      nowMs: NOW_MS,
+    });
+    expect(subagentBadge.kind).toBe("waiting");
+    expect(isThreadStatusSpinning(subagentBadge.kind)).toBe(false);
   });
 
   test("shows Waiting (not spinning Working) when an active run is blocked on a thread wait", () => {
@@ -204,26 +241,53 @@ describe("resolveThreadStatusBadge", () => {
       blockedOnThreadWait: true,
     });
 
-    const badge = resolveThreadStatusBadge(thread, UNICODE_ICONS, NOW_MS);
+    const badge = resolveThreadStatusBadge(thread, UNICODE_ICONS, { nowMs: NOW_MS });
     expect(badge).toEqual({
+      kind: "waiting",
       icon: UNICODE_ICONS.queued,
       label: "Waiting",
       tone: "muted",
       urgent: false,
     });
-    expect(isThreadBadgeSpinning(badge)).toBe(false);
-    expect(isThreadInWorkingShelf(thread, NOW_MS)).toBe(true);
+    expect(isThreadStatusSpinning(badge.kind)).toBe(false);
+    expect(isThreadWorkingStatus(thread)).toBe(true);
   });
 
-  test("prioritizes Failed and pending requests over Waiting even with background tasks", () => {
-    const failed = makeThreadShell({
+  test("handles unseen failures, visited failures, stale lastError, and pending requests per T3 Code parity", () => {
+    // Unseen failure overrides Waiting
+    const unseenFailed = makeThreadShell({
       status: "failed",
       lastError: "Provider turn failed.",
       pendingBackgroundTasks: [{ taskId: "sub-1", kind: "subagent" }],
     });
-    expect(resolveThreadStatusBadge(failed, UNICODE_ICONS, NOW_MS).label).toBe("Failed");
-    expect(isThreadInWorkingShelf(failed, NOW_MS)).toBe(false);
+    expect(resolveThreadStatusBadge(unseenFailed, UNICODE_ICONS, { nowMs: NOW_MS }).kind).toBe(
+      "failed",
+    );
+    expect(isThreadWorkingStatus(unseenFailed)).toBe(false);
 
+    // Visited failure settles, leaving active subagent as Waiting
+    const visitedFailed = makeThreadShell({
+      status: "failed",
+      lastError: "Provider turn failed.",
+      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-20T11:45:00.000Z"),
+      lastVisitedAt: DateTime.makeUnsafe("2026-12-20T11:50:00.000Z"),
+      pendingBackgroundTasks: [{ taskId: "sub-1", kind: "subagent" }],
+    });
+    expect(resolveThreadStatusBadge(visitedFailed, UNICODE_ICONS, { nowMs: NOW_MS }).kind).toBe(
+      "waiting",
+    );
+
+    // Stale providerSession.lastError on a completed thread with running subagent still shows Waiting
+    const staleErrorCompleted = makeThreadShell({
+      status: "completed",
+      lastError: "Earlier transient error",
+      pendingBackgroundTasks: [{ taskId: "sub-1", kind: "subagent" }],
+    });
+    expect(
+      resolveThreadStatusBadge(staleErrorCompleted, UNICODE_ICONS, { nowMs: NOW_MS }).kind,
+    ).toBe("waiting");
+
+    // Pending approval overrides Waiting
     const approval = makeThreadShell({
       status: "completed",
       pendingRuntimeRequest: {
@@ -234,33 +298,155 @@ describe("resolveThreadStatusBadge", () => {
       },
       pendingBackgroundTasks: [{ taskId: "sub-1", kind: "subagent" }],
     });
-    expect(resolveThreadStatusBadge(approval, UNICODE_ICONS, NOW_MS).label).toBe("Approval");
-    expect(isThreadInWorkingShelf(approval, NOW_MS)).toBe(false);
+    expect(resolveThreadStatusBadge(approval, UNICODE_ICONS, { nowMs: NOW_MS }).kind).toBe(
+      "approval",
+    );
+    expect(isThreadWorkingStatus(approval)).toBe(false);
 
+    // Background task needing user action shows Needs you
     const userAction = makeThreadShell({
       status: "completed",
       pendingBackgroundTasks: [
         { taskId: "login", kind: "command", awaited: true, needsUserAction: true },
       ],
     });
-    const actionBadge = resolveThreadStatusBadge(userAction, UNICODE_ICONS, NOW_MS);
+    const actionBadge = resolveThreadStatusBadge(userAction, UNICODE_ICONS, { nowMs: NOW_MS });
     expect(actionBadge).toEqual({
+      kind: "action",
       icon: UNICODE_ICONS.question,
       label: "Needs you",
       tone: "indigo",
       urgent: true,
     });
-    expect(isThreadInWorkingShelf(userAction, NOW_MS)).toBe(false);
+    expect(isThreadWorkingStatus(userAction)).toBe(false);
   });
 
-  test("transitions back to Done once all subagents clear", () => {
+  test("rolls up pending approvals and user input from hidden subagent children", () => {
+    const parentId = ThreadId.make("parent-1");
+    const childId = ThreadId.make("child-sub-1");
+    const parent = makeThreadShell({
+      id: parentId,
+      status: "completed",
+      pendingBackgroundTasks: [{ taskId: "sub-1", kind: "subagent", childThreadId: childId }],
+      runningSubagentCount: 1,
+    });
+    const childNeedsApproval = makeThreadShell({
+      id: childId,
+      creationSource: "mcp",
+      status: "running",
+      activeRunId: RunId.make("run-child"),
+      activityRunStatus: "running",
+      lineage: {
+        parentThreadId: parentId,
+        relationshipToParent: "subagent",
+        rootThreadId: parentId,
+      },
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("req-child"),
+        kind: "command",
+        blocking: true,
+        createdAt: DateTime.makeUnsafe(NOW_ISO),
+      },
+    });
+
+    const context = buildThreadStatusContext([
+      { environmentId: ENV_LOCAL, thread: parent },
+      { environmentId: ENV_LOCAL, thread: childNeedsApproval },
+    ]);
+
+    const badge = resolveThreadStatusBadge(parent, UNICODE_ICONS, {
+      environmentId: ENV_LOCAL,
+      context,
+      nowMs: NOW_MS,
+    });
+    expect(badge.kind).toBe("approval");
+    expect(badge.label).toBe("Approval");
+    expect(isThreadWorkingStatus(parent, { environmentId: ENV_LOCAL, context })).toBe(false);
+
+    // A snoozed parent also wakes when its subagent needs approval
+    const snoozedParent = makeThreadShell({
+      ...parent,
+      snoozedAt: DateTime.makeUnsafe("2026-12-20T11:50:00.000Z"),
+      snoozedUntil: DateTime.makeUnsafe("2026-12-20T13:00:00.000Z"),
+    });
+    expect(
+      effectiveSnoozed(
+        presentThreadForStatus(snoozedParent, { environmentId: ENV_LOCAL, context }),
+        { now: NOW_ISO },
+      ),
+    ).toBe(false);
+  });
+
+  test("marks parent as Working when a remote delegated child is running on a linked environment", () => {
+    const parentId = ThreadId.make("parent-local");
+    const remoteChildId = ThreadId.make("child-remote");
+    const parent = makeThreadShell({
+      id: parentId,
+      status: "completed",
+      pendingBackgroundTasks: [],
+      runningSubagentCount: 0,
+    });
+    const remoteChild = makeThreadShell({
+      id: remoteChildId,
+      status: "running",
+      activeRunId: RunId.make("run-remote"),
+      activityRunStatus: "running",
+      delegatedFrom: {
+        environmentId: ENV_LOCAL,
+        threadId: parentId,
+        title: parent.title,
+      },
+    });
+
+    const context = buildThreadStatusContext([
+      { environmentId: ENV_LOCAL, thread: parent },
+      { environmentId: ENV_REMOTE, thread: remoteChild },
+    ]);
+
+    const badge = resolveThreadStatusBadge(parent, UNICODE_ICONS, {
+      environmentId: ENV_LOCAL,
+      context,
+      nowMs: NOW_MS,
+    });
+    expect(badge.kind).toBe("working");
+    expect(isThreadWorkingStatus(parent, { environmentId: ENV_LOCAL, context })).toBe(true);
+  });
+
+  test("keeps plan-mode settled threads with actionable proposed plans out of the Working shelf", () => {
+    const planThread = makeThreadShell({
+      interactionMode: "plan",
+      status: "completed",
+      hasActionableProposedPlan: true,
+      pendingBackgroundTasks: [{ taskId: "sub-1", kind: "subagent" }],
+    });
+    expect(isThreadWorkingStatus(planThread)).toBe(false);
+  });
+
+  test("does not mark interrupted, cancelled, quiet, or unvisited runs as Done once subagents clear", () => {
+    for (const overrides of [
+      { status: "interrupted" as const },
+      { status: "cancelled" as const },
+      { status: "completed" as const, latestRunQuiet: true },
+      { status: "completed" as const, lastVisitedAt: null },
+    ]) {
+      const thread = makeThreadShell({
+        ...overrides,
+        pendingBackgroundTasks: [],
+        runningSubagentCount: 0,
+      });
+      expect(resolveThreadStatusBadge(thread, UNICODE_ICONS, { nowMs: NOW_MS }).kind).toBe("idle");
+    }
+  });
+
+  test("transitions back to Done once all subagents clear on an unread completed run", () => {
     const thread = makeThreadShell({
       status: "completed",
       pendingBackgroundTasks: [],
       runningSubagentCount: 0,
     });
-    const badge = resolveThreadStatusBadge(thread, UNICODE_ICONS, NOW_MS);
+    const badge = resolveThreadStatusBadge(thread, UNICODE_ICONS, { nowMs: NOW_MS });
     expect(badge).toEqual({
+      kind: "done",
       icon: UNICODE_ICONS.done,
       label: "Done",
       tone: "success",
@@ -270,16 +456,17 @@ describe("resolveThreadStatusBadge", () => {
 });
 
 describe("SidebarSurface rendering for threads waiting on subagents", () => {
-  test("renders Waiting label and icon (not Done) and places the thread in the Working shelf", async () => {
+  test("renders Waiting label and icon (not Done) in the Working shelf, and rolls up child approval to Active", async () => {
     const registry = AtomRegistry.make();
-    const envId = EnvironmentId.make("env-local");
     const projectId = ProjectId.make("proj-1");
     const waitingId = ThreadId.make("thread-waiting");
     const doneId = ThreadId.make("thread-done");
+    const approvalParentId = ThreadId.make("thread-subagent-approval");
+    const approvalChildId = ThreadId.make("child-approval");
 
     const catalogAtom = Atom.make({
       entries: new Map([
-        [envId, { enabled: true, target: { label: "Local" }, unsupportedReason: undefined }],
+        [ENV_LOCAL, { enabled: true, target: { label: "Local" }, unsupportedReason: undefined }],
       ]),
     });
 
@@ -301,14 +488,45 @@ describe("SidebarSurface rendering for threads waiting on subagents", () => {
       pendingBackgroundTasks: [],
       runningSubagentCount: 0,
     });
+    const approvalParent = makeThreadShell({
+      id: approvalParentId,
+      projectId,
+      title: "Deploy with helper",
+      status: "completed",
+      activeRunId: null,
+      pendingBackgroundTasks: [
+        { taskId: "sub-deploy", kind: "subagent", childThreadId: approvalChildId },
+      ],
+      runningSubagentCount: 1,
+    });
+    const approvalChild = makeThreadShell({
+      id: approvalChildId,
+      projectId,
+      creationSource: "mcp",
+      title: "Deploy worker",
+      status: "running",
+      activeRunId: RunId.make("run-child"),
+      activityRunStatus: "running",
+      lineage: {
+        parentThreadId: approvalParentId,
+        relationshipToParent: "subagent",
+        rootThreadId: approvalParentId,
+      },
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("req-deploy"),
+        kind: "command",
+        blocking: true,
+        createdAt: DateTime.makeUnsafe(NOW_ISO),
+      },
+    });
 
     const snapshotsAtom = Atom.make(
       new Map([
         [
-          envId,
+          ENV_LOCAL,
           {
             projects: [{ id: projectId, title: "t3pane", workspaceRoot: "/t3pane", scripts: [] }],
-            threads: [waitingThread, doneThread],
+            threads: [waitingThread, doneThread, approvalParent, approvalChild],
           },
         ],
       ]),
@@ -358,7 +576,7 @@ describe("SidebarSurface rendering for threads waiting on subagents", () => {
     const tty = await createSocketRenderer(fakeSocket, {
       surfaceId: "sidebar",
       cols: 44,
-      rows: 24,
+      rows: 26,
       pid: process.pid,
       env: {},
     });
@@ -390,12 +608,18 @@ describe("SidebarSurface rendering for threads waiting on subagents", () => {
       const lines = rendered.split("\n");
       const icons = getIcons(appState.tuiSettings().nerdFontIcons);
 
-      // Finished thread keeps its green checkmark (Done)
+      // Finished thread keeps its checkmark (Done)
       const doneLine = lines.find((line) => line.includes("Finished task"));
       expect(doneLine).toBeDefined();
       expect(doneLine).toContain(icons.done);
 
-      // Waiting thread sits in the Working shelf and displays Waiting icon + label, never Done
+      // Parent whose hidden subagent needs approval shows Approval (outside Working shelf)
+      const approvalIdx = lines.findIndex((line) => line.includes("Deploy with helper"));
+      expect(approvalIdx).toBeGreaterThan(-1);
+      expect(lines[approvalIdx]).toContain(icons.warning);
+      expect(lines[approvalIdx + 1]).toContain("Approval");
+
+      // Only the waiting thread is in the Working shelf (count = 1), showing Waiting icon + label
       const workingHeader = lines.find((line) => /\bWorking\s+1\b/.test(line));
       expect(workingHeader).toBeDefined();
 

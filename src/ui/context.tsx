@@ -59,7 +59,6 @@ import {
 } from "../state/newThreadDefaults.ts";
 import { filterListedThreads, stepListedThread } from "../state/threadVisibility.ts";
 import {
-  isThreadBadgeSpinning,
   resolveThreadStatusBadge,
   type ThreadStatusBadge,
 } from "../state/threadStatus.ts";
@@ -481,12 +480,20 @@ export const T3UiProvider: ParentComponent<{
 
     const active = activeThreadShell();
     const t = active?.thread;
-    const badge = t ? resolveThreadStatusBadge(t) : null;
-    const running = Boolean(badge && isThreadBadgeSpinning(badge));
-    const waiting = badge?.label === "Waiting";
-    const approvalNeeded = badge?.label === "Approval";
-    const userInputNeeded = badge?.label === "Input" || badge?.label === "Needs you";
-    const doneUnread = badge?.label === "Done";
+    const running = Boolean(
+      t &&
+        (t.activeRunId ||
+          t.status === "running" ||
+          t.status === "starting" ||
+          t.status === "preparing"),
+    );
+    const approvalNeeded = Boolean(
+      t?.pendingRuntimeRequest && t.pendingRuntimeRequest.kind !== "user_input",
+    );
+    const userInputNeeded = Boolean(t?.pendingRuntimeRequest?.kind === "user_input");
+    const lastVisitMs = t?.lastVisitedAt ? DateTime.toEpochMillis(t.lastVisitedAt) : 0;
+    const completedMs = t?.latestRunCompletedAt ? DateTime.toEpochMillis(t.latestRunCompletedAt) : 0;
+    const doneUnread = completedMs > lastVisitMs && completedMs > 0;
 
     const nextTitle = formatSurfacePaneTitle({
       running,
@@ -509,7 +516,7 @@ export const T3UiProvider: ParentComponent<{
           { title: "t3pane", useOsc777 },
         ),
       );
-    } else if (lastNotifiedRunning && !running && !waiting && t) {
+    } else if (lastNotifiedRunning && !running && t) {
       tty.writeRaw(
         buildOscNotification(`Turn completed: ${t.title}`, {
           title: "t3pane",

@@ -14,10 +14,14 @@ import {
 } from "../context.tsx";
 import { ToastStack, useElapsedClock, useSpinnerFrame } from "../components/Primitives.tsx";
 import {
+  buildThreadStatusContext,
+  effectiveSnoozed,
   isThreadActivelySpinning,
-  isThreadBadgeSpinning,
-  isThreadInWorkingShelf,
+  isThreadStatusSpinning,
+  isThreadWorking,
+  presentThreadForStatus,
   resolveThreadStatusBadge,
+  resolveThreadStatusKind,
   shouldShowSidebarStatusLabel,
 } from "../../state/threadStatus.ts";
 import { filterListedThreads, resolveListedAncestorRef } from "../../state/threadVisibility.ts";
@@ -77,11 +81,14 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     },
   );
 
+  const threadStatusContext = createMemo(() => buildThreadStatusContext(ui.allThreads()));
+
   const filteredThreads = createMemo<ReadonlyArray<ScopedThread>>(() => {
     const query = ui.appState.sidebarSearch().trim().toLowerCase();
     const projectFilter = ui.appState.selectedProjectId();
     const envFilter = ui.appState.selectedEnvFilter();
     const triage = triageFilter();
+    const statusCtx = threadStatusContext();
 
     return filterListedThreads(ui.allThreads(), {
       environmentId: envFilter,
@@ -92,16 +99,26 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
           const settled = Boolean(
             entry.thread.settledAt || entry.thread.settledOverride === "settled",
           );
-          const snoozed = Boolean(
-            entry.thread.snoozedUntil && DateTime.toEpochMillis(entry.thread.snoozedUntil) > Date.now(),
+          const snoozed = effectiveSnoozed(
+            presentThreadForStatus(entry.thread, {
+              environmentId: entry.environmentId,
+              context: statusCtx,
+            }),
+            { now: new Date().toISOString() },
           );
           if (settled || snoozed) return false;
         } else if (triage === "active") {
-          const badge = resolveThreadStatusBadge(entry.thread);
+          const presented = presentThreadForStatus(entry.thread, {
+            environmentId: entry.environmentId,
+            context: statusCtx,
+          });
+          const kind = resolveThreadStatusKind(presented);
           const active =
-            isThreadBadgeSpinning(badge) ||
-            badge.label === "Waiting" ||
-            badge.urgent;
+            isThreadWorking(presented) ||
+            kind === "approval" ||
+            kind === "input" ||
+            kind === "action" ||
+            kind === "plan";
           if (!active) return false;
         }
         if (query) {
@@ -121,9 +138,15 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
       .sort((a, b) => DateTime.toEpochMillis(b.thread.updatedAt) - DateTime.toEpochMillis(a.thread.updatedAt));
   });
 
-  const anyRunningThread = createMemo(() =>
-    filteredThreads().some((t) => isThreadActivelySpinning(t.thread)),
-  );
+  const anyRunningThread = createMemo(() => {
+    const statusCtx = threadStatusContext();
+    return filteredThreads().some((t) =>
+      isThreadActivelySpinning(t.thread, {
+        environmentId: t.environmentId,
+        context: statusCtx,
+      }),
+    );
+  });
   const spinner = useSpinnerFrame(anyRunningThread);
   const nowClock = useElapsedClock(anyRunningThread);
 
@@ -144,9 +167,12 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
       });
     }
 
-    const isWorking = (t: ScopedThread) => isThreadInWorkingShelf(t.thread);
-    const isSnoozed = (t: ScopedThread) =>
-      Boolean(t.thread.snoozedUntil && DateTime.toEpochMillis(t.thread.snoozedUntil) > Date.now());
+    const nowIso = new Date().toISOString();
+    const statusCtx = threadStatusContext();
+    const present = (t: ScopedThread) =>
+      presentThreadForStatus(t.thread, { environmentId: t.environmentId, context: statusCtx });
+    const isWorking = (t: ScopedThread) => isThreadWorking(present(t));
+    const isSnoozed = (t: ScopedThread) => effectiveSnoozed(present(t), { now: nowIso });
     const isSettled = (t: ScopedThread) =>
       Boolean(t.thread.settledAt || t.thread.settledOverride === "settled");
 
@@ -961,8 +987,13 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
                   sel.threadId === item.thread.id
                 );
               };
-              const badge = createMemo(() => resolveThreadStatusBadge(item.thread, ui.icons()));
-              const isThreadSpinning = () => isThreadBadgeSpinning(badge());
+              const badge = createMemo(() =>
+                resolveThreadStatusBadge(item.thread, ui.icons(), {
+                  environmentId: item.environmentId,
+                  context: threadStatusContext(),
+                }),
+              );
+              const isThreadSpinning = () => isThreadStatusSpinning(badge().kind);
               const showStatusLabel = () => shouldShowSidebarStatusLabel(badge());
               const prCount = () =>
                 item.thread.pullRequests?.length ??
