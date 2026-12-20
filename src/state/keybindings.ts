@@ -287,8 +287,15 @@ export function parseTuiKeySequence(
       }
       return { ok: false, error: `Invalid chord "${token}" in "${raw}"` };
     }
+    const canonicalChord = chordToCanonicalString(parsed, isMac);
+    if (chordKeys.length > 0 && canonicalChord === "escape") {
+      return {
+        ok: false,
+        error: `Cannot use bare "escape" as a continuation chord in "${raw}" because Escape cancels active prefixes`,
+      };
+    }
     chords.push(parsed);
-    chordKeys.push(chordToCanonicalString(parsed, isMac));
+    chordKeys.push(canonicalChord);
   }
 
   return {
@@ -713,36 +720,89 @@ export type ContinuationEntry =
       readonly count: number;
     };
 
+type SequenceResolution =
+  | {
+      readonly kind: "command";
+      readonly rule: CompiledKeybindingRule;
+      readonly command: TuiKeybindingCommand;
+    }
+  | {
+      readonly kind: "prefix";
+      readonly deeper: ReadonlyArray<CompiledKeybindingRule>;
+    }
+  | { readonly kind: "none" };
+
+/**
+ * Single source of truth for resolving a Key Sequence against surviving active rules:
+ * - An exact rule fires iff its index strictly beats every deeper extension sharing the prefix.
+ * - Otherwise, if any deeper extension exists, the sequence enters a Chord Prefix.
+ */
+function resolveSequenceAt(
+  seq: ReadonlyArray<string>,
+  effective: ReadonlyMap<string, CompiledKeybindingRule>,
+): SequenceResolution {
+  const exactRule = effective.get(seq.join(" "));
+  const deeper: CompiledKeybindingRule[] = [];
+  let maxContinuationIndex = -1;
+
+  for (const rule of effective.values()) {
+    if (rule.chordKeys.length > seq.length && startsWithPrefix(rule.chordKeys, seq)) {
+      deeper.push(rule);
+      if (rule.index > maxContinuationIndex) {
+        maxContinuationIndex = rule.index;
+      }
+    }
+  }
+
+  if (exactRule && exactRule.command !== null && exactRule.index > maxContinuationIndex) {
+    return { kind: "command", rule: exactRule, command: exactRule.command };
+  }
+
+  if (deeper.length > 0) {
+    return { kind: "prefix", deeper };
+  }
+
+  return { kind: "none" };
+}
+
+function isRuleReachable(
+  rule: CompiledKeybindingRule,
+  effective: ReadonlyMap<string, CompiledKeybindingRule>,
+): boolean {
+  if (rule.command === null) return false;
+  for (let len = 1; len < rule.chordKeys.length; len++) {
+    if (resolveSequenceAt(rule.chordKeys.slice(0, len), effective).kind !== "prefix") {
+      return false;
+    }
+  }
+  const finalResolution = resolveSequenceAt(rule.chordKeys, effective);
+  return finalResolution.kind === "command" && finalResolution.rule === rule;
+}
+
 function buildContinuationsFromEffective(
   prefixChords: ReadonlyArray<string>,
   effective: ReadonlyMap<string, CompiledKeybindingRule>,
 ): ReadonlyArray<ContinuationEntry> {
-  const byNextChord = new Map<string, Array<CompiledKeybindingRule>>();
+  const nextChords = new Set<string>();
   for (const rule of effective.values()) {
     if (rule.chordKeys.length <= prefixChords.length) continue;
     if (!startsWithPrefix(rule.chordKeys, prefixChords)) continue;
-    const nextChord = rule.chordKeys[prefixChords.length]!;
-    const bucket = byNextChord.get(nextChord);
-    if (bucket) bucket.push(rule);
-    else byNextChord.set(nextChord, [rule]);
+    nextChords.add(rule.chordKeys[prefixChords.length]!);
   }
 
   const out: ContinuationEntry[] = [];
-  for (const [chord, bucket] of byNextChord) {
-    const exact = bucket.find((r) => r.chordKeys.length === prefixChords.length + 1);
-    const deeper = bucket.filter((r) => r.chordKeys.length > prefixChords.length + 1);
-    const maxDeeperIndex = deeper.reduce((m, r) => Math.max(m, r.index), -1);
-
-    if (exact && exact.command !== null && exact.index > maxDeeperIndex) {
+  for (const chord of nextChords) {
+    const resolution = resolveSequenceAt([...prefixChords, chord], effective);
+    if (resolution.kind === "command") {
       out.push({
         kind: "command",
         chord,
-        label: getCommandMetadata(exact.command).shortLabel,
-        command: exact.command,
+        label: getCommandMetadata(resolution.command).shortLabel,
+        command: resolution.command,
       });
-    } else if (deeper.length > 0) {
+    } else if (resolution.kind === "prefix") {
       const groups = new Set(
-        deeper
+        resolution.deeper
           .map((r) => (r.command ? getCommandMetadata(r.command).group : null))
           .filter((g): g is NonNullable<typeof g> => g !== null),
       );
@@ -751,7 +811,7 @@ function buildContinuationsFromEffective(
         kind: "group",
         chord,
         groupLabel,
-        count: deeper.length,
+        count: resolution.deeper.length,
       });
     }
   }
@@ -792,21 +852,13 @@ export function stepKeySequence(
 
   const effective = computeSurvivingActiveRules(compiledRules, ctx);
   const nextSeq = [...pendingChords, chord];
-  const nextSeqKey = nextSeq.join(" ");
+  const resolution = resolveSequenceAt(nextSeq, effective);
 
-  const exactRule = effective.get(nextSeqKey);
-  let maxContinuationIndex = -1;
-  for (const rule of effective.values()) {
-    if (rule.chordKeys.length > nextSeq.length && startsWithPrefix(rule.chordKeys, nextSeq)) {
-      if (rule.index > maxContinuationIndex) maxContinuationIndex = rule.index;
-    }
+  if (resolution.kind === "command") {
+    return { kind: "command", command: resolution.command };
   }
 
-  if (exactRule && exactRule.command !== null && exactRule.index > maxContinuationIndex) {
-    return { kind: "command", command: exactRule.command };
-  }
-
-  if (maxContinuationIndex >= 0) {
+  if (resolution.kind === "prefix") {
     const continuations = buildContinuationsFromEffective(nextSeq, effective);
     if (continuations.length > 0) {
       return { kind: "prefix", pendingChords: nextSeq, continuations };
@@ -899,41 +951,17 @@ export function getEffectiveKeybindingRows(
 
 /**
  * Context-aware surviving bindings for the Keymap Cheatsheet: evaluates `when` expressions
- * (including `mux.*`, `isMac`, `singlePane`, `leaderReady`, etc.), applies tombstones, and omits
- * both longer prefix sequences shadowed by a later exact rule (e.g. binding `"g"` over `"g d"`)
- * and exact rules shadowed by a later longer prefix (e.g. `leaderKey: "ctrl+b"` over `ctrl+b`).
+ * (including `mux.*`, `isMac`, `singlePane`, `leaderReady`, etc.), applies tombstones, and keeps
+ * only Key Sequences that are actually reachable through live Key Sequence stepping.
  */
 export function getCheatsheetKeybindingRows(
   compiledRules: ReadonlyArray<CompiledKeybindingRule>,
   ctx: TuiKeyContext,
 ): ReadonlyArray<EffectiveKeybindingRow> {
   const effective = computeSurvivingActiveRules(compiledRules, ctx);
-  const all = [...effective.values()];
 
-  return all
-    .filter((rule) => {
-      if (rule.command === null) return false;
-      // Exclude sequences whose prefix is beaten by a later exact-match rule
-      for (let len = 1; len < rule.chordKeys.length; len++) {
-        const prefixKey = rule.chordKeys.slice(0, len).join(" ");
-        const exact = effective.get(prefixKey);
-        if (exact && exact.index > rule.index) {
-          return false;
-        }
-      }
-      // Exclude exact rules beaten by a later longer sequence extending them (e.g. combo leaderKey)
-      for (const other of all) {
-        if (
-          other.command !== null &&
-          other.chordKeys.length > rule.chordKeys.length &&
-          startsWithPrefix(other.chordKeys, rule.chordKeys) &&
-          other.index > rule.index
-        ) {
-          return false;
-        }
-      }
-      return true;
-    })
+  return [...effective.values()]
+    .filter((rule) => isRuleReachable(rule, effective))
     .map((rule) => ({
       key: rule.rawKey,
       canonicalKey: rule.canonicalKey,
