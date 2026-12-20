@@ -1,6 +1,10 @@
 import type { KeyBinding, ScrollBoxRenderable, TextareaRenderable } from "@opentui/core";
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import {
+  isProviderWorkspaceSnapshotScanning,
+  type ProviderWorkspaceSnapshotRefreshState,
+} from "@t3tools/client-runtime/providerSkills";
+import {
   deriveLatestContextWindowSnapshot,
   keptProviderTurns,
   latestProviderTurnTokenUsage,
@@ -40,6 +44,13 @@ import {
   useSpinnerFrame,
 } from "../components/Primitives.tsx";
 import { fuzzyMatch } from "../fuzzy.ts";
+import {
+  applyComposerTriggerReplacement,
+  computeTriggerWindow,
+  detectComposerMenuTrigger,
+  resolveActiveComposerProvider,
+  searchComposerSkills,
+} from "../thread/composerTriggers.ts";
 import {
   computeComposerLines,
   extractBlockFileRef,
@@ -192,6 +203,7 @@ export function ThreadSurface(props: {
 
   const [composerFocused, setComposerFocused] = createSignal(true);
   const [composerText, setComposerText] = createSignal("");
+  const [composerCursorIndex, setComposerCursorIndex] = createSignal(0);
   const [historyCursor, setHistoryCursor] = createSignal<number | null>(null);
   const [historyDraftBackup, setHistoryDraftBackup] = createSignal("");
   const [blockCursor, setBlockCursor] = createSignal(0);
@@ -201,6 +213,7 @@ export function ThreadSurface(props: {
   const [userInputStep, setUserInputStep] = createSignal(0);
   const [userInputAnswers, setUserInputAnswers] = createSignal<Record<string, string | string[]>>({});
   const [triggerIndex, setTriggerIndex] = createSignal(0);
+  const [dismissedTriggerKey, setDismissedTriggerKey] = createSignal<string | null>(null);
   const [secretInputText, setSecretInputText] = createSignal("");
   const [revealSecret, setRevealSecret] = createSignal(false);
   const [scrolledAboveBottom, setScrolledAboveBottom] = createSignal(false);
@@ -219,13 +232,35 @@ export function ThreadSurface(props: {
     syncScrolledAboveBottom();
   };
 
-  const applyComposerText = (next: string) => {
-    setComposerText(next);
-    ui.appState.setDraftText(draftKey(), next);
-    if (textareaRef && textareaRef.plainText !== next) {
-      textareaRef.setText(next);
+  const readComposerCursorIndex = (fallbackText: string): number => {
+    const ta = textareaRef;
+    if (!ta) return fallbackText.length;
+    try {
+      return ta.editBuffer.cellOffsetToStringIndex(ta.cursorOffset);
+    } catch {
+      return fallbackText.length;
     }
   };
+
+  const applyComposerText = (next: string, cursorIndex?: number) => {
+    const targetCursor = Math.max(0, Math.min(next.length, cursorIndex ?? next.length));
+    setComposerText(next);
+    setComposerCursorIndex(targetCursor);
+    ui.appState.setDraftText(draftKey(), next);
+    if (textareaRef) {
+      if (textareaRef.plainText !== next) {
+        textareaRef.replaceText(next);
+      }
+      try {
+        textareaRef.cursorOffset = textareaRef.editBuffer.stringIndexToCellOffset(targetCursor);
+      } catch {
+        // Ignore cursor positioning errors if buffer is being torn down
+      }
+      setComposerCursorIndex(targetCursor);
+    }
+  };
+
+  const activeEnvId = createMemo(() => threadRef()?.environmentId ?? ui.primaryEnvId());
 
   const activeCwd = createMemo(
     () =>
@@ -234,6 +269,53 @@ export function ThreadSurface(props: {
       ui.activeProject()?.project.workspaceRoot ??
       null,
   );
+
+  const threadServerConfig = useDynamicAtom(
+    ui.runtime.registry,
+    () => {
+      const envId = activeEnvId();
+      if (!envId || !ui.runtime.atoms.server?.configValueAtom) return null;
+      return ui.runtime.atoms.server.configValueAtom(envId);
+    },
+    null,
+  );
+
+  const activeProvider = createMemo(() =>
+    resolveActiveComposerProvider(
+      threadServerConfig() ?? ui.activeServerConfig(),
+      ui.appState.selectedProvider(),
+      scopedShell()?.thread.modelSelection?.instanceId,
+    ),
+  );
+
+  // Keep the active provider's per-cwd skills/slashCommands workspace snapshot fresh on demand
+  const providerSnapshotRefreshAtom = createMemo(() => {
+    const envId = activeEnvId();
+    const provider = activeProvider();
+    const cwd = activeCwd();
+    if (!envId || !provider || !cwd || !ui.runtime.atoms.providerWorkspaceSnapshotRefresh) {
+      return null;
+    }
+    return ui.runtime.atoms.providerWorkspaceSnapshotRefresh({
+      environmentId: envId,
+      instanceId: provider.instanceId,
+      cwd,
+    });
+  });
+
+  const providerSnapshotRefreshState = useDynamicAtom<
+    ProviderWorkspaceSnapshotRefreshState | undefined
+  >(ui.runtime.registry, providerSnapshotRefreshAtom, undefined);
+
+  const workspaceSkillsScanning = () =>
+    isProviderWorkspaceSnapshotScanning(providerSnapshotRefreshState());
+
+  const refreshProviderWorkspaceSnapshot = () => {
+    const atom = providerSnapshotRefreshAtom();
+    if (atom) {
+      ui.runtime.registry.refresh(atom);
+    }
+  };
 
   // Live working-tree diff stat badge (`+add -del`) for statusline (OpenCode / Oh-My-Pi style)
   const vcsStatusRes = useDynamicAtom(
@@ -278,10 +360,32 @@ export function ThreadSurface(props: {
     return buildContextMeter(snap.usedTokens, snap.maxTokens ?? null, snap.usedPercentage ?? null, 5);
   });
 
+  // Cursor-aware inline trigger detection (`/` commands, `@` files/threads/projects, `$` skills)
+  const detectedTrigger = createMemo(() =>
+    detectComposerMenuTrigger(composerText(), composerCursorIndex()),
+  );
+
+  const detectedTriggerKey = createMemo(() => {
+    const t = detectedTrigger();
+    return t ? `${t.kind}:${t.rangeStart}:${t.query}` : null;
+  });
+
+  createEffect(
+    on(detectedTriggerKey, (key) => {
+      setTriggerIndex(0);
+      if (key === null || dismissedTriggerKey() !== key) {
+        setDismissedTriggerKey(null);
+      }
+      if (detectedTrigger()?.kind === "$") {
+        refreshProviderWorkspaceSnapshot();
+      }
+    }),
+  );
+
   // Live workspace file search when typing `@...` in composer (OpenCode / Claude Code style)
   const activeAtQuery = createMemo<string | null>(() => {
-    const m = composerText().match(/(?:^|\s)@([^\s]*)$/);
-    return m ? (m[1] ?? "") : null;
+    const t = detectedTrigger();
+    return t?.kind === "@" ? t.query : null;
   });
 
   const atFileSearchRes = useDynamicAtom(
@@ -289,7 +393,7 @@ export function ThreadSurface(props: {
     () => {
       const q = activeAtQuery();
       if (q === null) return null;
-      const envId = threadRef()?.environmentId ?? ui.primaryEnvId();
+      const envId = activeEnvId();
       const dir = activeCwd();
       if (!envId || !dir || !ui.runtime.atoms.projects?.searchEntries) return null;
       return ui.runtime.atoms.projects.searchEntries({
@@ -314,15 +418,24 @@ export function ThreadSurface(props: {
     on(draftKey, () => {
       setHistoryCursor(null);
       setHistoryDraftBackup("");
+      setDismissedTriggerKey(null);
       setScrolledAboveBottom(false);
     }),
   );
   createEffect(() => {
     const key = draftKey();
     const saved = ui.appState.getDraftText(key);
-    setComposerText(saved);
+    if (untrack(composerText) !== saved) {
+      setComposerText(saved);
+      setComposerCursorIndex(saved.length);
+    }
     if (textareaRef && textareaRef.plainText !== saved) {
       textareaRef.setText(saved);
+      try {
+        textareaRef.cursorOffset = textareaRef.editBuffer.stringIndexToCellOffset(saved.length);
+      } catch {
+        // Ignore if buffer is unavailable
+      }
     }
   });
 
@@ -509,10 +622,14 @@ export function ThreadSurface(props: {
     }
   });
 
-  // Inline `@` (workspace files + threads + projects) / `/` trigger completions with fuzzy match indices
+  // Inline `@` (files/threads/projects), `$` (provider skills), and `/` trigger completions
   const activeTrigger = createMemo<{
-    kind: "/" | "@";
+    kind: "/" | "@" | "$";
     query: string;
+    rangeStart: number;
+    rangeEnd: number;
+    emptyMessage?: string;
+    scanning?: boolean;
     items: Array<{
       label: string;
       insert: string;
@@ -520,9 +637,13 @@ export function ThreadSurface(props: {
       matchIndices?: ReadonlyArray<number>;
     }>;
   } | null>(() => {
-    const text = composerText();
-    if (text.startsWith("/") && !text.includes("\n") && !text.includes(" ")) {
-      const q = text.toLowerCase();
+    const trig = detectedTrigger();
+    if (!trig) return null;
+    const key = `${trig.kind}:${trig.rangeStart}:${trig.query}`;
+    if (dismissedTriggerKey() === key) return null;
+
+    if (trig.kind === "/") {
+      const q = trig.query.toLowerCase();
       const matched: Array<{
         label: string;
         insert: string;
@@ -531,7 +652,7 @@ export function ThreadSurface(props: {
         score: number;
       }> = [];
       for (const s of SLASH_SUGGESTIONS) {
-        const fm = q.length > 1 ? fuzzyMatch(q.slice(1), s.cmd.slice(1)) : { score: 0, indices: [] };
+        const fm = q.length > 0 ? fuzzyMatch(q, s.cmd.slice(1)) : { score: 0, indices: [] };
         if (fm) {
           matched.push({
             label: s.cmd,
@@ -544,12 +665,37 @@ export function ThreadSurface(props: {
       }
       matched.sort((a, b) => b.score - a.score);
       if (matched.length > 0) {
-        return { kind: "/", query: q, items: matched };
+        return {
+          kind: "/",
+          query: q,
+          rangeStart: trig.rangeStart,
+          rangeEnd: trig.rangeEnd,
+          items: matched,
+        };
       }
+      return null;
     }
-    const atQuery = activeAtQuery();
-    if (atQuery !== null) {
-      const q = atQuery.trim();
+
+    if (trig.kind === "$") {
+      const skillItems = searchComposerSkills(activeProvider(), activeCwd(), trig.query);
+      const scanning = workspaceSkillsScanning();
+      return {
+        kind: "$",
+        query: trig.query,
+        rangeStart: trig.rangeStart,
+        rangeEnd: trig.rangeEnd,
+        scanning,
+        emptyMessage: scanning
+          ? "Scanning skills…"
+          : trig.query
+            ? `No skills matching "${trig.query}"`
+            : "No skills available for this provider",
+        items: skillItems,
+      };
+    }
+
+    if (trig.kind === "@") {
+      const q = trig.query.trim();
       const candidates: Array<{
         label: string;
         insert: string;
@@ -598,11 +744,35 @@ export function ThreadSurface(props: {
         }
       }
       if (candidates.length > 0) {
-        return { kind: "@", query: q, items: candidates.slice(0, 10) };
+        return {
+          kind: "@",
+          query: q,
+          rangeStart: trig.rangeStart,
+          rangeEnd: trig.rangeEnd,
+          items: candidates.slice(0, 10),
+        };
       }
     }
     return null;
   });
+
+  const acceptTriggerItem = (
+    trig: NonNullable<ReturnType<typeof activeTrigger>>,
+    itemIndex: number,
+  ) => {
+    if (trig.items.length === 0) return;
+    const chosen = trig.items[((itemIndex % trig.items.length) + trig.items.length) % trig.items.length];
+    if (!chosen) return;
+    const cur = textareaRef ? textareaRef.plainText : composerText();
+    const { text: nextText, cursor: nextCursor } = applyComposerTriggerReplacement(
+      cur,
+      trig.rangeStart,
+      trig.rangeEnd,
+      chosen.insert,
+    );
+    setDismissedTriggerKey(null);
+    applyComposerText(nextText, nextCursor);
+  };
 
   const handleSubmitPrompt = async (opts?: {
     steer?: boolean;
@@ -622,6 +792,8 @@ export function ThreadSurface(props: {
       setHistoryCursor(null);
       setHistoryDraftBackup("");
       setComposerText("");
+      setComposerCursorIndex(0);
+      setDismissedTriggerKey(null);
       ui.appState.setDraftText(key, "");
       if (textareaRef) textareaRef.clear();
     }
@@ -847,33 +1019,43 @@ export function ThreadSurface(props: {
       }
     }
 
-    // Inline @ / / trigger completion navigation
+    // Inline @ / $ / / trigger completion navigation
     const trig = activeTrigger();
     if (trig && composerFocused()) {
-      if (key.name === "down") {
+      if (key.name === "escape" && !key.ctrl && !key.option && !key.meta && !key.super) {
         key.preventDefault();
-        setTriggerIndex((i) => (i + 1) % trig.items.length);
+        setDismissedTriggerKey(`${trig.kind}:${trig.rangeStart}:${trig.query}`);
         return;
       }
-      if (key.name === "up") {
-        key.preventDefault();
-        setTriggerIndex((i) => (i - 1 + trig.items.length) % trig.items.length);
-        return;
-      }
-      if (key.name === "tab") {
-        key.preventDefault();
-        const chosen = trig.items[triggerIndex() % trig.items.length];
-        if (chosen) {
-          const cur = composerText();
-          const replaced =
-            trig.kind === "/"
-              ? `${chosen.insert} `
-              : cur.replace(/(?:^|\s)@[^\s]*$/, (m) =>
-                  m.startsWith(" ") ? ` ${chosen.insert} ` : `${chosen.insert} `,
-                );
-          applyComposerText(replaced);
+      if (trig.items.length > 0) {
+        if (
+          (key.name === "down" && !key.ctrl && !key.option && !key.meta) ||
+          (key.ctrl && !key.option && !key.shift && key.name === "n")
+        ) {
+          key.preventDefault();
+          setTriggerIndex((i) => (i + 1) % trig.items.length);
+          return;
         }
-        return;
+        if (
+          (key.name === "up" && !key.ctrl && !key.option && !key.meta) ||
+          (key.ctrl && !key.option && !key.shift && key.name === "p")
+        ) {
+          key.preventDefault();
+          setTriggerIndex((i) => (i - 1 + trig.items.length) % trig.items.length);
+          return;
+        }
+        if (
+          (key.name === "tab" || key.name === "return" || key.name === "kpenter") &&
+          !key.ctrl &&
+          !key.option &&
+          !key.meta &&
+          !key.super &&
+          !key.shift
+        ) {
+          key.preventDefault();
+          acceptTriggerItem(trig, triggerIndex());
+          return;
+        }
       }
     }
 
@@ -2347,47 +2529,85 @@ export function ThreadSurface(props: {
         </box>
       </Show>
 
-      {/* Inline @ / / Trigger Floating Popover with Fuzzy Match Highlights */}
+      {/* Inline @ / $ / / Trigger Floating Popover with Fuzzy Match Highlights */}
       <Show when={composerFocused() ? activeTrigger() : null}>
-        {(trig) => (
-          <box
-            flexDirection="column"
-            marginLeft={1}
-            marginRight={1}
-            border={true}
-            borderStyle="rounded"
-            borderColor={c().accent}
-            backgroundColor={c().surfaceOverlay}
-            paddingLeft={1}
-            paddingRight={1}
-          >
-            <For each={trig().items}>
-              {(item, idx) => {
-                const active = () => idx() === triggerIndex() % trig().items.length;
-                return (
-                  <box
-                    flexDirection="row"
-                    justifyContent="space-between"
-                    backgroundColor={active() ? c().sidebarRowActive : undefined}
-                  >
-                    <HighlightedText
-                      text={item.label}
-                      indices={item.matchIndices}
-                      fg={active() ? c().text : c().sidebarForeground}
-                      matchFg={c().accent}
-                      bold={active()}
-                    />
-                    <Show when={item.desc}>
-                      <text fg={c().textMuted} flexShrink={0} wrapMode="none">
-                        {` ${item.desc}`}
-                      </text>
-                    </Show>
-                  </box>
-                );
-              }}
-            </For>
-          </box>
-        )}
+        {(trig) => {
+          const win = createMemo(() =>
+            computeTriggerWindow(trig().items.length, triggerIndex(), 8),
+          );
+          const visibleRows = createMemo(() => {
+            const { start, end } = win();
+            return trig().items.slice(start, end).map((item, offset) => ({
+              item,
+              absIdx: start + offset,
+            }));
+          });
+          return (
+            <box
+              flexDirection="column"
+              flexShrink={0}
+              marginLeft={1}
+              marginRight={1}
+              border={true}
+              borderStyle="rounded"
+              borderColor={c().accent}
+              backgroundColor={c().surfaceOverlay}
+              paddingLeft={1}
+              paddingRight={1}
+            >
+              <Show when={trig().kind === "$" && (trig().items.length > 8 || trig().scanning)}>
+                <box flexDirection="row" justifyContent="space-between">
+                  <text fg={c().textMuted} wrapMode="none">
+                    {trig().scanning
+                      ? "Skills · scanning…"
+                      : `Skills (${win().activeIndex + 1}/${trig().items.length})`}
+                  </text>
+                  <text fg={c().textMuted} wrapMode="none">
+                    {"↑↓ · Tab/Enter insert · Esc close"}
+                  </text>
+                </box>
+              </Show>
+              <Show
+                when={trig().items.length > 0}
+                fallback={
+                  <text fg={c().textMuted} wrapMode="none">
+                    {trig().emptyMessage ?? "No matches"}
+                  </text>
+                }
+              >
+                <For each={visibleRows()}>
+                  {(row) => {
+                    const active = () => row.absIdx === win().activeIndex;
+                    const maxDescWidth = () =>
+                      Math.max(12, paneWidth() - row.item.label.length - 10);
+                    return (
+                      <box
+                        flexDirection="row"
+                        flexShrink={0}
+                        justifyContent="space-between"
+                        backgroundColor={active() ? c().sidebarRowActive : undefined}
+                        onMouseDown={() => acceptTriggerItem(trig(), row.absIdx)}
+                      >
+                        <HighlightedText
+                          text={row.item.label}
+                          indices={row.item.matchIndices}
+                          fg={active() ? c().text : c().sidebarForeground}
+                          matchFg={c().accent}
+                          bold={active()}
+                        />
+                        <Show when={row.item.desc && paneWidth() >= 44}>
+                          <text fg={c().textMuted} flexShrink={1} wrapMode="none">
+                            {` ${truncateText(row.item.desc!, maxDescWidth())}`}
+                          </text>
+                        </Show>
+                      </box>
+                    );
+                  }}
+                </For>
+              </Show>
+            </box>
+          );
+        }}
       </Show>
 
       {/* Reply Quote / Attachments Context Strip */}
@@ -2438,7 +2658,7 @@ export function ThreadSurface(props: {
               isRunning()
                 ? "Queue follow-up or Ctrl+Enter to steer…"
                 : composerFocused()
-                  ? "Ask anything… (@ files, / cmds, Ctrl+G $EDITOR, Esc normal)"
+                  ? "Ask anything… (@ files, $ skills, / cmds, Ctrl+G $EDITOR, Esc normal)"
                   : "Press i to compose · j/k navigate · Space leader · ? keymap"
             }
             height={composerLines()}
@@ -2450,9 +2670,15 @@ export function ThreadSurface(props: {
               const val = textareaRef?.plainText ?? "";
               if (val !== composerText()) {
                 setHistoryCursor(null);
+                refreshProviderWorkspaceSnapshot();
               }
               setComposerText(val);
+              setComposerCursorIndex(readComposerCursorIndex(val));
               ui.appState.setDraftText(draftKey(), val);
+            }}
+            onCursorChange={() => {
+              const val = textareaRef?.plainText ?? composerText();
+              setComposerCursorIndex(readComposerCursorIndex(val));
             }}
             onSubmit={() => {
               void handleSubmitPrompt();

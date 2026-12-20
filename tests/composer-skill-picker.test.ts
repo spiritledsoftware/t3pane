@@ -1,0 +1,556 @@
+import { describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import type { ProviderWorkspaceSnapshotRefreshState } from "@t3tools/client-runtime/providerSkills";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ThreadId,
+  type OrchestrationV2ShellSnapshot,
+  type ServerConfig,
+  type ServerProvider,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import { Atom, AtomRegistry } from "effect/reactivity";
+import {
+  FrameDecoder,
+  FrameType,
+  encodeFrame,
+  encodeJsonFrame,
+} from "../src/attach/protocol.ts";
+import { startDaemonServer } from "../src/daemon/server.ts";
+import { NoneMuxProvider } from "../src/mux/providers/none.ts";
+import type { T3ClientRuntime } from "../src/runtime/clientRuntime.ts";
+import { createAppState } from "../src/state/appState.ts";
+import { mountSurface } from "../src/ui/mountSurface.tsx";
+import {
+  applyComposerTriggerReplacement,
+  computeTriggerWindow,
+  detectComposerMenuTrigger,
+  resolveActiveComposerProvider,
+  searchComposerSkills,
+} from "../src/ui/thread/composerTriggers.ts";
+
+const ESC = String.fromCharCode(0x1b);
+const BEL = String.fromCharCode(0x07);
+const stripAnsi = (text: string) =>
+  text
+    .replace(new RegExp(`${ESC}\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\)`, "g"), "")
+    .replace(new RegExp(`${ESC}\\[[0-?]*[ -/]*[@-~]`, "g"), "")
+    .replace(new RegExp(`${ESC}[P_^][^${ESC}]*${ESC}\\\\`, "g"), "")
+    .replace(new RegExp(`${ESC}[@-Z\\\\-_]`, "g"), "");
+
+function makeProvider(overrides: Partial<ServerProvider> = {}): ServerProvider {
+  return {
+    instanceId: ProviderInstanceId.make("antigravity"),
+    driver: ProviderDriverKind.make("antigravity"),
+    displayName: "Antigravity",
+    enabled: true,
+    installed: true,
+    version: "1.0.0",
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-12-20T00:00:00.000Z",
+    models: [
+      {
+        slug: "gemini-4-neon",
+        name: "Gemini Neon",
+        capabilities: { streaming: true, tools: true },
+      },
+    ],
+    slashCommands: [],
+    skills: [],
+    ...overrides,
+  } as unknown as ServerProvider;
+}
+
+describe("composerTriggers pure helpers", () => {
+  test("detects $, @, and / triggers at cursor and excludes currency amounts and colons", () => {
+    expect(detectComposerMenuTrigger("$", 1)).toEqual({
+      kind: "$",
+      query: "",
+      rangeStart: 0,
+      rangeEnd: 1,
+    });
+    expect(detectComposerMenuTrigger("please run $rev now", 15)).toEqual({
+      kind: "$",
+      query: "rev",
+      rangeStart: 11,
+      rangeEnd: 15,
+    });
+    expect(detectComposerMenuTrigger("line 1\n$diag", 12)).toEqual({
+      kind: "$",
+      query: "diag",
+      rangeStart: 7,
+      rangeEnd: 12,
+    });
+
+    // Currency amounts must not trigger the skill picker
+    expect(detectComposerMenuTrigger("$5", 2)).toBeNull();
+    expect(detectComposerMenuTrigger("$10k", 4)).toBeNull();
+    expect(detectComposerMenuTrigger("costs $9.99", 11)).toBeNull();
+    expect(detectComposerMenuTrigger("$20/month", 9)).toBeNull();
+
+    // Bare colon must not hijack Vim / prose colons
+    expect(detectComposerMenuTrigger(":review", 7)).toBeNull();
+
+    // `@` and `/` triggers continue to work
+    expect(detectComposerMenuTrigger("check @src/app.ts", 17)).toEqual({
+      kind: "@",
+      query: "src/app.ts",
+      rangeStart: 6,
+      rangeEnd: 17,
+    });
+    expect(detectComposerMenuTrigger("/mod", 4)).toEqual({
+      kind: "/",
+      query: "mod",
+      rangeStart: 0,
+      rangeEnd: 4,
+    });
+    expect(detectComposerMenuTrigger("run /mod", 8)).toBeNull();
+    expect(detectComposerMenuTrigger("/src/a.ts", 9)).toBeNull();
+  });
+
+  test("resolves active provider with explicit selection > thread selection > first enabled", () => {
+    const p1 = makeProvider({ instanceId: ProviderInstanceId.make("codex"), displayName: "Codex" });
+    const p2 = makeProvider({
+      instanceId: ProviderInstanceId.make("antigravity"),
+      displayName: "Antigravity",
+    });
+    const cfg = { providers: [p1, p2] } as unknown as ServerConfig;
+
+    expect(resolveActiveComposerProvider(cfg, "antigravity", "codex")?.instanceId).toBe(
+      p2.instanceId,
+    );
+    expect(resolveActiveComposerProvider(cfg, null, "antigravity")?.instanceId).toBe(p2.instanceId);
+    expect(resolveActiveComposerProvider(cfg, null, null)?.instanceId).toBe(p1.instanceId);
+  });
+
+  test("filters, deduplicates, prefers cwd workspaceSnapshots, and ranks skill matches", () => {
+    const cwd = "/workspace/demo-repo";
+    const provider = makeProvider({
+      skills: [{ name: "fallback-skill", path: "/global/SKILL.md", enabled: true }],
+      workspaceSnapshots: [
+        {
+          cwd,
+          checkedAt: "2026-12-20T00:00:00.000Z",
+          slashCommands: [],
+          skills: [
+            { name: "code-review", path: "/dup-disabled/SKILL.md", enabled: false },
+            {
+              name: "code-review",
+              path: "/repo/code-review/SKILL.md",
+              enabled: true,
+              shortDescription: "Review branch changes",
+            },
+            {
+              name: "diagnosing-bugs",
+              path: "/repo/diagnosing-bugs/SKILL.md",
+              enabled: true,
+              description: "Diagnosis loop for hard bugs",
+            },
+            {
+              name: "agent-only",
+              path: "/repo/agent-only/SKILL.md",
+              enabled: true,
+              userInvocable: false,
+            },
+          ],
+        },
+      ],
+    });
+
+    const all = searchComposerSkills(provider, cwd, "");
+    expect(all.map((s) => s.label)).toEqual(["$code-review", "$diagnosing-bugs"]);
+
+    // Other cwd falls back to global skills
+    const fallback = searchComposerSkills(provider, "/other/repo", "");
+    expect(fallback.map((s) => s.label)).toEqual(["$fallback-skill"]);
+
+    // Fuzzy query ranks name match and offsets indices past leading `$`
+    const matched = searchComposerSkills(provider, cwd, "rev");
+    expect(matched.map((s) => s.label)).toEqual(["$code-review"]);
+    expect(matched[0]?.matchIndices).toEqual([6, 7, 8]);
+  });
+
+  test("replaces trigger ranges cleanly without double spaces and computes sliding window", () => {
+    expect(applyComposerTriggerReplacement("$rev", 0, 4, "$code-review")).toEqual({
+      text: "$code-review ",
+      cursor: 13,
+    });
+    expect(applyComposerTriggerReplacement("run $rev please", 4, 8, "$code-review")).toEqual({
+      text: "run $code-review please",
+      cursor: 17,
+    });
+
+    expect(computeTriggerWindow(50, 0, 8)).toEqual({ start: 0, end: 8, activeIndex: 0 });
+    expect(computeTriggerWindow(50, 25, 8)).toEqual({ start: 21, end: 29, activeIndex: 25 });
+    expect(computeTriggerWindow(50, 49, 8)).toEqual({ start: 42, end: 50, activeIndex: 49 });
+    expect(computeTriggerWindow(50, -1, 8)).toEqual({ start: 42, end: 50, activeIndex: 49 });
+  });
+});
+
+interface LiveHarnessOptions {
+  readonly provider: ServerProvider;
+  readonly initialRefreshState?: ProviderWorkspaceSnapshotRefreshState;
+}
+
+async function createLiveThreadHarness(options: LiveHarnessOptions) {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-skill-picker-"));
+  const prevT3Home = process.env.T3_HOME;
+  process.env.T3_HOME = tmpHome;
+
+  const envId = EnvironmentId.make("env-local");
+  const projectId = ProjectId.make("proj-1");
+  const threadId = ThreadId.make("thread-1");
+  const cwd = "/workspace/demo-repo";
+  const instanceId = options.provider.instanceId;
+
+  const makeConfig = (provider: ServerProvider): ServerConfig =>
+    ({
+      environment: { environmentId: envId, label: "Local", serverVersion: "1.0.0" },
+      providers: [provider],
+      availableEditors: [],
+      environmentThemes: [],
+    }) as unknown as ServerConfig;
+
+  const initialConfig = makeConfig(options.provider);
+  const shellSnapshot = {
+    projects: [
+      {
+        id: projectId,
+        title: "demo-repo",
+        workspaceRoot: cwd,
+        deletedAt: null,
+      },
+    ],
+    threads: [
+      {
+        id: threadId,
+        projectId,
+        title: "Fix skill picker",
+        status: "idle",
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        modelSelection: {
+          instanceId,
+          model: "gemini-4-neon",
+        },
+        worktreePath: cwd,
+        deletedAt: null,
+        archivedAt: null,
+      },
+    ],
+  } as unknown as OrchestrationV2ShellSnapshot;
+
+  const registry = AtomRegistry.make();
+  const configAtom = Atom.make<ServerConfig | null>(initialConfig);
+  const allConfigsAtom = Atom.make(new Map<EnvironmentId, ServerConfig>([[envId, initialConfig]]));
+  const allShellsAtom = Atom.make(
+    new Map<EnvironmentId, OrchestrationV2ShellSnapshot>([[envId, shellSnapshot]]),
+  );
+  const refreshStateAtom = Atom.make<ProviderWorkspaceSnapshotRefreshState>(
+    options.initialRefreshState ?? {
+      requestedAt: null,
+      retryNotBefore: null,
+      failedAttempts: 0,
+      hadSnapshot: true,
+      snapshotPending: false,
+    },
+  );
+
+  const refreshTargets: Array<{ environmentId: string; instanceId: string; cwd: string }> = [];
+  const startTurnCalls: Array<unknown> = [];
+
+  const runtime = {
+    discovered: null,
+    hasAuth: false,
+    registry,
+    atoms: {
+      catalog: {
+        catalogValueAtom: Atom.make({
+          isReady: true,
+          entries: new Map([
+            [envId, { enabled: true, target: { label: "Local" }, status: "connected" }],
+          ]),
+        }),
+      },
+      allShellSnapshotsAtom: allShellsAtom,
+      allServerConfigsAtom: allConfigsAtom,
+      server: {
+        configValueAtom: () => configAtom,
+        providersValueAtom: () => Atom.make(initialConfig.providers),
+      },
+      providerWorkspaceSnapshotRefresh: (target: {
+        environmentId: EnvironmentId;
+        instanceId: ProviderInstanceId;
+        cwd: string;
+      }) => {
+        refreshTargets.push(target);
+        return refreshStateAtom;
+      },
+      shell: { stateValueAtom: () => Atom.make(null) },
+      threadDetails: {
+        threadAtom: () => Atom.make(null),
+        isolatedTimelineVisibleTurnItemsAtom: () => Atom.make([]),
+        pendingRequestsAtom: () => Atom.make(null),
+        queueWorkflowAtom: () => Atom.make(null),
+        checkpointSummariesAtom: () => Atom.make([]),
+      },
+      threadCommands: {
+        startTurn: Atom.fn(() =>
+          Effect.sync(() => {
+            startTurnCalls.push(true);
+          }),
+        ),
+      },
+    },
+    notifyWakeup() {},
+    async dispose() {
+      await registry.dispose();
+    },
+  } as unknown as T3ClientRuntime;
+
+  const appState = createAppState();
+  appState.selectThread(envId, threadId, false);
+  const sockPath = path.join(tmpHome, `skill-live-${process.pid}-${Math.random().toString(36).slice(2)}.sock`);
+
+  const daemon = await startDaemonServer({
+    sessionName: `skill-live-${process.pid}`,
+    socketPath: sockPath,
+    runtime,
+    appState,
+    mux: new NoneMuxProvider(),
+    cliEntryPath: "/unused",
+    mountFn: mountSurface,
+  });
+
+  let out = "";
+  const sock = net.createConnection(sockPath);
+  const decoder = new FrameDecoder();
+  await new Promise<void>((resolve, reject) => {
+    sock.on("connect", () => {
+      sock.write(
+        encodeJsonFrame(FrameType.HELLO, {
+          surfaceId: "main",
+          cols: 120,
+          rows: 36,
+          pid: process.pid,
+          env: { TERM: "xterm-256color" },
+        }),
+      );
+      resolve();
+    });
+    sock.on("error", reject);
+  });
+  sock.on("data", (chunk: Buffer) => {
+    for (const f of decoder.push(chunk)) {
+      if (f.type === FrameType.OUTPUT) out += f.payload.toString("utf8");
+    }
+  });
+
+  const waitForText = async (needle: string, timeoutMs = 1500) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (stripAnsi(out).includes(needle)) return true;
+      await Bun.sleep(20);
+    }
+    return false;
+  };
+
+  return {
+    envId,
+    threadId,
+    cwd,
+    instanceId,
+    appState,
+    refreshTargets,
+    startTurnCalls,
+    sendInput(data: string | Buffer) {
+      sock.write(encodeFrame(FrameType.INPUT, typeof data === "string" ? Buffer.from(data, "utf8") : data));
+    },
+    clearOutput() {
+      out = "";
+    },
+    getPlainOutput() {
+      return stripAnsi(out);
+    },
+    waitForText,
+    updateProvider(nextProvider: ServerProvider, nextRefreshState?: ProviderWorkspaceSnapshotRefreshState) {
+      const nextConfig = makeConfig(nextProvider);
+      registry.set(configAtom, nextConfig);
+      registry.set(allConfigsAtom, new Map([[envId, nextConfig]]));
+      if (nextRefreshState) {
+        registry.set(refreshStateAtom, nextRefreshState);
+      }
+    },
+    async cleanup() {
+      sock.destroy();
+      await daemon.close();
+      await runtime.dispose();
+      if (prevT3Home === undefined) delete process.env.T3_HOME;
+      else process.env.T3_HOME = prevT3Home;
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    },
+  };
+}
+
+describe("TUI composer $ skill picker (live OpenTUI)", () => {
+  const defaultWorkspaceProvider = () =>
+    makeProvider({
+      skills: [
+        {
+          name: "global-fallback-skill",
+          path: "/global/SKILL.md",
+          enabled: true,
+          description: "Fallback skill when no workspace snapshot exists",
+        },
+      ],
+      workspaceSnapshots: [
+        {
+          cwd: "/workspace/demo-repo",
+          checkedAt: "2026-12-20T00:00:00.000Z",
+          slashCommands: [],
+          skills: [
+            {
+              name: "code-review",
+              path: "/workspace/demo-repo/.agents/skills/code-review/SKILL.md",
+              enabled: true,
+              shortDescription: "Review branch changes along standards and spec",
+              scope: "project",
+            },
+            {
+              name: "diagnosing-bugs",
+              path: "/workspace/demo-repo/.agents/skills/diagnosing-bugs/SKILL.md",
+              enabled: true,
+              description: "Diagnosis loop for hard bugs",
+              scope: "personal",
+            },
+            {
+              name: "disabled-skill",
+              path: "/workspace/demo-repo/.agents/skills/disabled/SKILL.md",
+              enabled: false,
+              description: "Should not appear",
+            },
+            {
+              name: "agent-only-skill",
+              path: "/workspace/demo-repo/.agents/skills/agent-only/SKILL.md",
+              enabled: true,
+              userInvocable: false,
+              description: "Should not appear",
+            },
+          ],
+        },
+      ],
+    });
+
+  test("typing $ opens provider skill picker, filters, and inserts $skill on Enter without submitting", async () => {
+    const h = await createLiveThreadHarness({ provider: defaultWorkspaceProvider() });
+    try {
+      expect(await h.waitForText("Fix skill picker", 2500)).toBe(true);
+
+      // Type `$` -> opens skill picker showing workspace skills only (excluding disabled/agent-only)
+      h.clearOutput();
+      h.sendInput("$");
+      expect(await h.waitForText("$code-review")).toBe(true);
+      expect(h.getPlainOutput()).toContain("$diagnosing-bugs");
+      expect(h.getPlainOutput()).not.toContain("disabled-skill");
+      expect(h.getPlainOutput()).not.toContain("agent-only-skill");
+      expect(h.refreshTargets.some((t) => t.instanceId === h.instanceId && t.cwd === h.cwd)).toBe(
+        true,
+      );
+
+      // Narrow with `diag` and press Enter -> inserts `$diagnosing-bugs ` without submitting
+      h.clearOutput();
+      h.sendInput("diag");
+      expect(await h.waitForText("$diagnosing-bugs")).toBe(true);
+
+      h.sendInput("\r");
+      await Bun.sleep(100);
+      expect(h.appState.getDraftText(h.threadId)).toBe("$diagnosing-bugs ");
+      expect(h.startTurnCalls.length).toBe(0);
+
+      // Continue typing after insertion
+      h.sendInput("check auth");
+      await Bun.sleep(80);
+      expect(h.appState.getDraftText(h.threadId)).toBe("$diagnosing-bugs check auth");
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  test("mid-sentence $ supports Down arrow navigation, Tab insertion, and Escape dismissal while staying in INSERT", async () => {
+    const h = await createLiveThreadHarness({ provider: defaultWorkspaceProvider() });
+    try {
+      expect(await h.waitForText("Fix skill picker", 2500)).toBe(true);
+
+      // Mid-sentence `$` -> navigate Down to second item -> Tab inserts in place
+      h.clearOutput();
+      h.sendInput("please run $");
+      expect(await h.waitForText("$code-review")).toBe(true);
+      expect(h.getPlainOutput()).toContain("$diagnosing-bugs");
+
+      // Arrow Down (`\x1b[B`) moves highlight to `$diagnosing-bugs`, then Tab inserts it
+      h.sendInput("\x1b[B");
+      await Bun.sleep(40);
+      h.sendInput("\t");
+      await Bun.sleep(100);
+      expect(h.appState.getDraftText(h.threadId)).toBe("please run $diagnosing-bugs ");
+
+      // Typing another `$` then pressing Esc dismisses popover without leaving INSERT mode
+      h.clearOutput();
+      h.sendInput("$");
+      expect(await h.waitForText("$code-review")).toBe(true);
+
+      h.sendInput(Buffer.from([0x1b]));
+      await Bun.sleep(80);
+      expect(h.appState.threadMode()).toBe("insert");
+
+      // Second Esc exits INSERT mode into NORMAL mode
+      h.sendInput(Buffer.from([0x1b]));
+      await Bun.sleep(80);
+      expect(h.appState.threadMode()).toBe("normal");
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  test("shows scanning state while workspace skills load on demand, then reactively populates skills", async () => {
+    const emptyProvider = makeProvider({ skills: [] });
+    const h = await createLiveThreadHarness({
+      provider: emptyProvider,
+      initialRefreshState: {
+        requestedAt: Date.now(),
+        retryNotBefore: null,
+        failedAttempts: 0,
+        hadSnapshot: false,
+        snapshotPending: true,
+      },
+    });
+    try {
+      expect(await h.waitForText("Fix skill picker", 2500)).toBe(true);
+
+      h.clearOutput();
+      h.sendInput("$");
+      expect(await h.waitForText("Scanning skills…")).toBe(true);
+
+      // Simulate on-demand refreshProviders completing with discovered workspace skills
+      h.clearOutput();
+      h.updateProvider(defaultWorkspaceProvider(), {
+        requestedAt: null,
+        retryNotBefore: null,
+        failedAttempts: 0,
+        hadSnapshot: true,
+        snapshotPending: false,
+      });
+      expect(await h.waitForText("$code-review")).toBe(true);
+      expect(h.getPlainOutput()).toContain("$diagnosing-bugs");
+    } finally {
+      await h.cleanup();
+    }
+  });
+});
