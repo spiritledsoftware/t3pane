@@ -23,7 +23,6 @@ import {
 import { isThreadSettled } from "../../state/threadStatus.ts";
 import {
   formatRelativeTime,
-  resolveThreadStatusBadge,
   toneColor,
   truncateText,
   useSurfaceKeyContext,
@@ -76,11 +75,7 @@ const EFFORT_LEVELS = [
 function ThreadLivePreview(props: { readonly scoped: ScopedThread }) {
   const ui = useT3Ui();
   const c = () => ui.theme().colors;
-  const badge = () =>
-    resolveThreadStatusBadge(props.scoped.thread, ui.icons(), {
-      environmentId: props.scoped.environmentId,
-      context: ui.threadStatusContext(),
-    });
+  const badge = () => ui.resolveThreadBadge(props.scoped);
 
   const items = useDynamicAtom(
     ui.runtime.registry,

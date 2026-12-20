@@ -27,14 +27,13 @@ import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import {
   formatDuration,
   formatRelativeTime,
-  resolveThreadStatusBadge,
   toneColor,
   truncateText,
   useSurfaceKeyContext,
   useT3Ui,
 } from "../context.tsx";
 import { formatLeaderDisplay } from "../../state/keybindings.ts";
-import { isThreadSettled } from "../../state/threadStatus.ts";
+import { isThreadSettled, isThreadStatusSpinning } from "../../state/threadStatus.ts";
 import { getTuiThreadVisitTracker } from "../../state/threadVisits.ts";
 import {
   extractSelectionEffortLabel,
@@ -1076,7 +1075,17 @@ export function ThreadSurface(props: {
     );
   };
 
-  const spinner = useSpinnerFrame(isRunning);
+  const statusBadge = createMemo(() => {
+    const sh = scopedShell();
+    return sh ? ui.resolveThreadBadge(sh) : null;
+  });
+
+  const isHeaderSpinning = createMemo(() => {
+    const b = statusBadge();
+    return b !== null && isThreadStatusSpinning(b.kind);
+  });
+
+  const spinner = useSpinnerFrame(() => isRunning() || isHeaderSpinning());
   const nowClock = useElapsedClock(isRunning);
 
   const elapsedLabel = createMemo(() => {
@@ -1574,15 +1583,6 @@ export function ThreadSurface(props: {
     const t = scopedShell()?.thread;
     return Boolean(t && isThreadSettled(t));
   };
-  const statusBadge = createMemo(() => {
-    const sh = scopedShell();
-    return sh
-      ? resolveThreadStatusBadge(sh.thread, ui.icons(), {
-          environmentId: sh.environmentId,
-          context: ui.threadStatusContext(),
-        })
-      : null;
-  });
 
   const paneWidth = createMemo(() => {
     if (props.standalone) return Math.max(30, dims().width);
@@ -1687,7 +1687,7 @@ export function ThreadSurface(props: {
             <Show when={statusBadge()}>
               {(b) => (
                 <text fg={toneColor(ui.theme(), b().tone)} flexShrink={0} wrapMode="none">
-                  {isRunning() ? spinner() : b().icon}
+                  {isThreadStatusSpinning(b().kind) ? spinner() : b().icon}
                 </text>
               )}
             </Show>
@@ -1859,11 +1859,7 @@ export function ThreadSurface(props: {
                     </text>
                     <For each={ui.listedThreads().slice(0, 5)}>
                       {(entry) => {
-                        const b = () =>
-                          resolveThreadStatusBadge(entry.thread, ui.icons(), {
-                            environmentId: entry.environmentId,
-                            context: ui.threadStatusContext(),
-                          });
+                        const b = () => ui.resolveThreadBadge(entry);
                         return (
                           <box
                             flexDirection="row"

@@ -1,7 +1,6 @@
 import { useRenderer, useTerminalDimensions } from "@opentui/solid";
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import { hasUnseenCompletion } from "@t3tools/client-runtime/state/thread-status";
 import {
   CommandId,
   MessageId,
@@ -68,6 +67,7 @@ import {
   type ThreadStatusBadge,
   type ThreadStatusContext,
 } from "../state/threadStatus.ts";
+import { resolveToggleReadAction } from "../state/threadVisits.ts";
 import {
   buildSyntaxStyleForRenderer,
   resolveTuiTheme,
@@ -169,6 +169,9 @@ export interface T3UiContextValue extends SurfaceManagerContext {
   readonly allProjects: Accessor<ReadonlyArray<ScopedProject>>;
   readonly allThreads: Accessor<ReadonlyArray<ScopedThread>>;
   readonly threadStatusContext: Accessor<ThreadStatusContext>;
+  readonly resolveThreadBadge: (
+    scoped: Pick<ScopedThread, "environmentId" | "thread">,
+  ) => ThreadStatusBadge;
   readonly listedThreads: Accessor<ReadonlyArray<ScopedThread>>;
   readonly activeThreadShell: Accessor<ScopedThread | null>;
   readonly activeProject: Accessor<ScopedProject | null>;
@@ -304,6 +307,14 @@ export const T3UiProvider: ParentComponent<{
   const threadStatusContext = createMemo<ThreadStatusContext>(() =>
     buildThreadStatusContext(allThreads()),
   );
+
+  const resolveThreadBadge = (
+    scoped: Pick<ScopedThread, "environmentId" | "thread">,
+  ): ThreadStatusBadge =>
+    resolveThreadStatusBadge(scoped.thread, icons(), {
+      environmentId: scoped.environmentId,
+      context: threadStatusContext(),
+    });
 
   const listedThreads = createMemo<ReadonlyArray<ScopedThread>>(() =>
     filterListedThreads(allThreads()),
@@ -1544,24 +1555,37 @@ export const T3UiProvider: ParentComponent<{
       case "thread.toggleRead": {
         const t = activeThreadShell();
         if (!t) return;
-        const isUnread = hasUnseenCompletion(
-          presentThreadForStatus(t.thread, {
+        const presented = presentThreadForStatus(t.thread, {
+          environmentId: t.environmentId,
+          context: threadStatusContext(),
+        });
+        const action = resolveToggleReadAction(presented);
+        if (action.kind === "mark-read") {
+          const res = await runAtomCommand(runtime.registry, runtime.atoms.threadCommands.visit, {
             environmentId: t.environmentId,
-            context: threadStatusContext(),
-          }),
-        );
-        if (isUnread) {
-          await runAtomCommand(runtime.registry, runtime.atoms.threadCommands.visit, {
-            environmentId: t.environmentId,
-            input: { threadId: t.thread.id, visitedAt: new Date().toISOString() },
+            input: { threadId: t.thread.id, visitedAt: action.visitedAt },
           });
+          if (res._tag === "Failure") {
+            appState.pushToast(`Could not mark thread read: ${String(res.cause)}`, "error");
+            return;
+          }
           appState.pushToast("Marked thread read", "info");
-        } else {
-          await runAtomCommand(runtime.registry, runtime.atoms.threadCommands.markUnread, {
-            environmentId: t.environmentId,
-            input: { threadId: t.thread.id },
-          });
+        } else if (action.kind === "mark-unread") {
+          const res = await runAtomCommand(
+            runtime.registry,
+            runtime.atoms.threadCommands.markUnread,
+            {
+              environmentId: t.environmentId,
+              input: { threadId: t.thread.id },
+            },
+          );
+          if (res._tag === "Failure") {
+            appState.pushToast(`Could not mark thread unread: ${String(res.cause)}`, "error");
+            return;
+          }
           appState.pushToast("Marked thread unread", "info");
+        } else {
+          appState.pushToast(action.reason, "info");
         }
         return;
       }
@@ -1839,6 +1863,7 @@ export const T3UiProvider: ParentComponent<{
     allProjects,
     allThreads,
     threadStatusContext,
+    resolveThreadBadge,
     listedThreads,
     activeThreadShell,
     activeProject,

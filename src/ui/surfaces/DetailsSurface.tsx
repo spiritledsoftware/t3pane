@@ -6,7 +6,6 @@ import { AsyncResult } from "effect/reactivity";
 import { For, Show, createMemo } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import {
-  resolveThreadStatusBadge,
   toneColor,
   truncateText,
   useSurfaceKeyContext,
@@ -457,12 +456,7 @@ export function DetailsSurface(props: {
           {/* 7. Status & Checkpoints */}
           <Show when={thread()}>
             {(t) => {
-              const badge = createMemo(() =>
-                resolveThreadStatusBadge(t().thread, ui.icons(), {
-                  environmentId: t().environmentId,
-                  context: ui.threadStatusContext(),
-                }),
-              );
+              const badge = createMemo(() => ui.resolveThreadBadge(t()));
               return (
                 <box flexDirection="column">
                   <text fg={c().sidebarMutedForeground}>

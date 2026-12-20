@@ -1,7 +1,10 @@
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import { makeThreadOpenLedger } from "@t3tools/client-runtime/state/thread-search";
+import { canMarkThreadUnread } from "@t3tools/client-runtime/state/thread-selection";
 import { threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
+import { hasUnseenCompletion } from "@t3tools/client-runtime/state/thread-status";
 import { createThreadVisitTracker } from "@t3tools/client-runtime/state/thread-visits";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type {
   EnvironmentId,
   OrchestrationV2ShellSnapshot,
@@ -12,7 +15,12 @@ import type {
 import type { AtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { VisitThreadInput } from "@t3tools/client-runtime/operations";
 import { Atom } from "effect/reactivity";
-import { presentThreadForStatus } from "./threadStatus.ts";
+import {
+  buildThreadStatusContext,
+  presentThreadForStatus,
+  type ThreadStatusContext,
+  type ThreadStatusContextEntry,
+} from "./threadStatus.ts";
 
 export interface VisitedThreadShell {
   readonly environmentId: EnvironmentId;
@@ -49,6 +57,36 @@ const FALLBACK_SESSION_GENERATION_ATOM = Atom.make(0).pipe(
 
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
+export type ToggleReadAction =
+  | { readonly kind: "mark-read"; readonly visitedAt: string }
+  | { readonly kind: "mark-unread" }
+  | { readonly kind: "unavailable"; readonly reason: string };
+
+/**
+ * Decide whether `thread.toggleRead` should mark a presented thread read,
+ * mark it unread, or refuse because the latest run cannot be marked unread.
+ * Uses server-side timestamps (`max(completedAt, updatedAt)`) to avoid clock skew.
+ */
+export function resolveToggleReadAction(presented: EnvironmentThreadShell): ToggleReadAction {
+  if (hasUnseenCompletion(presented)) {
+    const completedAt = presented.latestRun?.completedAt ?? null;
+    const completedAtMs = completedAt ? Date.parse(completedAt) : NaN;
+    const updatedAtMs = Date.parse(presented.updatedAt);
+    const visitedAt =
+      completedAt !== null && !Number.isNaN(completedAtMs) && (Number.isNaN(updatedAtMs) || completedAtMs > updatedAtMs)
+        ? completedAt
+        : presented.updatedAt;
+    return { kind: "mark-read", visitedAt };
+  }
+  if (canMarkThreadUnread(presented)) {
+    return { kind: "mark-unread" };
+  }
+  return {
+    kind: "unavailable",
+    reason: "Thread cannot be marked unread",
+  };
+}
+
 /**
  * Project a raw `OrchestrationV2ThreadShell` into the wake-aware shell shape
  * consumed by `@t3tools/client-runtime`'s `createThreadVisitTracker`.
@@ -57,8 +95,9 @@ export function toVisitedThreadShell(
   environmentId: EnvironmentId,
   thread: OrchestrationV2ThreadShell,
   nowMs: number = Date.now(),
+  context?: ThreadStatusContext,
 ): VisitedThreadShell {
-  const presented = presentThreadForStatus(thread, { environmentId });
+  const presented = presentThreadForStatus(thread, { environmentId, context });
   const wokeAt = threadWokeAt(presented, { now: new Date(nowMs).toISOString() });
   return {
     environmentId,
@@ -98,6 +137,17 @@ export function createTuiThreadVisitTracker(
   const sessionGenerationAtom =
     runtime.atoms.catalog?.sessionGenerationAtom ?? (() => FALLBACK_SESSION_GENERATION_ATOM);
 
+  const statusContextAtom = Atom.make((get) => {
+    const entries: ThreadStatusContextEntry[] = [];
+    for (const [environmentId, snap] of get(snapshotsAtom)) {
+      for (const thread of snap.threads) {
+        if (thread.deletedAt != null || thread.archivedAt != null) continue;
+        entries.push({ environmentId, thread });
+      }
+    }
+    return buildThreadStatusContext(entries);
+  }).pipe(Atom.withLabel("t3pane:thread-visit-status-context"));
+
   const wakeAwareVisitShell = Atom.family((key: string) => {
     const ref = parseThreadKey(key);
     return Atom.make((get) => {
@@ -108,7 +158,8 @@ export function createTuiThreadVisitTracker(
       );
       if (!raw) return null;
       const nowMs = now();
-      const shell = toVisitedThreadShell(ref.environmentId, raw, nowMs);
+      const statusContext = get(statusContextAtom);
+      const shell = toVisitedThreadShell(ref.environmentId, raw, nowMs, statusContext);
       const wakeAtMs = shell.snoozedUntil == null ? NaN : Date.parse(shell.snoozedUntil);
       if (shell.wokeAt === null && wakeAtMs > nowMs) {
         const timer = setTimeout(

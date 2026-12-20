@@ -21,7 +21,6 @@ import {
   isThreadSettled,
   isThreadStatusSpinning,
   presentThreadForStatus,
-  resolveThreadStatusBadge,
   shouldShowSidebarStatusLabel,
 } from "../../state/threadStatus.ts";
 import { filterListedThreads, resolveListedAncestorRef } from "../../state/threadVisibility.ts";
@@ -983,12 +982,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
                   sel.threadId === item.thread.id
                 );
               };
-              const badge = createMemo(() =>
-                resolveThreadStatusBadge(item.thread, ui.icons(), {
-                  environmentId: item.environmentId,
-                  context: ui.threadStatusContext(),
-                }),
-              );
+              const badge = createMemo(() => ui.resolveThreadBadge(item));
               const isThreadSpinning = () => isThreadStatusSpinning(badge().kind);
               const showStatusLabel = () => shouldShowSidebarStatusLabel(badge());
               const prCount = () =>
