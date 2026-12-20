@@ -38,7 +38,6 @@ import {
   ThreadId,
   type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2ThreadProjection,
-  type OrchestrationV2ThreadShell,
   type ProviderInteractionMode,
   type RunId,
   type ScopedThreadRef,
@@ -46,14 +45,11 @@ import {
 
 import {
   isThreadStatusConnectionPhase,
-  presentThreadForStatus,
   resolveThreadStatusKind,
-  type ResolveThreadStatusOptions,
 } from "./threadStatus.ts";
 
 export {
   BACKGROUND_WORK_STOP_RETRY_AFTER_MS,
-  isBackgroundWorkStopPending,
   presentRunStop,
   type BackgroundWorkStopRequest,
   type RunStopPresentation,
@@ -61,6 +57,25 @@ export {
 
 export type ToastLevel = "info" | "success" | "warning" | "error";
 export type PushToastFn = (message: string, level: ToastLevel) => void;
+
+/**
+ * Shared RPC command runner that checks `res._tag === "Failure"`, suppresses toasts
+ * when interrupted, and formats error messages with `atomCommandFailureMessage`.
+ */
+export async function runCheckedAtomCommand<A>(input: {
+  readonly execute: () => Promise<AtomCommandResult<A, unknown>>;
+  readonly errorPrefix: string;
+  readonly pushToast: PushToastFn;
+}): Promise<{ readonly ok: true; readonly value: A } | { readonly ok: false }> {
+  const res = await input.execute();
+  if (res._tag === "Failure") {
+    if (!isAtomCommandInterrupted(res)) {
+      input.pushToast(`${input.errorPrefix}: ${atomCommandFailureMessage(res)}`, "error");
+    }
+    return { ok: false };
+  }
+  return { ok: true, value: res.value };
+}
 
 // ─── Unified Running Predicate ───────────────────────────────────────────────
 
@@ -86,18 +101,6 @@ export function isThreadExecutionRunning(
     return deriveRunlessWorkStartedAt(projection) !== null;
   }
   return false;
-}
-
-/** Convenience wrapper that presents a raw thread shell before checking execution state. */
-export function isThreadShellExecutionRunning(
-  thread: OrchestrationV2ThreadShell | null | undefined,
-  options?: Pick<ResolveThreadStatusOptions, "environmentId" | "context">,
-  projection?: ThreadStructure | null,
-): boolean {
-  if (!thread) {
-    return isThreadExecutionRunning(null, projection);
-  }
-  return isThreadExecutionRunning(presentThreadForStatus(thread, options), projection);
 }
 
 /**
@@ -137,6 +140,7 @@ export function canThreadSteerActiveRun(
     (projection ? deriveThreadStructureRuntime(projection)?.activeRunId : null) ??
     null;
   const activeActivityRun = projection ? deriveThreadActivityRun(projection) : null;
+  const targetRunId = activeRunId ?? activeActivityRun?.runId ?? null;
   const activeRun =
     projection && activeRunId !== null
       ? projection.runs.find((run) => run.id === activeRunId)
@@ -148,15 +152,17 @@ export function canThreadSteerActiveRun(
   const compactRequestIsActive =
     activeRunMessage !== undefined && isCompactionCommandMessage(activeRunMessage);
   const compactionSettled =
-    projection?.turnItems.some(
+    targetRunId !== null &&
+    (projection?.turnItems.some(
       (item) =>
         item.type === "compaction" &&
-        item.runId === activeActivityRun?.runId &&
+        item.runId === targetRunId &&
         (item.status === "completed" ||
           item.status === "failed" ||
           item.status === "interrupted" ||
           item.status === "cancelled"),
-    ) ?? false;
+    ) ??
+      false);
   const compactionRunning =
     projection?.turnItems.some(
       (item) =>
@@ -264,11 +270,16 @@ export interface QueuedFollowUpBarState {
   readonly items: ReadonlyArray<QueuedFollowUpBarItem>;
 }
 
+/**
+ * Derives queued follow-up bar presentation from `queueWorkflow`.
+ * Preserves `isHeld` and `canSendNow` even when `queuedRuns` is empty (e.g. a queue
+ * held on delegated completion or notification runs).
+ */
 export function deriveQueuedFollowUpBarState(
   workflow: ThreadQueueWorkflowState | null | undefined,
   maxItems = 3,
 ): QueuedFollowUpBarState {
-  if (!workflow || workflow.queuedRuns.length === 0) {
+  if (!workflow) {
     return {
       isHeld: false,
       canSendNow: false,
@@ -297,7 +308,10 @@ export function deriveQueuedFollowUpBarState(
 export async function executePromoteOrResumeQueuedRun(input: {
   readonly workflow: ThreadQueueWorkflowState | null | undefined;
   readonly queued: QueuedThreadRun | null | undefined;
-  readonly promote: (queuedRunId: RunId, targetRunId: RunId) => Promise<AtomCommandResult<unknown, unknown>>;
+  readonly promote: (
+    queuedRunId: RunId,
+    targetRunId: RunId,
+  ) => Promise<AtomCommandResult<unknown, unknown>>;
   readonly resume: (runId: RunId) => Promise<AtomCommandResult<unknown, unknown>>;
   readonly pushToast: PushToastFn;
 }): Promise<boolean> {
@@ -306,19 +320,15 @@ export async function executePromoteOrResumeQueuedRun(input: {
     input.pushToast(action.reason, "info");
     return false;
   }
-  const res =
-    action.kind === "resume"
-      ? await input.resume(action.runId)
-      : await input.promote(action.queuedRunId, action.targetRunId);
-  if (res._tag === "Failure") {
-    if (!isAtomCommandInterrupted(res)) {
-      input.pushToast(
-        `Could not send queued follow-up: ${atomCommandFailureMessage(res)}`,
-        "error",
-      );
-    }
-    return false;
-  }
+  const res = await runCheckedAtomCommand({
+    execute: () =>
+      action.kind === "resume"
+        ? input.resume(action.runId)
+        : input.promote(action.queuedRunId, action.targetRunId),
+    errorPrefix: "Could not send queued follow-up",
+    pushToast: input.pushToast,
+  });
+  if (!res.ok) return false;
   input.pushToast(
     action.kind === "resume" ? "Sending queued follow-up now" : "Steering queued follow-up now",
     "info",
@@ -331,16 +341,12 @@ export async function executeCancelQueuedRun(input: {
   readonly cancel: (runId: RunId) => Promise<AtomCommandResult<unknown, unknown>>;
   readonly pushToast: PushToastFn;
 }): Promise<boolean> {
-  const res = await input.cancel(input.runId);
-  if (res._tag === "Failure") {
-    if (!isAtomCommandInterrupted(res)) {
-      input.pushToast(
-        `Could not cancel queued follow-up: ${atomCommandFailureMessage(res)}`,
-        "error",
-      );
-    }
-    return false;
-  }
+  const res = await runCheckedAtomCommand({
+    execute: () => input.cancel(input.runId),
+    errorPrefix: "Could not cancel queued follow-up",
+    pushToast: input.pushToast,
+  });
+  if (!res.ok) return false;
   input.pushToast("Cancelled queued follow-up", "info");
   return true;
 }
@@ -359,17 +365,14 @@ export async function executeEditQueuedRun(input: {
     input.pushToast("Guest queued messages cannot be edited", "info");
     return false;
   }
-  const res = await input.cancel(input.queued.run.id);
-  if (res._tag === "Failure") {
-    if (!isAtomCommandInterrupted(res)) {
-      input.pushToast(
-        `Could not edit queued follow-up: ${atomCommandFailureMessage(res)}`,
-        "error",
-      );
-    }
-    return false;
-  }
-  input.onLoaded(input.queued.text);
+  const queued = input.queued;
+  const res = await runCheckedAtomCommand({
+    execute: () => input.cancel(queued.run.id),
+    errorPrefix: "Could not edit queued follow-up",
+    pushToast: input.pushToast,
+  });
+  if (!res.ok) return false;
+  input.onLoaded(queued.text);
   input.pushToast("Loaded queued follow-up into composer", "info");
   return true;
 }
@@ -378,21 +381,51 @@ export async function executeResumeHeldQueue(input: {
   readonly resume: () => Promise<AtomCommandResult<unknown, unknown>>;
   readonly pushToast: PushToastFn;
 }): Promise<boolean> {
-  const res = await input.resume();
-  if (res._tag === "Failure") {
-    if (!isAtomCommandInterrupted(res)) {
-      input.pushToast(`Could not resume held queue: ${atomCommandFailureMessage(res)}`, "error");
-    }
-    return false;
-  }
+  const res = await runCheckedAtomCommand({
+    execute: input.resume,
+    errorPrefix: "Could not resume held queue",
+    pushToast: input.pushToast,
+  });
+  if (!res.ok) return false;
   input.pushToast("Resumed held queue", "info");
   return true;
 }
 
 // ─── Stop / Interrupt Parity ─────────────────────────────────────────────────
 
+/**
+ * Drops a background-only Stop presentation once its background work has cleared
+ * (matching `useThreadLifecycle.tsx`).
+ */
+export function resolveEffectiveRunStop(
+  runStop: RunStopPresentation | null,
+  pendingBackgroundTasks: ReadonlyArray<Pick<OrchestrationV2PendingBackgroundTask, "taskId">>,
+): RunStopPresentation | null {
+  if (runStop === null) return null;
+  if (runStop.background && pendingBackgroundTasks.length === 0) return null;
+  return runStop;
+}
+
+/** Shared helper wrapping `isBackgroundWorkStopPending` with `retryAt` expiry check. */
+export function isBackgroundStopActive(
+  request: BackgroundWorkStopRequest | null,
+  threadKey: string | null,
+  pendingBackgroundTasks: ReadonlyArray<Pick<OrchestrationV2PendingBackgroundTask, "taskId">>,
+  nowMs: number,
+): boolean {
+  if (threadKey === null || request === null) return false;
+  const retryExpired = request.retryAt !== null && nowMs >= request.retryAt;
+  return isBackgroundWorkStopPending(request, threadKey, pendingBackgroundTasks, retryExpired);
+}
+
 export interface StopIndicatorState {
-  readonly state: "idle" | "running" | "background" | "stopping" | "stopping-background" | "unresponsive";
+  readonly state:
+    | "idle"
+    | "running"
+    | "background"
+    | "stopping"
+    | "stopping-background"
+    | "unresponsive";
   readonly label: string | null;
   readonly tone: "muted" | "info" | "warning" | "error";
   readonly canStop: boolean;
@@ -401,34 +434,40 @@ export interface StopIndicatorState {
 
 export function deriveStopIndicator(input: {
   readonly runStop: RunStopPresentation | null;
+  readonly canForceStop?: boolean;
   readonly backgroundStopRequest: BackgroundWorkStopRequest | null;
   readonly threadKey: string | null;
   readonly pendingBackgroundTasks: ReadonlyArray<Pick<OrchestrationV2PendingBackgroundTask, "taskId">>;
   readonly nowMs: number;
   readonly isLiveRunning: boolean;
 }): StopIndicatorState {
-  const retryExpired =
-    input.backgroundStopRequest?.retryAt != null &&
-    input.nowMs >= input.backgroundStopRequest.retryAt;
-  const bgPending =
-    input.threadKey !== null &&
-    isBackgroundWorkStopPending(
-      input.backgroundStopRequest,
-      input.threadKey,
-      input.pendingBackgroundTasks,
-      retryExpired,
-    );
+  const effectiveRunStop = resolveEffectiveRunStop(input.runStop, input.pendingBackgroundTasks);
+  const bgPending = isBackgroundStopActive(
+    input.backgroundStopRequest,
+    input.threadKey,
+    input.pendingBackgroundTasks,
+    input.nowMs,
+  );
 
-  if (input.runStop?.state === "unresponsive") {
+  if (effectiveRunStop?.state === "unresponsive") {
+    if (input.canForceStop === true) {
+      return {
+        state: "unresponsive",
+        label: "Force stop",
+        tone: "error",
+        canStop: true,
+        force: true,
+      };
+    }
     return {
-      state: "unresponsive",
-      label: "Force stop",
-      tone: "error",
-      canStop: true,
-      force: true,
+      state: "stopping",
+      label: "Stopping…",
+      tone: "warning",
+      canStop: false,
+      force: false,
     };
   }
-  if (input.runStop?.state === "stopping") {
+  if (effectiveRunStop?.state === "stopping") {
     return {
       state: "stopping",
       label: "Stopping…",
@@ -473,57 +512,102 @@ export function deriveStopIndicator(input: {
   };
 }
 
-export interface StopThreadTurnResult {
-  readonly ok: boolean;
-  readonly backgroundStopRequest: BackgroundWorkStopRequest | null;
+export interface ForceStopOutcome {
+  readonly outcome?: string;
+  readonly sharedWithThreadIds?: ReadonlyArray<string>;
 }
 
 export async function executeStopThreadTurn(input: {
   readonly runStop: RunStopPresentation | null;
+  readonly canForceStop?: boolean;
   readonly backgroundStopRequest: BackgroundWorkStopRequest | null;
   readonly threadKey: string;
   readonly pendingBackgroundTasks: ReadonlyArray<Pick<OrchestrationV2PendingBackgroundTask, "taskId">>;
+  readonly isRunning: boolean;
   readonly hasActiveRun: boolean;
   readonly nowMs: number;
+  readonly onArmBackgroundStop?: (request: BackgroundWorkStopRequest | null) => void;
   readonly interrupt: () => Promise<AtomCommandResult<unknown, unknown>>;
+  readonly forceStop?: (runId: RunId) => Promise<AtomCommandResult<ForceStopOutcome, unknown>>;
   readonly pushToast: PushToastFn;
-}): Promise<StopThreadTurnResult> {
-  const retryExpired =
-    input.backgroundStopRequest?.retryAt != null &&
-    input.nowMs >= input.backgroundStopRequest.retryAt;
-  const bgPending = isBackgroundWorkStopPending(
+}): Promise<boolean> {
+  const effectiveRunStop = resolveEffectiveRunStop(input.runStop, input.pendingBackgroundTasks);
+  const bgPending = isBackgroundStopActive(
     input.backgroundStopRequest,
     input.threadKey,
     input.pendingBackgroundTasks,
-    retryExpired,
+    input.nowMs,
   );
 
-  if (input.runStop?.state === "stopping" || bgPending) {
-    input.pushToast("Stop already requested", "info");
-    return { ok: false, backgroundStopRequest: input.backgroundStopRequest };
-  }
-
-  const res = await input.interrupt();
-  if (res._tag === "Failure") {
-    if (!isAtomCommandInterrupted(res)) {
-      input.pushToast(`Stop failed: ${atomCommandFailureMessage(res)}`, "error");
+  if (effectiveRunStop?.state === "unresponsive") {
+    if (!input.canForceStop || !input.forceStop) {
+      input.pushToast("Stop already requested", "info");
+      return false;
     }
-    return { ok: false, backgroundStopRequest: null };
+    const forceRes = await runCheckedAtomCommand({
+      execute: () => input.forceStop!(effectiveRunStop.runId),
+      errorPrefix: "Could not force stop the agent",
+      pushToast: input.pushToast,
+    });
+    if (!forceRes.ok) return false;
+    const outcome = forceRes.value?.outcome;
+    if (outcome === "releasing") {
+      input.pushToast("Turn stopped; the agent is still shutting down", "info");
+    } else if (outcome === "shared") {
+      input.pushToast("Turn stopped; the agent process kept running", "info");
+    } else {
+      input.pushToast("Force stop requested", "warning");
+    }
+    return true;
   }
 
-  const isForce = input.runStop?.state === "unresponsive";
-  input.pushToast(isForce ? "Force stop requested" : "Interrupt requested", "warning");
+  if (effectiveRunStop?.state === "stopping" || bgPending) {
+    input.pushToast("Stop already requested", "info");
+    return false;
+  }
 
-  const nextBgRequest: BackgroundWorkStopRequest | null =
-    !input.hasActiveRun && input.pendingBackgroundTasks.length > 0
-      ? {
-          threadKey: input.threadKey,
-          taskIds: input.pendingBackgroundTasks.map((task) => task.taskId),
-          retryAt: input.nowMs + BACKGROUND_WORK_STOP_RETRY_AFTER_MS,
-        }
-      : null;
+  if (
+    !input.isRunning &&
+    !input.hasActiveRun &&
+    input.pendingBackgroundTasks.length === 0 &&
+    effectiveRunStop === null
+  ) {
+    return false;
+  }
 
-  return { ok: true, backgroundStopRequest: nextBgRequest };
+  const stoppingBackgroundWork = !input.hasActiveRun && input.pendingBackgroundTasks.length > 0;
+  const taskIds = stoppingBackgroundWork
+    ? input.pendingBackgroundTasks.map((task) => task.taskId)
+    : [];
+  if (stoppingBackgroundWork) {
+    input.onArmBackgroundStop?.({
+      threadKey: input.threadKey,
+      taskIds,
+      retryAt: null,
+    });
+  }
+
+  const res = await runCheckedAtomCommand({
+    execute: input.interrupt,
+    errorPrefix: "Stop failed",
+    pushToast: input.pushToast,
+  });
+  if (!res.ok) {
+    if (stoppingBackgroundWork) {
+      input.onArmBackgroundStop?.(null);
+    }
+    return false;
+  }
+
+  if (stoppingBackgroundWork) {
+    input.onArmBackgroundStop?.({
+      threadKey: input.threadKey,
+      taskIds,
+      retryAt: input.nowMs + BACKGROUND_WORK_STOP_RETRY_AFTER_MS,
+    });
+  }
+  input.pushToast("Interrupt requested", "warning");
+  return true;
 }
 
 // ─── Checkpoint Revert Parity ────────────────────────────────────────────────
@@ -548,8 +632,11 @@ function buildRevertEligibility(
   checkpoint: RevertCheckpoint,
   turnCount: number,
   label: string,
+  worktreePath: string | null,
 ): RevertCheckpointEligibility {
-  const restoreFiles = !checkpoint.conversationOnly && checkpoint.status === "ready";
+  // The server refuses file restore outside an isolated worktree (`worktreePath === null`).
+  const restoreFiles =
+    worktreePath !== null && !checkpoint.conversationOnly && checkpoint.status === "ready";
   const confirmMessage = restoreFiles
     ? `Revert workspace changes back to ${label}?`
     : `Revert conversation back to ${label}? (Files will not be modified.)`;
@@ -568,11 +655,13 @@ function buildRevertEligibility(
  * - Rejects while a turn is running.
  * - Requires a non-stale checkpoint at `turnCount = max(0, latest.checkpointTurnCount - 1)`
  *   (requiring a turn-0 start checkpoint when reverting turn 1).
- * - Sets `restoreFiles: false` for conversation-only or non-ready checkpoints.
+ * - Sets `restoreFiles: false` for local checkouts (`worktreePath === null`),
+ *   conversation-only checkpoints, or non-ready checkpoints.
  */
 export function resolveUndoCheckpointEligibility(input: {
   readonly projection: RevertProjection | null | undefined;
   readonly checkpointSummaries: ReadonlyArray<Pick<ThreadCheckpointSummary, "checkpointTurnCount">>;
+  readonly worktreePath: string | null;
   readonly isRunning?: boolean;
 }): RevertCheckpointEligibility {
   if (input.isRunning) {
@@ -597,17 +686,19 @@ export function resolveUndoCheckpointEligibility(input: {
     };
   }
   const label = targetTurnCount === 0 ? "the start of the thread" : `turn ${targetTurnCount}`;
-  return buildRevertEligibility(checkpoint, targetTurnCount, label);
+  return buildRevertEligibility(checkpoint, targetTurnCount, label, input.worktreePath);
 }
 
 /**
- * Evaluates eligibility for reverting to a specific timeline checkpoint item
- * using upstream `findRevertCheckpoint`.
+ * Evaluates eligibility for reverting a timeline `checkpoint` row (captured after Turn `K >= 1`).
+ * Reverting Turn `K` rolls back to `targetTurnCount = K - 1` so Turn `K` is discarded
+ * (requiring a turn-0 start checkpoint when reverting Turn 1).
  */
 export function resolveTimelineCheckpointEligibility(input: {
   readonly projection: RevertProjection | null | undefined;
   readonly checkpointId: string;
   readonly scopeId?: string;
+  readonly worktreePath: string | null;
   readonly isRunning?: boolean;
 }): RevertCheckpointEligibility {
   if (input.isRunning) {
@@ -627,13 +718,28 @@ export function resolveTimelineCheckpointEligibility(input: {
   if (!matched || matched.status === "stale") {
     return { eligible: false, reason: "This checkpoint is stale and cannot be reverted" };
   }
-  const turnCount = matched.appRunOrdinal ?? matched.ordinalWithinScope;
-  const eligible = findRevertCheckpoint(input.projection, turnCount);
-  if (!eligible || eligible.id !== matched.id) {
+  const completedTurn = matched.appRunOrdinal ?? matched.ordinalWithinScope;
+  if (completedTurn < 1) {
     return { eligible: false, reason: "This checkpoint is not eligible to revert" };
   }
-  const label = turnCount === 0 ? "the start of the thread" : `turn ${turnCount}`;
-  return buildRevertEligibility(eligible, turnCount, label);
+  // Verify the row's own checkpoint is in the main revertible scope, then target K - 1.
+  const ownCheck = findRevertCheckpoint(input.projection, completedTurn);
+  if (!ownCheck || ownCheck.id !== matched.id) {
+    return { eligible: false, reason: "This checkpoint is not eligible to revert" };
+  }
+  const targetTurnCount = completedTurn - 1;
+  const targetCheckpoint = findRevertCheckpoint(input.projection, targetTurnCount);
+  if (!targetCheckpoint) {
+    return {
+      eligible: false,
+      reason:
+        targetTurnCount === 0
+          ? "No start checkpoint available to revert turn 1"
+          : `No eligible checkpoint available for turn ${targetTurnCount}`,
+    };
+  }
+  const label = targetTurnCount === 0 ? "the start of the thread" : `turn ${targetTurnCount}`;
+  return buildRevertEligibility(targetCheckpoint, targetTurnCount, label, input.worktreePath);
 }
 
 export async function executeRevertCheckpoint(input: {
@@ -647,18 +753,18 @@ export async function executeRevertCheckpoint(input: {
   readonly pushToast: PushToastFn;
 }): Promise<boolean> {
   const { checkpoint, turnCount, restoreFiles } = input.eligibility;
-  const res = await input.revert({
-    turnCount,
-    checkpointId: checkpoint.id,
-    scopeId: checkpoint.scopeId,
-    ...(restoreFiles ? {} : { restoreFiles: false }),
+  const res = await runCheckedAtomCommand({
+    execute: () =>
+      input.revert({
+        turnCount,
+        checkpointId: checkpoint.id,
+        scopeId: checkpoint.scopeId,
+        ...(restoreFiles ? {} : { restoreFiles: false }),
+      }),
+    errorPrefix: "Revert failed",
+    pushToast: input.pushToast,
   });
-  if (res._tag === "Failure") {
-    if (!isAtomCommandInterrupted(res)) {
-      input.pushToast(`Revert failed: ${atomCommandFailureMessage(res)}`, "error");
-    }
-    return false;
-  }
+  if (!res.ok) return false;
   input.pushToast(
     restoreFiles ? "Checkpoint reverted" : "Conversation reverted to checkpoint",
     "success",
@@ -722,16 +828,12 @@ export async function executeToggleInteractionMode(input: {
 }): Promise<boolean> {
   const next = resolveNextInteractionMode(input.current);
   if (input.persistToThread) {
-    const res = await input.persistToThread(next);
-    if (res._tag === "Failure") {
-      if (!isAtomCommandInterrupted(res)) {
-        input.pushToast(
-          `Could not switch interaction mode: ${atomCommandFailureMessage(res)}`,
-          "error",
-        );
-      }
-      return false;
-    }
+    const res = await runCheckedAtomCommand({
+      execute: () => input.persistToThread!(next),
+      errorPrefix: "Could not switch interaction mode",
+      pushToast: input.pushToast,
+    });
+    if (!res.ok) return false;
   }
   input.onApplied(next);
   input.pushToast(`Interaction mode: ${next}`, "info");

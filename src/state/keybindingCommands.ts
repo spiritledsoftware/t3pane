@@ -25,6 +25,8 @@ export const TUI_ONLY_KEYBINDING_COMMANDS = [
   "thread.goToFile",
   "thread.scrollHalfPageDown",
   "thread.scrollHalfPageUp",
+  "composer.togglePlanMode",
+  "thread.resumeQueue",
 ] as const;
 
 export type TuiOnlyKeybindingCommand = (typeof TUI_ONLY_KEYBINDING_COMMANDS)[number];
@@ -168,6 +170,7 @@ export const COMMAND_METADATA: Readonly<Record<StaticTuiKeybindingCommand, Comma
   "composer.increaseEffort": { label: "Increase Effort / Thinking", shortLabel: "Effort +", group: "Composer" },
   "composer.decreaseEffort": { label: "Decrease Effort / Thinking", shortLabel: "Effort -", group: "Composer" },
   "composer.mode": { label: "Cycle Permission Mode", shortLabel: "Mode", group: "Composer" },
+  "composer.togglePlanMode": { label: "Toggle Plan Mode", shortLabel: "Plan Mode", group: "Composer" },
   "composer.workspace": { label: "Toggle Local / Worktree", shortLabel: "Workspace", group: "Composer" },
   "composer.previousWorktree": { label: "Use Previous Project Worktree", shortLabel: "Prev Worktree", group: "Composer" },
   "composer.branch": { label: "Pick Base Branch", shortLabel: "Branch", group: "Composer" },
@@ -195,6 +198,7 @@ export const COMMAND_METADATA: Readonly<Record<StaticTuiKeybindingCommand, Comma
   "thread.stop": { label: "Stop Active Turn", shortLabel: "Stop", group: "Thread" },
   "thread.steerQueuedMessage": { label: "Steer Queued Follow-up Now", shortLabel: "Steer Queued", group: "Thread" },
   "thread.editQueuedMessage": { label: "Edit Queued Follow-up in Composer", shortLabel: "Edit Queued", group: "Thread" },
+  "thread.resumeQueue": { label: "Resume Held Queue", shortLabel: "Resume Queue", group: "Thread" },
   "thread.previous": { label: "Previous Thread", shortLabel: "Prev Thread", group: "Thread" },
   "thread.next": { label: "Next Thread", shortLabel: "Next Thread", group: "Thread" },
   "thread.previousTurn": { label: "Previous Turn in Transcript", shortLabel: "Prev Turn", group: "Thread" },

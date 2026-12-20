@@ -11,6 +11,7 @@ import {
 } from "@t3tools/client-runtime/state/context-window";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { isActiveSubagentStatus } from "@t3tools/client-runtime/state/subagentRuntime";
+import { deriveThreadPendingBackgroundTasks } from "@t3tools/client-runtime/state/thread-execution";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { PendingUserInputDraftAnswer } from "@t3tools/client-runtime/state/pending-user-input";
 import type { ThreadPendingApproval } from "@t3tools/client-runtime/state/thread-requests";
@@ -47,10 +48,8 @@ import {
   deriveStopIndicator,
   executeCancelQueuedRun,
   executeEditQueuedRun,
-  executePromoteOrResumeQueuedRun,
   executeResumeHeldQueue,
-  executeRevertCheckpoint,
-  executeToggleInteractionMode,
+  isBackgroundStopActive,
   isPinnedThreadPane,
   isThreadExecutionLiveRunning,
   isThreadExecutionRunning,
@@ -247,9 +246,9 @@ export function ThreadSurface(props: {
     }),
   );
 
-  // Register explicit props.boundThread so global provider commands & turnRunning target it
+  // Register explicit props.boundThread only while this pane is focused so unfocused panes never hijack commands
   createEffect(() => {
-    if (!props.boundThread) return;
+    if (!props.boundThread || !isFocused()) return;
     const unregister = ui.registerBoundThread(() => props.boundThread ?? null);
     onCleanup(unregister);
   });
@@ -733,20 +732,33 @@ export function ThreadSurface(props: {
     });
 
   const effectiveRuntimeMode = createMemo(() => {
-    const sh = scopedShell();
-    if (sh && !syncsGlobalModes()) {
-      return sh.thread.runtimeMode;
+    if (!syncsGlobalModes()) {
+      return (
+        scopedShell()?.thread.runtimeMode ??
+        effectiveProjection()?.thread.runtimeMode ??
+        "auto"
+      );
     }
     return ui.appState.runtimeMode();
   });
 
   const effectiveInteractionMode = createMemo(() => {
-    const sh = scopedShell();
-    if (sh && !syncsGlobalModes()) {
-      return sh.thread.interactionMode;
+    if (!syncsGlobalModes()) {
+      return (
+        scopedShell()?.thread.interactionMode ??
+        effectiveProjection()?.thread.interactionMode ??
+        "default"
+      );
     }
     return ui.appState.interactionMode();
   });
+
+  const effectiveWorktreePath = createMemo(
+    () =>
+      scopedShell()?.thread.worktreePath ??
+      effectiveProjection()?.thread.worktreePath ??
+      null,
+  );
 
   // Sync runtimeMode/interactionMode from selected thread (only when not pinned to another thread)
   createEffect(() => {
@@ -756,28 +768,6 @@ export function ThreadSurface(props: {
       ui.appState.setInteractionMode(sh.thread.interactionMode);
     }
   });
-
-  const togglePlanMode = async () => {
-    if (isLinkedReadOnly()) return;
-    const ref = threadRef();
-    const syncGlobal = syncsGlobalModes();
-    await executeToggleInteractionMode({
-      current: effectiveInteractionMode(),
-      persistToThread: ref
-        ? (next) =>
-            runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.setInteractionMode, {
-              environmentId: ref.environmentId,
-              input: { threadId: ref.threadId, interactionMode: next },
-            })
-        : undefined,
-      onApplied: (next) => {
-        if (syncGlobal) {
-          ui.appState.setInteractionMode(next);
-        }
-      },
-      pushToast: ui.appState.pushToast,
-    });
-  };
 
   const subagentsById = createMemo(
     () => new Map((effectiveProjection()?.subagents ?? []).map((s) => [s.id, s] as const)),
@@ -1317,6 +1307,10 @@ export function ThreadSurface(props: {
     return sh ? ui.presentThread(sh) : null;
   });
 
+  const pendingBackgroundTasks = createMemo(() =>
+    deriveThreadPendingBackgroundTasks(effectiveProjection(), presentedThread()),
+  );
+
   const isRunning = () => isThreadExecutionRunning(presentedThread(), effectiveProjection());
 
   const statusBadge = createMemo(() => {
@@ -1334,15 +1328,20 @@ export function ThreadSurface(props: {
     return b !== null && isThreadStatusConnectionPhase(b.kind);
   });
 
-  const isLiveRunning = () =>
+  const isLiveRunning = createMemo(() =>
     isThreadExecutionLiveRunning({
       presented: presentedThread(),
       projection: effectiveProjection(),
       nowMs: ui.snoozeWakeClock(),
-    });
+    }),
+  );
 
   const canSteer = createMemo(() =>
     canThreadSteerActiveRun(effectiveProjection(), presentedThread()),
+  );
+
+  const canForceStop = createMemo(
+    () => effectiveServerConfig()?.environment.capabilities.threadForceStop === true,
   );
 
   const hasActiveTimelineWork = createMemo(() => {
@@ -1371,20 +1370,45 @@ export function ThreadSurface(props: {
   const spinner = useSpinnerFrame(
     () => !isDisconnected() && (isRunning() || isHeaderSpinning() || hasActiveTimelineWork()),
   );
-  const hasPendingBgStop = () => {
-    const req = ui.backgroundWorkStopRequest();
+
+  const currentBgStopRequest = createMemo(() => {
     const ref = threadRef();
-    return req !== null && ref !== null && req.threadKey === threadKey(ref);
-  };
+    return ref ? ui.appState.getBackgroundWorkStopRequest(threadKey(ref)) : null;
+  });
+
+  const hasPendingBgStop = createMemo(() => {
+    if (isDisconnected()) return false;
+    const ref = threadRef();
+    if (!ref) return false;
+    return isBackgroundStopActive(
+      currentBgStopRequest(),
+      threadKey(ref),
+      pendingBackgroundTasks(),
+      Date.now(),
+    );
+  });
+
   const nowClock = useElapsedClock(() => isLiveRunning() || hasPendingBgStop());
+
+  // Prune finished or expired background-work stop requests so useElapsedClock drops to 0 when idle
+  createEffect(() => {
+    const ref = threadRef();
+    const req = currentBgStopRequest();
+    if (!ref || !req) return;
+    const key = threadKey(ref);
+    if (!isBackgroundStopActive(req, key, pendingBackgroundTasks(), nowClock())) {
+      ui.appState.setBackgroundWorkStopRequest(key, null);
+    }
+  });
 
   const stopIndicator = createMemo(() => {
     const ref = threadRef();
     return deriveStopIndicator({
       runStop: effectiveRunStop(),
-      backgroundStopRequest: ui.backgroundWorkStopRequest(),
+      canForceStop: canForceStop(),
+      backgroundStopRequest: currentBgStopRequest(),
       threadKey: ref ? threadKey(ref) : null,
-      pendingBackgroundTasks: presentedThread()?.pendingBackgroundTasks ?? [],
+      pendingBackgroundTasks: pendingBackgroundTasks(),
       nowMs: nowClock(),
       isLiveRunning: isLiveRunning(),
     });
@@ -1398,32 +1422,10 @@ export function ThreadSurface(props: {
       projection: effectiveProjection(),
       checkpointId,
       scopeId,
+      worktreePath: effectiveWorktreePath(),
       isRunning: isRunning(),
     });
-    if (!eligibility.eligible) {
-      ui.appState.pushToast(eligibility.reason, "warning");
-      return;
-    }
-    void ui.surfaceManager.openOverlay({
-      kind: "confirm",
-      title: "Revert Checkpoint",
-      message: eligibility.confirmMessage,
-      confirmLabel: "Revert",
-      onConfirm: () => {
-        void executeRevertCheckpoint({
-          eligibility,
-          revert: (params) =>
-            runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.revertCheckpoint, {
-              environmentId: ref.environmentId,
-              input: {
-                threadId: ref.threadId,
-                ...params,
-              },
-            }),
-          pushToast: ui.appState.pushToast,
-        });
-      },
-    });
+    void ui.confirmAndRevertCheckpoint(ref, eligibility);
   };
 
   const elapsedLabel = createMemo(() => {
@@ -1710,7 +1712,7 @@ export function ThreadSurface(props: {
       if (composerFocused()) {
         setComposerFocused(false);
         setBlockCursor(Math.max(0, timelineBlocks().length - 1));
-      } else if (isRunning() || stopIndicator().canStop) {
+      } else if (!isLinkedReadOnly() && (isRunning() || stopIndicator().canStop)) {
         void ui.dispatchCommand("thread.stop", {
           targetThread: isPinnedPane() ? threadRef() : undefined,
         });
@@ -2762,6 +2764,7 @@ export function ThreadSurface(props: {
                         projection: effectiveProjection(),
                         checkpointId: item.checkpointId,
                         scopeId: item.scopeId,
+                        worktreePath: effectiveWorktreePath(),
                       }),
                     );
                     return (
@@ -3182,7 +3185,7 @@ export function ThreadSurface(props: {
       </Show>
 
       {/* Queued Runs Bar */}
-      <Show when={!isLinkedReadOnly() && queuedBar().totalCount > 0}>
+      <Show when={!isLinkedReadOnly() && (queuedBar().totalCount > 0 || queuedBar().isHeld)}>
         <box
           flexDirection="column"
           flexShrink={0}
@@ -3195,11 +3198,14 @@ export function ThreadSurface(props: {
           <Show when={queuedBar().isHeld}>
             <box flexDirection="row" justifyContent="space-between" width="100%">
               <text fg={c().warning}>
-                {`${ui.icons().warning} Queue held (${queuedBar().totalCount})`}
+                {queuedBar().totalCount > 0
+                  ? `${ui.icons().warning} Queue held (${queuedBar().totalCount})`
+                  : `${ui.icons().warning} Queue held`}
               </text>
               <Show when={queuedBar().canSendNow}>
                 <QuietAction
                   label="resume"
+                  keyHint="Alt+Shift+R"
                   color={c().accent}
                   onPress={() => {
                     const ref = threadRef();
@@ -3225,49 +3231,53 @@ export function ThreadSurface(props: {
             {(entry) => (
               <box flexDirection="row" justifyContent="space-between" width="100%">
                 <text fg={c().textMuted}>
-                  {`${ui.icons().queued} Queued · ${truncateText(entry.text, Math.max(20, paneWidth() - 26))}`}
+                  {`${ui.icons().queued} Queued · ${truncateText(entry.text, Math.max(20, paneWidth() - 32))}`}
                 </text>
                 <box flexDirection="row" gap={2}>
-                  <Show when={entry.promotionAction.kind !== "blocked"}>
+                  <Show when={entry.editable}>
                     <QuietAction
-                      label={
-                        entry.promotionAction.kind !== "blocked"
-                          ? entry.promotionAction.label
-                          : "steer"
-                      }
-                      color={c().accent}
+                      label="edit"
+                      keyHint="Alt+Shift+U"
+                      color={c().textMuted}
                       onPress={() => {
                         const ref = threadRef();
                         if (!ref) return;
-                        void executePromoteOrResumeQueuedRun({
-                          workflow: queueWorkflow(),
+                        void executeEditQueuedRun({
                           queued: entry.queued,
-                          promote: (queuedRunId, targetRunId) =>
+                          cancel: (runId) =>
                             runAtomCommand(
                               ui.runtime.registry,
-                              ui.runtime.atoms.threadCommands.promoteQueuedRun,
-                              {
-                                environmentId: ref.environmentId,
-                                input: {
-                                  threadId: ref.threadId,
-                                  queuedRunId,
-                                  targetRunId,
-                                },
-                              },
-                            ),
-                          resume: (runId) =>
-                            runAtomCommand(
-                              ui.runtime.registry,
-                              ui.runtime.atoms.threadCommands.resumeThreadQueue,
+                              ui.runtime.atoms.threadCommands.cancelQueuedRun,
                               {
                                 environmentId: ref.environmentId,
                                 input: { threadId: ref.threadId, runId },
                               },
                             ),
+                          onLoaded: (text) => {
+                            applyComposerText(text);
+                            setComposerFocused(true);
+                          },
                           pushToast: ui.appState.pushToast,
                         });
                       }}
                     />
+                  </Show>
+                  <Show
+                    when={
+                      entry.promotionAction.kind !== "blocked" ? entry.promotionAction : null
+                    }
+                  >
+                    {(action) => (
+                      <QuietAction
+                        label={action().label}
+                        color={c().accent}
+                        onPress={() => {
+                          const ref = threadRef();
+                          if (!ref) return;
+                          void ui.promoteOrResumeQueuedRun(ref, queueWorkflow(), entry.queued);
+                        }}
+                      />
+                    )}
                   </Show>
                   <QuietAction
                     label={ui.icons().close}
@@ -3578,13 +3588,13 @@ export function ThreadSurface(props: {
               flexShrink={0}
               wrapMode="none"
               onMouseDown={() => {
-                if (effectiveInteractionMode() === "plan") {
-                  void togglePlanMode();
-                } else {
-                  void ui.dispatchCommand("composer.mode", {
-                    targetThread: isPinnedPane() ? threadRef() : undefined,
-                  });
-                }
+                if (isLinkedReadOnly()) return;
+                void ui.dispatchCommand(
+                  effectiveInteractionMode() === "plan"
+                    ? "composer.togglePlanMode"
+                    : "composer.mode",
+                  { targetThread: isPinnedPane() ? threadRef() : undefined },
+                );
               }}
             >
               {effectiveInteractionMode() === "plan"
@@ -3658,11 +3668,12 @@ export function ThreadSurface(props: {
               fg={c().textMuted}
               flexShrink={0}
               wrapMode="none"
-              onMouseDown={() =>
+              onMouseDown={() => {
+                if (isLinkedReadOnly()) return;
                 void ui.dispatchCommand("thread.undo", {
                   targetThread: isPinnedPane() ? threadRef() : undefined,
-                })
-              }
+                });
+              }}
             >
               {`${ui.icons().checkpoint}${checkpoints().length}`}
             </text>
@@ -3687,22 +3698,16 @@ export function ThreadSurface(props: {
               flexShrink={0}
               wrapMode="none"
               onMouseDown={() => {
-                if (stopIndicator().canStop) {
-                  void ui.dispatchCommand("thread.stop", {
-                    targetThread: isPinnedPane() ? threadRef() : undefined,
-                  });
-                }
+                if (isLinkedReadOnly() || !stopIndicator().canStop) return;
+                void ui.dispatchCommand("thread.stop", {
+                  targetThread: isPinnedPane() ? threadRef() : undefined,
+                });
               }}
             >
               <strong>
-                {stopIndicator().state === "unresponsive"
-                  ? `${ui.icons().error} ${stopIndicator().label}`
-                  : stopIndicator().state === "stopping" ||
-                      stopIndicator().state === "stopping-background"
-                    ? `${ui.icons().warning} ${stopIndicator().label}`
-                    : stopIndicator().state === "background"
-                      ? `${ui.icons().warning} ${stopIndicator().label}`
-                      : `${spinner()} ${elapsedLabel()}`}
+                {stopIndicator().state === "running"
+                  ? `${spinner()} ${elapsedLabel()}`
+                  : `${stopIndicator().state === "unresponsive" ? ui.icons().error : ui.icons().warning} ${stopIndicator().label}`}
               </strong>
             </text>
           </Show>

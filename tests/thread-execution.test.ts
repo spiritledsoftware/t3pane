@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { render } from "@opentui/solid";
+import { createComponent } from "solid-js";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/models";
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
 import type {
@@ -23,8 +25,15 @@ import {
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
-import { AsyncResult } from "effect/reactivity";
+import * as Effect from "effect/Effect";
+import { Atom, AtomRegistry, AsyncResult } from "effect/reactivity";
+import type net from "node:net";
 
+import { SurfaceManager, type SurfaceRecord } from "../src/daemon/surfaceManager.ts";
+import { createSocketRenderer } from "../src/daemon/virtualTty.ts";
+import { NoneMuxProvider } from "../src/mux/providers/none.ts";
+import type { T3ClientRuntime } from "../src/runtime/clientRuntime.ts";
+import { createAppState } from "../src/state/appState.ts";
 import {
   BACKGROUND_WORK_STOP_RETRY_AFTER_MS,
   canThreadSteerActiveRun,
@@ -37,11 +46,12 @@ import {
   executeRevertCheckpoint,
   executeStopThreadTurn,
   executeToggleInteractionMode,
+  isBackgroundStopActive,
   isPinnedThreadPane,
   isThreadExecutionLiveRunning,
   isThreadExecutionRunning,
-  isThreadShellExecutionRunning,
   presentRunStop,
+  resolveEffectiveRunStop,
   resolveNextInteractionMode,
   resolvePinnedSurfaceThreadRef,
   resolveQueuedRunPromotionAction,
@@ -49,13 +59,19 @@ import {
   resolveTimelineCheckpointEligibility,
   resolveUndoCheckpointEligibility,
   shouldSyncGlobalThreadModes,
+  type BackgroundWorkStopRequest,
   type ToastLevel,
 } from "../src/state/threadExecution.ts";
 import { buildThreadStatusContext, presentThreadForStatus } from "../src/state/threadStatus.ts";
+import { T3UiProvider, useT3Ui, type T3UiContextValue } from "../src/ui/context.tsx";
+import { mountSurface } from "../src/ui/mountSurface.tsx";
+import { ThreadSurface } from "../src/ui/surfaces/ThreadSurface.tsx";
 
 const ENV_LOCAL = EnvironmentId.make("env-local");
+const ENV_PEER = EnvironmentId.make("env-peer");
 const THREAD_A = ThreadId.make("thread-a");
 const THREAD_B = ThreadId.make("thread-b");
+const THREAD_SUB = ThreadId.make("thread-subagent");
 const PROJ_1 = ProjectId.make("proj-1");
 const PROVIDER_ID = ProviderInstanceId.make("antigravity");
 const SESSION_ID = ProviderSessionId.make("session-1");
@@ -274,14 +290,40 @@ function createToastRecorder() {
   return { toasts, pushToast };
 }
 
+function makeCheckpoint(overrides: {
+  id: string;
+  scopeId?: CheckpointScopeId;
+  appRunOrdinal: number | null;
+  ordinalWithinScope: number;
+  status?: "ready" | "missing" | "error" | "stale";
+  conversationOnly?: boolean;
+}) {
+  return {
+    id: CheckpointId.make(overrides.id),
+    scopeId: overrides.scopeId ?? CheckpointScopeId.make("scope-root"),
+    runId: overrides.appRunOrdinal === null ? null : RunId.make(`run-${overrides.appRunOrdinal}`),
+    appRunOrdinal: overrides.appRunOrdinal,
+    ordinalWithinScope: overrides.ordinalWithinScope,
+    ref: CheckpointRef.make(`ref-${overrides.id}`),
+    status: overrides.status ?? "ready",
+    conversationOnly: overrides.conversationOnly ?? false,
+    files: [],
+    capturedAt: NOW_DT,
+  } as unknown as ThreadStructure["checkpoints"][number];
+}
+
 // ─── 1. Unified Running Predicate ────────────────────────────────────────────
 
 describe("Unified running predicate", () => {
   test("treats preparing, starting, queued, running, waiting, and runless activityRunStatus as running", () => {
     const activeStatuses = ["preparing", "starting", "queued", "running", "waiting"] as const;
     for (const status of activeStatuses) {
-      const shell = makeShell({ status, activeRunId: status === "queued" ? null : RunId.make("run-1") });
-      expect(isThreadShellExecutionRunning(shell, { environmentId: ENV_LOCAL })).toBe(true);
+      const shell = makeShell({
+        status,
+        activeRunId: status === "queued" ? null : RunId.make("run-1"),
+      });
+      const presented = presentThreadForStatus(shell, { environmentId: ENV_LOCAL });
+      expect(isThreadExecutionRunning(presented)).toBe(true);
     }
 
     // Runless activityRunStatus (e.g. provider-native subagent)
@@ -291,7 +333,7 @@ describe("Unified running predicate", () => {
       status: "completed",
       activityRunStatus: "running",
     });
-    expect(isThreadShellExecutionRunning(runless, { environmentId: ENV_LOCAL })).toBe(true);
+    expect(isThreadExecutionRunning(presentThreadForStatus(runless, { environmentId: ENV_LOCAL }))).toBe(true);
   });
 
   test("parks background-work waits at idle (non-running)", () => {
@@ -326,7 +368,6 @@ describe("Unified running predicate", () => {
         environmentId: ENV_LOCAL,
         context,
       });
-      // Still logically running for dispatch/context, but NOT live-running/spinning
       expect(isThreadExecutionRunning(presented)).toBe(true);
       expect(isThreadExecutionLiveRunning({ presented, nowMs: NOW_MS })).toBe(false);
     }
@@ -342,7 +383,9 @@ describe("Unified running predicate", () => {
       environmentId: ENV_LOCAL,
       context: connectedContext,
     });
-    expect(isThreadExecutionLiveRunning({ presented: connectedPresented, nowMs: NOW_MS })).toBe(true);
+    expect(isThreadExecutionLiveRunning({ presented: connectedPresented, nowMs: NOW_MS })).toBe(
+      true,
+    );
   });
 });
 
@@ -449,7 +492,10 @@ describe("Follow-up steering & queue downgrade", () => {
 // ─── 3. Queued Follow-Up Bar & Held-Queue Parity ─────────────────────────────
 
 describe("Queued follow-up bar & held-queue parity", () => {
-  const runActive = { id: RunId.make("run-active"), status: "running" } as ThreadQueueWorkflowState["activeRun"];
+  const runActive = {
+    id: RunId.make("run-active"),
+    status: "running",
+  } as ThreadQueueWorkflowState["activeRun"];
   const makeQueued = (overrides: Partial<QueuedThreadRun> = {}): QueuedThreadRun => ({
     run: { id: RunId.make("run-q1"), status: "queued" } as QueuedThreadRun["run"],
     text: "Guest visible text",
@@ -460,8 +506,11 @@ describe("Queued follow-up bar & held-queue parity", () => {
     ...overrides,
   });
 
-  test("renders queued.text and respects canPromoteToSteer, stopBlocksPromotion, startsOwnTurn, and isHeld", () => {
-    const q1 = makeQueued({ text: "From guest", context: { guest: { text: "From guest" } } as QueuedThreadRun["context"] });
+  test("renders queued.text, respects promotion guards, and preserves isHeld even when queuedRuns is empty", () => {
+    const q1 = makeQueued({
+      text: "From guest",
+      context: { guest: { text: "From guest" } } as QueuedThreadRun["context"],
+    });
     const qBlockedStop = makeQueued({
       run: { id: RunId.make("run-q2"), status: "queued" } as QueuedThreadRun["run"],
       text: "Blocked by stop",
@@ -495,7 +544,21 @@ describe("Queued follow-up bar & held-queue parity", () => {
     expect(bar.items[1]?.canPromote).toBe(false);
     expect(bar.items[2]?.canPromote).toBe(false);
 
-    // Held queue with canSendNow allows resume ("send")
+    // Held queue with queuedRuns.length === 0 (e.g. held on delegated completion/notification)
+    const emptyHeldWf: ThreadQueueWorkflowState = {
+      activeRun: null,
+      queuedRuns: [],
+      isHeld: true,
+      canPromoteToSteer: false,
+      promoteSkipsCompaction: false,
+      canSendNow: true,
+    };
+    const emptyHeldBar = deriveQueuedFollowUpBarState(emptyHeldWf);
+    expect(emptyHeldBar.isHeld).toBe(true);
+    expect(emptyHeldBar.canSendNow).toBe(true);
+    expect(emptyHeldBar.totalCount).toBe(0);
+
+    // Held queue with user queued run allows resume ("send")
     const heldWf: ThreadQueueWorkflowState = {
       activeRun: null,
       queuedRuns: [makeQueued({ text: "Held prompt" })],
@@ -504,9 +567,6 @@ describe("Queued follow-up bar & held-queue parity", () => {
       promoteSkipsCompaction: false,
       canSendNow: true,
     };
-    const heldBar = deriveQueuedFollowUpBarState(heldWf);
-    expect(heldBar.isHeld).toBe(true);
-    expect(heldBar.canSendNow).toBe(true);
     expect(resolveQueuedRunPromotionAction(heldWf, heldWf.queuedRuns[0])).toEqual({
       kind: "resume",
       runId: heldWf.queuedRuns[0]!.run.id,
@@ -555,7 +615,6 @@ describe("Queued follow-up bar & held-queue parity", () => {
     };
     const { toasts, pushToast } = createToastRecorder();
 
-    // Interrupted suppresses toast
     const interrupted = await executePromoteOrResumeQueuedRun({
       workflow: wf,
       queued,
@@ -566,7 +625,6 @@ describe("Queued follow-up bar & held-queue parity", () => {
     expect(interrupted).toBe(false);
     expect(toasts).toEqual([]);
 
-    // Failure shows error toast
     const cancelFailed = await executeCancelQueuedRun({
       runId: queued.run.id,
       cancel: async () => makeFailure("already running"),
@@ -585,10 +643,10 @@ describe("Queued follow-up bar & held-queue parity", () => {
   });
 });
 
-// ─── 4. Stop / Interrupt Parity ──────────────────────────────────────────────
+// ─── 4. Stop / Interrupt & Force Stop Parity ─────────────────────────────────
 
-describe("Stop / interrupt parity", () => {
-  test("reflects stopping, unresponsive (Force stop), and background-work-stop states", () => {
+describe("Stop / interrupt & force stop parity", () => {
+  test("gates Force stop on threadForceStop capability, clears finished background runStop, and tracks background stop expiry", () => {
     const run1 = RunId.make("run-1");
     const stoppingProj = makeProjection({
       turnItems: [
@@ -608,6 +666,7 @@ describe("Stop / interrupt parity", () => {
     expect(
       deriveStopIndicator({
         runStop,
+        canForceStop: true,
         backgroundStopRequest: null,
         threadKey: "env-local:thread-a",
         pendingBackgroundTasks: [],
@@ -617,87 +676,147 @@ describe("Stop / interrupt parity", () => {
     ).toMatchObject({ state: "stopping", label: "Stopping…", tone: "warning", canStop: false });
 
     const unresponsive = { ...runStop!, state: "unresponsive" as const };
+    // Without threadForceStop capability -> stays "Stopping…"
     expect(
       deriveStopIndicator({
         runStop: unresponsive,
+        canForceStop: false,
         backgroundStopRequest: null,
         threadKey: "env-local:thread-a",
         pendingBackgroundTasks: [],
         nowMs: NOW_MS,
         isLiveRunning: true,
       }),
-    ).toMatchObject({ state: "unresponsive", label: "Force stop", tone: "error", canStop: true, force: true });
+    ).toMatchObject({ state: "stopping", label: "Stopping…", canStop: false, force: false });
+
+    // With threadForceStop capability -> offers "Force stop"
+    expect(
+      deriveStopIndicator({
+        runStop: unresponsive,
+        canForceStop: true,
+        backgroundStopRequest: null,
+        threadKey: "env-local:thread-a",
+        pendingBackgroundTasks: [],
+        nowMs: NOW_MS,
+        isLiveRunning: true,
+      }),
+    ).toMatchObject({
+      state: "unresponsive",
+      label: "Force stop",
+      tone: "error",
+      canStop: true,
+      force: true,
+    });
+
+    // Background-only runStop clears when pendingBackgroundTasks is empty
+    const bgRunStop = { ...unresponsive, background: true };
+    expect(resolveEffectiveRunStop(bgRunStop, [])).toBeNull();
+    expect(resolveEffectiveRunStop(bgRunStop, [{ taskId: "bg-1" }])).toEqual(bgRunStop);
 
     // Background work stop pending until retryAt expires
-    const bgReq = {
+    const bgReq: BackgroundWorkStopRequest = {
       threadKey: "env-local:thread-a",
       taskIds: ["bg-1"],
       retryAt: NOW_MS + BACKGROUND_WORK_STOP_RETRY_AFTER_MS,
     };
+    expect(isBackgroundStopActive(bgReq, "env-local:thread-a", [{ taskId: "bg-1" }], NOW_MS + 1_000)).toBe(true);
     expect(
-      deriveStopIndicator({
-        runStop: null,
-        backgroundStopRequest: bgReq,
-        threadKey: "env-local:thread-a",
-        pendingBackgroundTasks: [{ taskId: "bg-1" }],
-        nowMs: NOW_MS + 1_000,
-        isLiveRunning: false,
-      }).state,
-    ).toBe("stopping-background");
-    expect(
-      deriveStopIndicator({
-        runStop: null,
-        backgroundStopRequest: bgReq,
-        threadKey: "env-local:thread-a",
-        pendingBackgroundTasks: [{ taskId: "bg-1" }],
-        nowMs: NOW_MS + BACKGROUND_WORK_STOP_RETRY_AFTER_MS,
-        isLiveRunning: false,
-      }).state,
-    ).toBe("background");
+      isBackgroundStopActive(
+        bgReq,
+        "env-local:thread-a",
+        [{ taskId: "bg-1" }],
+        NOW_MS + BACKGROUND_WORK_STOP_RETRY_AFTER_MS,
+      ),
+    ).toBe(false);
+    expect(isBackgroundStopActive(bgReq, "env-local:thread-a", [], NOW_MS + 1_000)).toBe(false);
   });
 
-  test("executeStopThreadTurn checks RPC failures before toasting success", async () => {
+  test("executeStopThreadTurn guards idle threads, arms bg stop before await, and dispatches forceStop when unresponsive", async () => {
     const { toasts, pushToast } = createToastRecorder();
-    const failRes = await executeStopThreadTurn({
-      runStop: null,
-      backgroundStopRequest: null,
-      threadKey: "env-local:thread-a",
-      pendingBackgroundTasks: [],
-      hasActiveRun: true,
-      nowMs: NOW_MS,
-      interrupt: async () => makeFailure("transport lost"),
-      pushToast,
-    });
-    expect(failRes.ok).toBe(false);
-    expect(toasts).toEqual([{ message: "Stop failed: transport lost", level: "error" }]);
 
-    toasts.length = 0;
-    const interruptedRes = await executeStopThreadTurn({
+    // Idle thread: no RPC, no toast
+    let interruptCalled = false;
+    const idleRes = await executeStopThreadTurn({
       runStop: null,
+      canForceStop: true,
       backgroundStopRequest: null,
       threadKey: "env-local:thread-a",
       pendingBackgroundTasks: [],
-      hasActiveRun: true,
+      isRunning: false,
+      hasActiveRun: false,
       nowMs: NOW_MS,
-      interrupt: async () => makeInterrupted(),
+      interrupt: async () => {
+        interruptCalled = true;
+        return makeSuccess(undefined);
+      },
       pushToast,
     });
-    expect(interruptedRes.ok).toBe(false);
+    expect(idleRes).toBe(false);
+    expect(interruptCalled).toBe(false);
     expect(toasts).toEqual([]);
 
+    // Arms background stop with retryAt: null BEFORE awaiting interrupt, then updates retryAt on success
+    const armedStates: Array<BackgroundWorkStopRequest | null> = [];
     const bgStopRes = await executeStopThreadTurn({
       runStop: null,
+      canForceStop: false,
       backgroundStopRequest: null,
       threadKey: "env-local:thread-a",
       pendingBackgroundTasks: [{ taskId: "bg-1" }],
+      isRunning: false,
       hasActiveRun: false,
       nowMs: NOW_MS,
-      interrupt: async () => makeSuccess(undefined),
+      onArmBackgroundStop: (req) => armedStates.push(req),
+      interrupt: async () => {
+        expect(armedStates).toEqual([
+          { threadKey: "env-local:thread-a", taskIds: ["bg-1"], retryAt: null },
+        ]);
+        return makeSuccess(undefined);
+      },
       pushToast,
     });
-    expect(bgStopRes.ok).toBe(true);
-    expect(bgStopRes.backgroundStopRequest?.taskIds).toEqual(["bg-1"]);
+    expect(bgStopRes).toBe(true);
+    expect(armedStates).toEqual([
+      { threadKey: "env-local:thread-a", taskIds: ["bg-1"], retryAt: null },
+      {
+        threadKey: "env-local:thread-a",
+        taskIds: ["bg-1"],
+        retryAt: NOW_MS + BACKGROUND_WORK_STOP_RETRY_AFTER_MS,
+      },
+    ]);
     expect(toasts).toEqual([{ message: "Interrupt requested", level: "warning" }]);
+
+    // Unresponsive + canForceStop calls forceStop(runId), NOT interrupt
+    toasts.length = 0;
+    const forceCalls: RunId[] = [];
+    const forceRes = await executeStopThreadTurn({
+      runStop: {
+        state: "unresponsive",
+        runId: RunId.make("run-stuck"),
+        requestedAt: NOW_ISO,
+        background: false,
+      },
+      canForceStop: true,
+      backgroundStopRequest: null,
+      threadKey: "env-local:thread-a",
+      pendingBackgroundTasks: [],
+      isRunning: true,
+      hasActiveRun: true,
+      nowMs: NOW_MS,
+      interrupt: async () => {
+        throw new Error("should not call interrupt");
+      },
+      forceStop: async (runId) => {
+        forceCalls.push(runId);
+        return makeSuccess({ outcome: "releasing", sharedWithThreadIds: [] });
+      },
+      pushToast,
+    });
+    expect(forceRes).toBe(true);
+    expect(forceCalls).toEqual([RunId.make("run-stuck")]);
+    expect(toasts).toEqual([
+      { message: "Turn stopped; the agent is still shutting down", level: "info" },
+    ]);
   });
 });
 
@@ -768,37 +887,18 @@ describe("Pinned split-pane targeting & interaction mode", () => {
 describe("Checkpoint revert parity", () => {
   const ROOT_SCOPE = CheckpointScopeId.make("scope-root");
 
-  function makeCheckpoint(overrides: {
-    id: string;
-    appRunOrdinal: number | null;
-    ordinalWithinScope: number;
-    status?: "ready" | "missing" | "error" | "stale";
-    conversationOnly?: boolean;
-  }) {
-    return {
-      id: CheckpointId.make(overrides.id),
-      scopeId: ROOT_SCOPE,
-      runId: overrides.appRunOrdinal === null ? null : RunId.make(`run-${overrides.appRunOrdinal}`),
-      appRunOrdinal: overrides.appRunOrdinal,
-      ordinalWithinScope: overrides.ordinalWithinScope,
-      ref: CheckpointRef.make(`ref-${overrides.id}`),
-      status: overrides.status ?? "ready",
-      conversationOnly: overrides.conversationOnly ?? false,
-      files: [],
-      capturedAt: NOW_DT,
-    } as unknown as ThreadStructure["checkpoints"][number];
-  }
-
-  test("requires turn-0 start checkpoint for turn 1 and rejects stale checkpoints", () => {
+  test("requires turn-0 start checkpoint for turn 1, rejects stale checkpoints, and forces restoreFiles: false on local checkout (worktreePath === null)", () => {
     const noStartProj = makeProjection({
       checkpoints: [makeCheckpoint({ id: "cp-1", appRunOrdinal: 1, ordinalWithinScope: 1 })],
       checkpointScopes: [],
     });
-    const missingStart = resolveUndoCheckpointEligibility({
-      projection: noStartProj,
-      checkpointSummaries: [{ checkpointTurnCount: 1 }],
-    });
-    expect(missingStart.eligible).toBe(false);
+    expect(
+      resolveUndoCheckpointEligibility({
+        projection: noStartProj,
+        checkpointSummaries: [{ checkpointTurnCount: 1 }],
+        worktreePath: "/tmp/wt",
+      }).eligible,
+    ).toBe(false);
 
     const staleStartProj = makeProjection({
       checkpoints: [
@@ -811,50 +911,90 @@ describe("Checkpoint revert parity", () => {
       resolveUndoCheckpointEligibility({
         projection: staleStartProj,
         checkpointSummaries: [{ checkpointTurnCount: 1 }],
+        worktreePath: "/tmp/wt",
       }).eligible,
     ).toBe(false);
 
     const validStartProj = makeProjection({
       checkpoints: [
         makeCheckpoint({ id: "cp-0", appRunOrdinal: null, ordinalWithinScope: 0, status: "ready" }),
-        makeCheckpoint({ id: "cp-1", appRunOrdinal: 1, ordinalWithinScope: 1 }),
+        makeCheckpoint({ id: "cp-1", appRunOrdinal: 1, ordinalWithinScope: 1, status: "ready" }),
       ],
       checkpointScopes: [],
     });
-    const eligible = resolveUndoCheckpointEligibility({
+
+    // Worktree checkout restores files
+    const wtEligible = resolveUndoCheckpointEligibility({
       projection: validStartProj,
       checkpointSummaries: [{ checkpointTurnCount: 1 }],
+      worktreePath: "/tmp/wt",
     });
-    expect(eligible.eligible).toBe(true);
-    if (eligible.eligible) {
-      expect(eligible.turnCount).toBe(0);
-      expect(eligible.restoreFiles).toBe(true);
+    expect(wtEligible.eligible).toBe(true);
+    if (wtEligible.eligible) {
+      expect(wtEligible.turnCount).toBe(0);
+      expect(wtEligible.restoreFiles).toBe(true);
+    }
+
+    // Local checkout (worktreePath === null) forces restoreFiles: false
+    const localEligible = resolveUndoCheckpointEligibility({
+      projection: validStartProj,
+      checkpointSummaries: [{ checkpointTurnCount: 1 }],
+      worktreePath: null,
+    });
+    expect(localEligible.eligible).toBe(true);
+    if (localEligible.eligible) {
+      expect(localEligible.turnCount).toBe(0);
+      expect(localEligible.restoreFiles).toBe(false);
     }
   });
 
-  test("sets restoreFiles: false for conversation-only checkpoints and checks RPC result", async () => {
-    const convOnlyProj = makeProjection({
+  test("timeline checkpoint revert targets K - 1 (Turn 1 requires Turn 0 start checkpoint) and checks RPC result", async () => {
+    // Turn 1 without Turn 0 start checkpoint -> rejected
+    const missingTurn0Proj = makeProjection({
+      checkpoints: [makeCheckpoint({ id: "cp-1", appRunOrdinal: 1, ordinalWithinScope: 1 })],
+      checkpointScopes: [],
+    });
+    expect(
+      resolveTimelineCheckpointEligibility({
+        projection: missingTurn0Proj,
+        checkpointId: "cp-1",
+        scopeId: ROOT_SCOPE,
+        worktreePath: "/tmp/wt",
+      }).eligible,
+    ).toBe(false);
+
+    // Turn 1 with conversation-only Turn 0 -> targets cp-0 (turn 0) with restoreFiles: false
+    const withConvTurn0Proj = makeProjection({
       checkpoints: [
         makeCheckpoint({
-          id: "cp-conv",
+          id: "cp-0",
+          appRunOrdinal: null,
+          ordinalWithinScope: 0,
+          status: "ready",
+          conversationOnly: true,
+        }),
+        makeCheckpoint({
+          id: "cp-1",
           appRunOrdinal: 1,
           ordinalWithinScope: 1,
           status: "ready",
-          conversationOnly: true,
         }),
       ],
       checkpointScopes: [],
     });
     const eligibility = resolveTimelineCheckpointEligibility({
-      projection: convOnlyProj,
-      checkpointId: "cp-conv",
+      projection: withConvTurn0Proj,
+      checkpointId: "cp-1",
       scopeId: ROOT_SCOPE,
+      worktreePath: "/tmp/wt",
     });
     expect(eligibility.eligible).toBe(true);
     if (!eligibility.eligible) return;
+    expect(eligibility.turnCount).toBe(0);
+    expect(eligibility.checkpoint.id).toBe(CheckpointId.make("cp-0"));
     expect(eligibility.restoreFiles).toBe(false);
 
-    const calls: Array<{ restoreFiles?: boolean }> = [];
+    const calls: Array<{ turnCount: number; checkpointId: string; restoreFiles?: boolean }> = [];
     const { toasts, pushToast } = createToastRecorder();
 
     const failed = await executeRevertCheckpoint({
@@ -866,7 +1006,7 @@ describe("Checkpoint revert parity", () => {
       pushToast,
     });
     expect(failed).toBe(false);
-    expect(calls[0]?.restoreFiles).toBe(false);
+    expect(calls[0]).toMatchObject({ turnCount: 0, checkpointId: "cp-0", restoreFiles: false });
     expect(toasts).toEqual([{ message: "Revert failed: git dirty", level: "error" }]);
 
     toasts.length = 0;
@@ -877,5 +1017,342 @@ describe("Checkpoint revert parity", () => {
     });
     expect(ok).toBe(true);
     expect(toasts).toEqual([{ message: "Conversation reverted to checkpoint", level: "success" }]);
+  });
+});
+
+// ─── 7. Mounted T3UiProvider / ThreadSurface Integration Tests ───────────────
+
+async function mountTestProvider(options: {
+  readonly surfaceParams?: Record<string, string>;
+  readonly threads?: ReadonlyArray<OrchestrationV2ThreadShell>;
+  readonly detailProjectionByThread?: ReadonlyMap<string, ThreadStructure>;
+  readonly runStopByThread?: ReadonlyMap<
+    string,
+    ReturnType<typeof presentRunStop>
+  >;
+  readonly queueWorkflowByThread?: ReadonlyMap<string, ThreadQueueWorkflowState>;
+  readonly checkpointSummariesByThread?: ReadonlyMap<
+    string,
+    ReadonlyArray<{ readonly checkpointTurnCount: number }>
+  >;
+  readonly threadForceStop?: boolean;
+}) {
+  const registry = AtomRegistry.make();
+  const recordedCommands: Array<{ readonly name: string; readonly payload: unknown }> = [];
+
+  const makeRecordedCmd = <R = undefined>(name: string, resultValue: R = undefined as R) => ({
+    label: name,
+    run: (_reg: unknown, payload: unknown) => {
+      recordedCommands.push({ name, payload });
+      return Effect.succeed(resultValue);
+    },
+  });
+
+  const threads = options.threads ?? [
+    makeShell({ id: THREAD_A, runtimeMode: "auto", interactionMode: "default", status: "completed" }),
+  ];
+
+  const catalogAtom = Atom.make({
+    entries: new Map([
+      [ENV_LOCAL, { enabled: true, target: { label: "Local" }, unsupportedReason: undefined }],
+    ]),
+  });
+  const snapshotsAtom = Atom.make(
+    new Map([
+      [
+        ENV_LOCAL,
+        {
+          projects: [{ id: PROJ_1, title: "t3pane", workspaceRoot: "/t3pane", scripts: [] }],
+          threads,
+        },
+      ],
+    ]),
+  );
+  const serverConfig = {
+    environment: {
+      environmentId: ENV_LOCAL,
+      capabilities: {
+        threadForceStop: options.threadForceStop ?? true,
+      },
+    },
+    providers: [],
+  };
+  const serverConfigsAtom = Atom.make(new Map([[ENV_LOCAL, serverConfig]]));
+
+  const stubRuntime = {
+    discovered: null,
+    hasAuth: false,
+    registry,
+    atoms: {
+      catalog: { catalogValueAtom: catalogAtom },
+      allShellSnapshotsAtom: snapshotsAtom,
+      allServerConfigsAtom: serverConfigsAtom,
+      server: { configValueAtom: () => Atom.make(serverConfig) },
+      shell: { stateValueAtom: () => Atom.make(null) },
+      threadDetails: {
+        threadAtom: (ref: { environmentId: EnvironmentId; threadId: ThreadId }) =>
+          Atom.make(
+            options.detailProjectionByThread?.has(ref.threadId)
+              ? {
+                  environmentId: ref.environmentId,
+                  projection: options.detailProjectionByThread.get(ref.threadId)!,
+                }
+              : null,
+          ),
+        isolatedTimelineVisibleTurnItemsAtom: () => Atom.make([]),
+        pendingRequestsAtom: () => Atom.make(null),
+        queueWorkflowAtom: (ref: { threadId: ThreadId }) =>
+          Atom.make(options.queueWorkflowByThread?.get(ref.threadId) ?? null),
+        runStopAtom: (ref: { threadId: ThreadId }) =>
+          Atom.make(options.runStopByThread?.get(ref.threadId) ?? null),
+        checkpointSummariesAtom: (ref: { threadId: ThreadId }) =>
+          Atom.make(options.checkpointSummariesByThread?.get(ref.threadId) ?? []),
+      },
+      threadCommands: {
+        startTurn: makeRecordedCmd("startTurn"),
+        interruptTurn: makeRecordedCmd("interruptTurn"),
+        setRuntimeMode: makeRecordedCmd("setRuntimeMode"),
+        setInteractionMode: makeRecordedCmd("setInteractionMode"),
+        revertCheckpoint: makeRecordedCmd("revertCheckpoint"),
+        promoteQueuedRun: makeRecordedCmd("promoteQueuedRun"),
+        cancelQueuedRun: makeRecordedCmd("cancelQueuedRun"),
+        resumeThreadQueue: makeRecordedCmd("resumeThreadQueue"),
+      },
+      orchestration: {
+        forceStopThread: makeRecordedCmd("forceStopThread", {
+          outcome: "stopped",
+          sharedWithThreadIds: [],
+        }),
+      },
+    },
+    notifyWakeup() {},
+    async dispose() {
+      await registry.dispose();
+    },
+  } as unknown as T3ClientRuntime;
+
+  const appState = createAppState();
+  appState.selectThread(ENV_LOCAL, THREAD_A);
+  appState.setRuntimeMode("auto");
+  appState.setInteractionMode("default");
+
+  const mux = new NoneMuxProvider();
+  const surfaceManager = new SurfaceManager({
+    runtime: stubRuntime,
+    appState,
+    mux,
+    socketPath: "/tmp/unused.sock",
+    cliEntryPath: "/unused",
+    mountFn: mountSurface,
+    onQuit: async () => {},
+  });
+
+  const fakeSocket = {
+    destroyed: false,
+    writable: true,
+    write: () => true,
+  } as unknown as net.Socket;
+  const tty = await createSocketRenderer(fakeSocket, {
+    surfaceId: "thread-pinned-1",
+    cols: 100,
+    rows: 30,
+    pid: process.pid,
+    env: {},
+  });
+  const renderer = tty.renderer;
+
+  const surface: SurfaceRecord = {
+    id: "thread-pinned-1",
+    kind: "thread",
+    title: "Pinned Thread",
+    params: options.surfaceParams ?? {},
+    paneId: null,
+    primary: false,
+    floating: false,
+    socket: null,
+    tty,
+  };
+
+  let capturedUi: T3UiContextValue | null = null;
+  function Probe() {
+    capturedUi = useT3Ui();
+    return createComponent(ThreadSurface, { standalone: true });
+  }
+
+  await render(
+    () =>
+      createComponent(T3UiProvider, {
+        managerContext: { runtime: stubRuntime, appState, surfaceManager, mux },
+        surface,
+        get children() {
+          return createComponent(Probe, {});
+        },
+      }),
+    renderer,
+  );
+  await new Promise((r) => setTimeout(r, 20));
+
+  return {
+    ui: capturedUi!,
+    appState,
+    recordedCommands,
+    cleanup: async () => {
+      renderer.destroy();
+      await stubRuntime.dispose();
+    },
+  };
+}
+
+describe("Mounted T3UiProvider / ThreadSurface execution & split-pane parity", () => {
+  test("idle subagent split pane omitted from allThreads() sends, toggles modes, force-stops, and undoes against its own hydrated projection without mutating global appState", async () => {
+    const subProj = makeProjection({
+      thread: {
+        ...makeProjection().thread,
+        id: THREAD_SUB,
+        runtimeMode: "approval-required",
+        interactionMode: "plan",
+        worktreePath: null,
+      },
+      runs: [
+        {
+          ...makeProjection().runs[0]!,
+          status: "completed",
+        },
+      ],
+      checkpoints: [
+        makeCheckpoint({ id: "cp-0", appRunOrdinal: null, ordinalWithinScope: 0, status: "ready" }),
+        makeCheckpoint({ id: "cp-1", appRunOrdinal: 1, ordinalWithinScope: 1, status: "ready" }),
+      ],
+      checkpointScopes: [],
+    });
+
+    const ctx = await mountTestProvider({
+      surfaceParams: { environmentId: ENV_LOCAL, threadId: THREAD_SUB },
+      // Notice THREAD_SUB is intentionally absent from allThreads() (simulating omitIdleSubagents: true)
+      threads: [makeShell({ id: THREAD_A, runtimeMode: "auto", interactionMode: "default" })],
+      detailProjectionByThread: new Map([[THREAD_SUB, subProj]]),
+      runStopByThread: new Map([
+        [
+          THREAD_SUB,
+          {
+            state: "unresponsive",
+            runId: RunId.make("run-sub-stuck"),
+            requestedAt: NOW_ISO,
+            background: false,
+          },
+        ],
+      ]),
+      checkpointSummariesByThread: new Map([[THREAD_SUB, [{ checkpointTurnCount: 1 }]]]),
+      threadForceStop: true,
+    });
+
+    try {
+      // 1. Global appState modes were NOT overwritten by pinned subagent pane
+      expect(ctx.appState.runtimeMode()).toBe("auto");
+      expect(ctx.appState.interactionMode()).toBe("default");
+      expect(ctx.ui.evaluateWhenContext().values.turnRunning).toBe(false);
+      expect(ctx.ui.evaluateWhenContext().values.draftThreadRoute).toBe(false);
+
+      // 2. sendPrompt targets THREAD_SUB using its own modes
+      const sent = await ctx.ui.sendPrompt({ text: "Follow up on subagent" });
+      expect(sent).toBe(true);
+      const startTurn = ctx.recordedCommands.find((c) => c.name === "startTurn");
+      expect(startTurn).toBeDefined();
+      expect(
+        (startTurn!.payload as { input: { threadId: string; runtimeMode: string; interactionMode: string } }).input,
+      ).toMatchObject({
+        threadId: THREAD_SUB,
+        runtimeMode: "approval-required",
+        interactionMode: "plan",
+      });
+
+      // 3. composer.mode & composer.togglePlanMode target THREAD_SUB without mutating global appState
+      await ctx.ui.dispatchCommand("composer.mode");
+      await ctx.ui.dispatchCommand("composer.togglePlanMode");
+      expect(ctx.appState.runtimeMode()).toBe("auto");
+      expect(ctx.appState.interactionMode()).toBe("default");
+      const setRuntimeMode = ctx.recordedCommands.find((c) => c.name === "setRuntimeMode");
+      const setInteractionMode = ctx.recordedCommands.find((c) => c.name === "setInteractionMode");
+      expect(setRuntimeMode).toBeDefined();
+      expect(setInteractionMode).toBeDefined();
+      expect(
+        (setRuntimeMode!.payload as { input: { threadId: string; runtimeMode: string } }).input,
+      ).toEqual({ threadId: THREAD_SUB, runtimeMode: "auto-accept-edits" });
+      expect(
+        (setInteractionMode!.payload as { input: { threadId: string; interactionMode: string } }).input,
+      ).toEqual({ threadId: THREAD_SUB, interactionMode: "default" });
+
+      // 4. thread.stop dispatches orchestration.forceStopThread (not interruptTurn) when unresponsive & capable
+      await ctx.ui.dispatchCommand("thread.stop");
+      expect(ctx.recordedCommands.some((c) => c.name === "interruptTurn")).toBe(false);
+      const forceStopCmd = ctx.recordedCommands.find((c) => c.name === "forceStopThread");
+      expect(forceStopCmd).toBeDefined();
+      expect(
+        (forceStopCmd!.payload as { input: { threadId: string; runId: string } }).input,
+      ).toEqual({ threadId: THREAD_SUB, runId: RunId.make("run-sub-stuck") });
+
+      // 5. thread.undo opens confirm overlay with restoreFiles: false for local checkout (worktreePath: null)
+      await ctx.ui.dispatchCommand("thread.undo");
+      const overlay = ctx.appState.overlay();
+      expect(overlay.kind).toBe("confirm");
+      if (overlay.kind === "confirm") {
+        overlay.onConfirm();
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      const revertCmd = ctx.recordedCommands.find((c) => c.name === "revertCheckpoint");
+      expect(revertCmd).toBeDefined();
+      expect(
+        (revertCmd!.payload as { input: { threadId: string; turnCount: number; restoreFiles?: boolean } }).input,
+      ).toMatchObject({
+        threadId: THREAD_SUB,
+        turnCount: 0,
+        restoreFiles: false,
+      });
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  test("linked read-only pinned pane rejects mutations even when targetThread is explicitly passed", async () => {
+    const ctx = await mountTestProvider({
+      surfaceParams: {
+        environmentId: ENV_LOCAL,
+        threadId: THREAD_B,
+        viaEnvironmentId: ENV_PEER,
+      },
+      threads: [
+        makeShell({ id: THREAD_A }),
+        makeShell({ id: THREAD_B, status: "running", activeRunId: RunId.make("run-b") }),
+      ],
+    });
+
+    try {
+      const explicitRef = { environmentId: ENV_LOCAL, threadId: THREAD_B };
+      const sent = await ctx.ui.sendPrompt({ text: "Blocked", targetThread: explicitRef });
+      expect(sent).toBe(false);
+      await ctx.ui.dispatchCommand("thread.stop", { targetThread: explicitRef });
+      await ctx.ui.dispatchCommand("thread.undo", { targetThread: explicitRef });
+      await ctx.ui.dispatchCommand("composer.mode", { targetThread: explicitRef });
+      await ctx.ui.dispatchCommand("composer.togglePlanMode", { targetThread: explicitRef });
+      expect(ctx.recordedCommands).toEqual([]);
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  test("evaluateWhenContext().turnRunning tracks pinned pane running state independently of global active thread", async () => {
+    const ctx = await mountTestProvider({
+      surfaceParams: { environmentId: ENV_LOCAL, threadId: THREAD_B },
+      threads: [
+        makeShell({ id: THREAD_A, status: "completed", activeRunId: null }),
+        makeShell({ id: THREAD_B, status: "preparing", activeRunId: RunId.make("run-b") }),
+      ],
+    });
+
+    try {
+      expect(ctx.ui.evaluateWhenContext().values.turnRunning).toBe(true);
+    } finally {
+      await ctx.cleanup();
+    }
   });
 });
