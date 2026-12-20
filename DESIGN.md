@@ -57,7 +57,7 @@ spacing:
   sm: "2ch"
   sidebar-narrow: "24ch"
   sidebar-wide: "30ch"
-  details-rail: "32ch"
+  details-popover: "38ch"
 components:
   surface-header:
     backgroundColor: "{colors.terminal-bg}"
@@ -201,7 +201,7 @@ Rather than imposing a fixed visual skin or mimicking a web app inside a termina
 
 - **Dual Workspace Topologies:**
   - **Native Split Mode (`rex`, `tmux`, `zellij`, `herdr`, `herdr-app`):** Materializes `[Sidebar | Active Thread]` as separate native panes on launch; secondary surfaces (`Diffs`, `Files`, `PRs`, `Issues`, `Terminal`, `Preview`, `Usage`, `Workflows`, `Settings`, `Connections`, extra threads, subagents) open on demand in dedicated native panes without inner pane borders.
-  - **Single-Pane Mode (`--single` / plain terminal):** 3-column horizontal shell `[Sidebar (24ch < 90 cols, 30ch >= 90 cols) | Main View (flexGrow: 1) | Right Split Panel (max(42ch, floor(width * 0.42))) or Auto Details Rail (32ch at >= 132 cols)]`.
+  - **Single-Pane Mode (`--single` / plain terminal):** 3-column horizontal shell `[Sidebar (24ch < 90 cols, 30ch >= 90 cols) | Main View (flexGrow: 1) | Right Split Panel (max(42ch, floor(width * 0.42)))]`, with the Thread Info (`DetailsSurface`) opening on demand as a top-right floating popover (`38ch`, `zIndex: 75`) above the main thread view rather than a docked side rail.
 - **Responsive Horizontal Thresholds (columns):**
   - `< 58` cols: Statusline hides branch/worktree badge.
   - `< 60` cols: Transcript horizontal padding tightens from `2ch` to `1ch`.
@@ -210,7 +210,6 @@ Rather than imposing a fixed visual skin or mimicking a web app inside a termina
   - `< 84` cols: Statusline hides permission/interaction-mode badge.
   - `< 90` cols: Sidebar narrows from `30ch` to `24ch`; Telescope fuzzy pickers collapse from 2-column list + live preview to 1-column list.
   - `>= 96` cols: Multi-environment badge appears in statusline when multiple servers are connected.
-  - `>= 132` cols: Single-pane auto Details Rail (`32ch`) displays automatically when enabled and no right split panel is open.
 - **Responsive Vertical Thresholds (rows, compact chrome):**
   - `< 12` rows: Thread header collapses.
   - `< 14` rows: `SurfaceHeader` collapses (`hideInShortPane`).
@@ -224,7 +223,7 @@ Rather than imposing a fixed visual skin or mimicking a web app inside a termina
 
 1. **Tonal surface stepping:** Sidebar (`terminal-sidebar`) → main canvas (`terminal-bg`) → docked panels and overlays (`terminal-surface`) → raised messages and active rows (`terminal-surface-raised` / `terminal-row-active`). When `transparentBackground: true` is active, base layers become transparent and rely purely on rails and borders.
 2. **Focus accent rails:** Active sidebar rows, `NORMAL`-mode selected transcript blocks, and the focused composer illuminate their 1-cell left rail (`┃`) in `terminal-accent`, dimming to `terminal-border` when unfocused.
-3. **Strict floating z-index stack:** Only ephemeral interrupts rise above the pane plane, ordered strictly as `OverlaySurface` (`zIndex: 80`) → `WhichKeyBar` (`zIndex: 85`) → `ToastStack` (`zIndex: 90`).
+3. **Strict floating z-index stack:** Only ephemeral interrupts rise above the pane plane, ordered strictly as `DetailsSurface` popover (`zIndex: 75`) → `OverlaySurface` (`zIndex: 80`) → `WhichKeyBar` (`zIndex: 85`) → `ToastStack` (`zIndex: 90`).
 
 ### Named Rules
 **The Borderless Interior Rule.** Never wrap in-pane messages, sidebar rows, tabs, or inline actions in 4-sided boxes; use tonal stepping, whitespace, 1-cell left accent rails (`┃`), or single-edge hairlines inside panes, reserving 4-sided rounded borders (`borderStyle="rounded"`) exclusively for floating overlays and transient notifications.
@@ -234,7 +233,7 @@ Rather than imposing a fixed visual skin or mimicking a web app inside a termina
 - **Borderless interior (`0px` / no perimeter):** Assistant prose, headers, tab strips, quiet actions, and statusline sit directly on the cell grid with no surrounding box.
 - **1-cell left accent rail (`border={["left"]}` / `┃`):** The primary structural marker for `RailBlock`, focused composer input, active/cursor sidebar rows, and `NORMAL`-mode transcript cursor selection.
 - **Single-edge hairlines (`border={["top"]}`, `["bottom"]}`, `["right"]}`):** Separate docked regions without boxing them (composer top divider, single-pane sidebar right divider, Telescope search bottom divider, horizontal `Divider` `── label ──`).
-- **Rounded box-drawing corners (`border={true} borderStyle="rounded"`, `╭╮╰╯`):** Used exclusively on floating/ephemeral layers—`OverlaySurface` modals/pickers (`82%` height in-pane or `100%` standalone float), `WhichKeyBar`, `ToastStack`, and inline composer trigger popovers.
+- **Rounded box-drawing corners (`border={true} borderStyle="rounded"`, `╭╮╰╯`):** Used exclusively on floating/ephemeral layers—`DetailsSurface` popover (`zIndex: 75`), `OverlaySurface` modals/pickers (`82%` height in-pane or `100%` standalone float), `WhichKeyBar`, `ToastStack`, and inline composer trigger popovers.
 
 ## Components
 
@@ -305,9 +304,9 @@ Transient bottom-right status notifications layered above all other surfaces.
 ### Do:
 - **Do** resolve all colors through `ResolvedTuiTheme` semantic and theme roles so ANSI-16 terminal palette inheritance (`ansiColors: true`) and transparent backgrounds (`transparentBackground: true`) work seamlessly across every surface.
 - **Do** use `RailBlock` (`border={["left"]}` / `┃`) and single-edge hairlines (`border={["top"|"bottom"|"right"]}`) for in-pane grouping and focus signaling.
-- **Do** reserve full 4-sided rounded borders (`border={true} borderStyle="rounded"`) strictly for floating overlays (`zIndex: 80`), `WhichKeyBar` (`zIndex: 85`), `ToastStack` (`zIndex: 90`), and inline trigger popovers.
+- **Do** reserve full 4-sided rounded borders (`border={true} borderStyle="rounded"`) strictly for floating overlays (`DetailsSurface` popover `zIndex: 75`, `OverlaySurface` `zIndex: 80`), `WhichKeyBar` (`zIndex: 85`), `ToastStack` (`zIndex: 90`), and inline trigger popovers.
 - **Do** pair every status color with an explicit icon from `src/ui/theme/icons.ts` (defaulting to plain Unicode with optional BMP-only Nerd Font v3 glyphs).
-- **Do** honor the responsive breakpoints (`58`, `60`, `66`, `70`, `84`, `90`, `96`, `132` cols; `12`, `14`, `16`, `18`, `20` rows) so narrow and compact mux panes collapse chrome gracefully.
+- **Do** honor the responsive breakpoints (`58`, `60`, `66`, `70`, `84`, `90`, `96` cols; `12`, `14`, `16`, `18`, `20` rows) so narrow and compact mux panes collapse chrome gracefully.
 - **Do** keep animations zero-cost when idle (`useSpinnerFrame` 90ms and `useElapsedClock` 1000ms timers run only while `active()` is true).
 
 ### Don't:

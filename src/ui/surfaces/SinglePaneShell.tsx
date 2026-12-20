@@ -3,7 +3,6 @@ import { Match, Show, Switch, createEffect } from "solid-js";
 import { QuietAction, ToastStack } from "../components/Primitives.tsx";
 import { useT3Ui } from "../context.tsx";
 import { ConnectionsSurface } from "./ConnectionsSurface.tsx";
-import { DetailsSurface } from "./DetailsSurface.tsx";
 import { DiffSurface } from "./DiffSurface.tsx";
 import { FilesSurface } from "./FilesSurface.tsx";
 import { IssuesSurface } from "./IssuesSurface.tsx";
@@ -33,12 +32,6 @@ export function SinglePaneShell() {
       ui.appState.setRightPanelMaximized(false);
     }
   });
-  const showAutoDetailsRail = () =>
-    !rightMaximized() &&
-    mainView() === "thread" &&
-    rightSurface() === null &&
-    ui.appState.preferences().detailsRailOpen &&
-    dims().width >= 132;
 
   const sidebarWidth = () => (dims().width < 90 ? 24 : 30);
 
@@ -92,14 +85,14 @@ export function SinglePaneShell() {
         </box>
       </Show>
 
-      {/* Right Split Panel (Diff / Files / Terminal / Preview / Details) */}
+      {/* Right Split Panel (Diff / Files / Terminal / Preview) */}
       <Show when={rightSurface() !== null}>
         <box
           width={rightMaximized() ? "100%" : Math.max(42, Math.floor(dims().width * 0.42))}
           flexGrow={rightMaximized() ? 1 : 0}
           height="100%"
           flexDirection="column"
-          border={rightMaximized() || rightSurface() === "details" ? [] : ["left"]}
+          border={rightMaximized() ? [] : ["left"]}
           borderColor={c().border}
           onMouseDown={() => ui.appState.setFocusedRegion("right")}
         >
@@ -140,22 +133,8 @@ export function SinglePaneShell() {
               <Match when={rightSurface() === "preview"}>
                 <PreviewSurface focused={ui.appState.focusedRegion() === "right"} />
               </Match>
-              <Match when={rightSurface() === "details"}>
-                <DetailsSurface focused={ui.appState.focusedRegion() === "right"} />
-              </Match>
             </Switch>
           </box>
-        </box>
-      </Show>
-
-      {/* Stock T3 Code Wide-Viewport Auto Details Rail */}
-      <Show when={showAutoDetailsRail()}>
-        <box
-          width={32}
-          height="100%"
-          onMouseDown={() => ui.appState.setFocusedRegion("details")}
-        >
-          <DetailsSurface focused={ui.appState.focusedRegion() === "details"} />
         </box>
       </Show>
 

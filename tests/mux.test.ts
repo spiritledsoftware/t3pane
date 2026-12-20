@@ -6,7 +6,25 @@ import { describe, expect, test } from "bun:test";
 import { detectMuxCandidates, resolveMuxProvider } from "../src/mux/detect.ts";
 import { parseSemverPair, versionAtLeast } from "../src/mux/exec.ts";
 import { HerdrMuxProvider } from "../src/mux/providers/herdr.ts";
-import { TmuxMuxProvider, extractTmuxSocket } from "../src/mux/providers/tmux.ts";
+import { HerdrAppMuxProvider } from "../src/mux/providers/herdrApp.ts";
+import {
+  buildRexFloatPayload,
+  computeRexTopRightBounds,
+  findRexBlockLocation,
+} from "../src/mux/providers/rex.ts";
+import {
+  TmuxMuxProvider,
+  computeTmuxFloatGeometry,
+  extractTmuxSocket,
+} from "../src/mux/providers/tmux.ts";
+import {
+  buildZellijFloatArgs,
+  computeZellijTopRightGeometry,
+} from "../src/mux/providers/zellij.ts";
+import {
+  CENTER_FLOAT_BOUNDS_FRACTION,
+  TOP_RIGHT_FLOAT_BOUNDS_FRACTION,
+} from "../src/mux/types.ts";
 
 describe("mux detection & capabilities", () => {
   test("detects providers in neopane precedence order", () => {
@@ -72,6 +90,233 @@ describe("mux detection & capabilities", () => {
     const p37 = new TmuxMuxProvider("/tmp/sock", v37);
     expect(p37.capabilities.nativeSplits).toBe(true);
     expect(p37.capabilities.nativeFloats).toBe(true);
+
+    const herdr = new HerdrMuxProvider("/tmp/herdr.sock", "pane-1");
+    expect(herdr.capabilities.nativeSplits).toBe(true);
+    expect(herdr.capabilities.nativeFloats).toBe(false);
+
+    const herdrApp = new HerdrAppMuxProvider("/tmp/hc.sock", "term-1", "/usr/local/bin/herdr-app");
+    expect(herdrApp.capabilities.nativeSplits).toBe(true);
+    expect(herdrApp.capabilities.nativeFloats).toBe(false);
+  });
+
+  test("rex, zellij, and tmux float positioning support top-right anchor relative to origin pane", () => {
+    const rexCenter = buildRexFloatPayload(["t3pane", "attach"], {
+      widthCols: 108,
+      heightRows: 30,
+      title: "Overlay",
+    });
+    expect(rexCenter.bounds).toEqual([...CENTER_FLOAT_BOUNDS_FRACTION]);
+
+    const rexTopRight = buildRexFloatPayload(["t3pane", "attach"], {
+      widthCols: 38,
+      heightRows: 26,
+      anchor: "top-right",
+      title: "Thread Info",
+    });
+    expect(rexTopRight.bounds).toEqual([...TOP_RIGHT_FLOAT_BOUNDS_FRACTION]);
+
+    // Rex session.view lookup places float inside main-thread even when a right split is open
+    const rexView = {
+      windows: [
+        {
+          window_id: "window:1",
+          layers: [
+            {
+              kind: "tiled",
+              bounds: [0, 0, 1, 1],
+              layout: {
+                rect: [0, 0, 1, 1],
+                split: {
+                  before: { rect: [0, 0, 0.22, 1], block_id: "block:sidebar" },
+                  after: {
+                    rect: [0.22, 0, 0.78, 1],
+                    split: {
+                      before: { rect: [0.22, 0, 0.452, 1], block_id: "block:main" },
+                      after: { rect: [0.672, 0, 0.328, 1], block_id: "block:diff" },
+                    },
+                  },
+                },
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const loc = findRexBlockLocation(rexView, "block:main");
+    expect(loc).toEqual({ windowId: "window:1", rect: [0.22, 0, 0.452, 1] });
+    const rexPaneBounds = computeRexTopRightBounds(loc!.rect);
+    expect(rexPaneBounds[0]).toBeGreaterThanOrEqual(0.22);
+    expect(rexPaneBounds[0] + rexPaneBounds[2]).toBeLessThanOrEqual(0.672);
+    const rexResolvedPayload = buildRexFloatPayload(
+      ["t3pane", "attach"],
+      { widthCols: 38, heightRows: 26, anchor: "top-right", title: "Thread Info" },
+      { bounds: rexPaneBounds, windowId: loc!.windowId },
+    );
+    expect(rexResolvedPayload.window_id).toBe("window:1");
+    expect(rexResolvedPayload.bounds).toEqual([...rexPaneBounds]);
+
+    // Rex zoomed block resolves to full window
+    expect(
+      findRexBlockLocation(
+        { windows: [{ window_id: "window:2", tiled_zoomed_block_id: "block:main", layers: [] }] },
+        "block:main",
+      ),
+    ).toEqual({ windowId: "window:2", rect: [0, 0, 1, 1] });
+
+    // Rex narrow right-edge and short bottom-edge panes stay strictly within [0, 1] window bounds
+    const narrowRight = computeRexTopRightBounds([0.9, 0, 0.1, 1]);
+    expect(narrowRight[0]).toBeGreaterThanOrEqual(0);
+    expect(narrowRight[0] + narrowRight[2]).toBeLessThanOrEqual(1);
+    const shortBottom = computeRexTopRightBounds([0, 0.8, 1, 0.2]);
+    expect(shortBottom[1]).toBeGreaterThanOrEqual(0);
+    expect(shortBottom[1] + shortBottom[3]).toBeLessThanOrEqual(1);
+
+    const zellijCenter = buildZellijFloatArgs(["t3pane", "attach"], {
+      widthCols: 108,
+      heightRows: 30,
+      focus: true,
+    });
+    expect(zellijCenter).toContain("--width");
+    expect(zellijCenter).toContain("110");
+    expect(zellijCenter).not.toContain("--x");
+
+    // Zellij with origin pane geometry uses exact cell coords anchored inside main-thread
+    expect(
+      computeZellijTopRightGeometry(
+        { x: 33, y: 0, width: 70, height: 45 },
+        { widthCols: 38, heightRows: 26 },
+      ),
+    ).toEqual({
+      x: 62,
+      y: 1,
+      width: 40,
+      height: 28,
+    });
+
+    const zellijCellTopRight = buildZellijFloatArgs(
+      ["t3pane", "attach"],
+      {
+        widthCols: 38,
+        heightRows: 26,
+        anchor: "top-right",
+        title: "Thread Info",
+        focus: true,
+      },
+      { x: 33, y: 0, width: 70, height: 45 },
+    );
+    expect(zellijCellTopRight).toEqual([
+      "new-pane",
+      "--floating",
+      "--pinned",
+      "true",
+      "--close-on-exit",
+      "--x",
+      "62",
+      "--y",
+      "1",
+      "--width",
+      "40",
+      "--height",
+      "28",
+      "--name",
+      "Thread Info",
+      "--",
+      "t3pane",
+      "attach",
+    ]);
+
+    // Zellij without origin pane geometry falls back to percentage coordinates
+    const zellijPctTopRight = buildZellijFloatArgs(["t3pane", "attach"], {
+      widthCols: 38,
+      heightRows: 26,
+      anchor: "top-right",
+      title: "Thread Info",
+      focus: true,
+    });
+    expect(zellijPctTopRight).toEqual([
+      "new-pane",
+      "--floating",
+      "--pinned",
+      "true",
+      "--close-on-exit",
+      "--x",
+      "70%",
+      "--y",
+      "4%",
+      "--width",
+      "28%",
+      "--height",
+      "72%",
+      "--name",
+      "Thread Info",
+      "--",
+      "t3pane",
+      "attach",
+    ]);
+
+    // tmux 3.8+ top-right anchored to main thread pane (right of 32-col sidebar)
+    expect(
+      computeTmuxFloatGeometry({
+        winW: 160,
+        winH: 45,
+        pane: { left: 33, top: 0, width: 127, height: 45 },
+        is38Plus: true,
+        opts: { widthCols: 38, heightRows: 26, anchor: "top-right" },
+      }),
+    ).toEqual({
+      width: 40,
+      height: 28,
+      originX: 119,
+      originY: 1,
+    });
+
+    // tmux 3.7 accounts for +2 border frame cells so frame (62..101) stays inside main-thread (33..102)
+    expect(
+      computeTmuxFloatGeometry({
+        winW: 160,
+        winH: 45,
+        pane: { left: 33, top: 0, width: 70, height: 45 },
+        is38Plus: false,
+        opts: { widthCols: 38, heightRows: 26, anchor: "top-right" },
+      }),
+    ).toEqual({
+      width: 38,
+      height: 26,
+      originX: 62,
+      originY: 1,
+    });
+
+    // tmux 3.7 on full right-edge pane never overflows window width (119 + 40 = 159 < 160)
+    const tmux37RightEdge = computeTmuxFloatGeometry({
+      winW: 160,
+      winH: 45,
+      pane: { left: 33, top: 0, width: 127, height: 45 },
+      is38Plus: false,
+      opts: { widthCols: 38, heightRows: 26, anchor: "top-right" },
+    });
+    expect(tmux37RightEdge).toEqual({
+      width: 38,
+      height: 26,
+      originX: 119,
+      originY: 1,
+    });
+    expect(tmux37RightEdge.originX + tmux37RightEdge.width + 2).toBeLessThan(160);
+
+    // tmux centered default unchanged
+    expect(
+      computeTmuxFloatGeometry({
+        winW: 160,
+        winH: 45,
+        is38Plus: true,
+        opts: { widthCols: 108, heightRows: 30 },
+      }),
+    ).toEqual({
+      width: 110,
+      height: 32,
+      originX: 25,
+      originY: 6,
+    });
   });
 });
 

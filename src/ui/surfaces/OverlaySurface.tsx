@@ -637,7 +637,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
         { id: "act:diff", group: "Actions", label: "Toggle Diffs pane", shortcut: "g d", onSelect: () => ui.dispatchCommand("diff.toggle") },
         { id: "act:files", group: "Actions", label: "Toggle Files explorer", shortcut: "g f", onSelect: () => ui.dispatchCommand("files.toggle") },
         { id: "act:term", group: "Actions", label: "Open Terminal", shortcut: "g t", onSelect: () => ui.dispatchCommand("terminal.toggle") },
-        { id: "act:details", group: "Actions", label: "Toggle Thread Details rail", shortcut: "Alt+I", onSelect: () => ui.dispatchCommand("threadPanel.toggle") },
+        { id: "act:details", group: "Actions", label: "Toggle Thread Details", shortcut: "Alt+I", onSelect: () => ui.dispatchCommand("threadPanel.toggle") },
         { id: "act:prs", group: "Views", label: "Pull Requests", shortcut: "g p", onSelect: () => ui.dispatchCommand("pullRequests.open") },
         { id: "act:issues", group: "Views", label: "Issues (Linear / Jira / GitHub)", shortcut: "g i", onSelect: () => ui.dispatchCommand("issues.open") },
         { id: "act:workflows", group: "Views", label: "Workflows", shortcut: "g w", onSelect: () => ui.dispatchCommand("workflows.open") },

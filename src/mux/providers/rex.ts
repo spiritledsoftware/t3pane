@@ -1,5 +1,8 @@
 import { execCommand } from "../exec.ts";
 import {
+  CENTER_FLOAT_BOUNDS_FRACTION,
+  TOP_RIGHT_FLOAT_BOUNDS_FRACTION,
+  type FloatBoundsFraction,
   type FloatOptions,
   type MuxCapabilities,
   type MuxPaneInfo,
@@ -7,6 +10,122 @@ import {
   type SplitDirection,
   type SplitOptions,
 } from "../types.ts";
+
+interface RexLayoutNode {
+  readonly rect?: readonly number[];
+  readonly block_id?: string | null;
+  readonly split?: {
+    readonly before?: RexLayoutNode;
+    readonly after?: RexLayoutNode;
+  };
+}
+
+interface RexSessionViewWindow {
+  readonly window_id?: string | null;
+  readonly tiled_zoomed_block_id?: string | null;
+  readonly layers?: ReadonlyArray<{
+    readonly kind?: string;
+    readonly bounds?: readonly number[];
+    readonly layout?: RexLayoutNode | null;
+  }> | null;
+}
+
+export interface RexSessionView {
+  readonly windows?: ReadonlyArray<RexSessionViewWindow> | null;
+}
+
+function isBoundsTuple(rect: readonly number[] | undefined): rect is FloatBoundsFraction {
+  return (
+    Array.isArray(rect) &&
+    rect.length === 4 &&
+    rect.every((n) => typeof n === "number" && Number.isFinite(n)) &&
+    rect[2]! > 0 &&
+    rect[3]! > 0
+  );
+}
+
+function findBlockRectInLayout(
+  node: RexLayoutNode | null | undefined,
+  blockId: string,
+): FloatBoundsFraction | null {
+  if (!node) return null;
+  if (node.block_id === blockId && isBoundsTuple(node.rect)) {
+    return node.rect;
+  }
+  if (node.split) {
+    return (
+      findBlockRectInLayout(node.split.before, blockId) ??
+      findBlockRectInLayout(node.split.after, blockId)
+    );
+  }
+  return null;
+}
+
+export function findRexBlockLocation(
+  view: RexSessionView,
+  blockId: string,
+): { readonly windowId?: string; readonly rect: FloatBoundsFraction } | null {
+  for (const win of view.windows ?? []) {
+    const windowId = win.window_id ?? undefined;
+    if (win.tiled_zoomed_block_id === blockId) {
+      return { windowId, rect: [0, 0, 1, 1] };
+    }
+    for (const layer of win.layers ?? []) {
+      const rect = findBlockRectInLayout(layer.layout, blockId);
+      if (rect) {
+        if (layer.kind === "floating" && isBoundsTuple(layer.bounds)) {
+          const [lx, ly, lw, lh] = layer.bounds;
+          return {
+            windowId,
+            rect: [lx + rect[0] * lw, ly + rect[1] * lh, rect[2] * lw, rect[3] * lh],
+          };
+        }
+        return { windowId, rect };
+      }
+    }
+  }
+  return null;
+}
+
+export function computeRexTopRightBounds(blockRect: FloatBoundsFraction): FloatBoundsFraction {
+  const [px, py, pw, ph] = blockRect;
+  const marginX = Math.min(0.015, pw * 0.04);
+  const marginY = Math.min(0.04, ph * 0.06);
+  const maxW = Math.max(0.12, pw - marginX * 2);
+  const w = Number(Math.min(1, maxW, Math.min(0.28, Math.max(0.18, pw * 0.55))).toFixed(4));
+  const h = Number(Math.min(1, Math.min(0.72, Math.max(0.24, ph * 0.72))).toFixed(4));
+  const x = Number(
+    Math.max(0, Math.min(1 - w, Math.max(px, px + pw - w - marginX))).toFixed(4),
+  );
+  const y = Number(Math.max(0, Math.min(1 - h, Math.max(py, py + marginY))).toFixed(4));
+  return [x, y, w, h];
+}
+
+export function buildRexFloatPayload(
+  argv: readonly string[],
+  opts: FloatOptions,
+  resolved?: { readonly bounds?: FloatBoundsFraction; readonly windowId?: string },
+): Record<string, unknown> {
+  const defaultBounds =
+    opts.anchor === "top-right" ? TOP_RIGHT_FLOAT_BOUNDS_FRACTION : CENTER_FLOAT_BOUNDS_FRACTION;
+  const bounds = resolved?.bounds ?? opts.boundsFraction ?? defaultBounds;
+  return {
+    ...(resolved?.windowId ? { window_id: resolved.windowId } : {}),
+    bounds: bounds.map((n) => (Number.isInteger(n) ? n : Number(n.toFixed(4)))),
+    focus: opts.focus ?? true,
+    layout: {
+      block: {
+        flavor: "com.superlogical.terminal.shell",
+        label: opts.title ?? "t3pane",
+        options: {
+          shell: "none",
+          command: [...argv],
+          ...(opts.cwd ? { cwd: opts.cwd } : {}),
+        },
+      },
+    },
+  };
+}
 
 function rexDirection(dir: SplitDirection): "left" | "right" | "above" | "below" {
   switch (dir) {
@@ -109,22 +228,25 @@ export class RexMuxProvider implements MuxProvider {
 
   async openFloat(argv: readonly string[], opts: FloatOptions): Promise<string> {
     const sessionRef = await this.resolveSessionTarget(opts.originPaneId);
-    const bounds = opts.boundsFraction ?? [0.14, 0.12, 0.72, 0.74];
-    const payload: Record<string, unknown> = {
-      bounds: bounds.map((n) => (Number.isInteger(n) ? n : Number(n.toFixed(4)))),
-      focus: opts.focus ?? true,
-      layout: {
-        block: {
-          flavor: "com.superlogical.terminal.shell",
-          label: opts.title ?? "t3pane",
-          options: {
-            shell: "none",
-            command: [...argv],
-            ...(opts.cwd ? { cwd: opts.cwd } : {}),
-          },
-        },
-      },
-    };
+    let resolved: { readonly bounds?: FloatBoundsFraction; readonly windowId?: string } | undefined;
+    if (opts.anchor === "top-right" && !opts.boundsFraction && opts.originPaneId) {
+      try {
+        const viewArgs = ["api", "call"];
+        if (sessionRef) viewArgs.push("-s", sessionRef);
+        viewArgs.push("session.view", "{}");
+        const viewOut = await this.runRex(viewArgs, 1500);
+        const view = JSON.parse(viewOut) as RexSessionView;
+        const loc = findRexBlockLocation(view, opts.originPaneId);
+        if (loc) {
+          resolved = {
+            bounds: computeRexTopRightBounds(loc.rect),
+            windowId: loc.windowId,
+          };
+        }
+      } catch {}
+    }
+
+    const payload = buildRexFloatPayload(argv, opts, resolved);
 
     const apiArgs = ["api", "call"];
     if (sessionRef) apiArgs.push("-s", sessionRef);

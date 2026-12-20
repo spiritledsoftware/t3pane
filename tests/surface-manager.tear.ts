@@ -335,11 +335,11 @@ interface SingleApp {
 
 interface SingleSnap {
   readonly sidebarVisible: boolean;
-  readonly detailsRailOpen: boolean;
+  readonly detailsPopoverOpen: boolean;
   readonly singleMainView: SurfaceKind;
   readonly singleRightSurface: SurfaceKind | null;
   readonly rightPanelMaximized: boolean;
-  readonly focusedRegion: "sidebar" | "main" | "right" | "details";
+  readonly focusedRegion: "sidebar" | "main" | "right";
   readonly hasOpenRightPanel: boolean;
 }
 
@@ -371,7 +371,7 @@ const singleHost = host<SingleApp, SingleAct, null, SingleSnap>({
         break;
       case "maximize-right":
         if (app.appState.singleRightSurface() !== null) {
-          app.appState.setRightPanelMaximized((v) => !v);
+          app.sm.toggleRightPanelMaximized();
         }
         break;
       case "focus-next":
@@ -383,7 +383,7 @@ const singleHost = host<SingleApp, SingleAct, null, SingleSnap>({
   observe(app) {
     return {
       sidebarVisible: app.appState.sidebarVisible(),
-      detailsRailOpen: app.appState.preferences().detailsRailOpen,
+      detailsPopoverOpen: app.appState.detailsPanel().kind === "popover",
       singleMainView: app.appState.singleMainView(),
       singleRightSurface: app.appState.singleRightSurface(),
       rightPanelMaximized: app.appState.rightPanelMaximized(),
@@ -437,11 +437,11 @@ export const singlePaneSurfaceManagerTest = test<SingleAct, undefined, { sm: typ
         "focusedRegion is right while singleRightSurface is null",
       );
     }
-    if (s.focusedRegion === "details") {
+    if (s.detailsPopoverOpen) {
       assert(
-        s.detailsRailOpen && s.singleMainView === "thread" && s.singleRightSurface === null,
-        "focused-details-is-visible",
-        `focusedRegion is details while detailsRailOpen=${s.detailsRailOpen}, singleMainView=${s.singleMainView}, and singleRightSurface=${String(s.singleRightSurface)}`,
+        s.singleMainView === "thread" && !s.rightPanelMaximized && s.focusedRegion === "main",
+        "details-popover-on-visible-thread",
+        `detailsPopoverOpen is true while singleMainView=${s.singleMainView}, rightPanelMaximized=${s.rightPanelMaximized}, focusedRegion=${s.focusedRegion}`,
       );
     }
   },

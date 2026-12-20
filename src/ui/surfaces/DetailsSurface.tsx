@@ -1,4 +1,7 @@
+import type { ScrollBoxRenderable } from "@opentui/core";
+import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { For, Show, createMemo } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
@@ -6,16 +9,150 @@ import {
   resolveThreadStatusBadge,
   toneColor,
   truncateText,
+  useSurfaceKeyContext,
   useT3Ui,
 } from "../context.tsx";
-import { QuietAction, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
+import { QuietAction, ToastStack } from "../components/Primitives.tsx";
 
-export function DetailsSurface(props: { readonly focused?: boolean; readonly standalone?: boolean }) {
+export interface DetailsPopoverGeometry {
+  readonly width: number;
+  readonly height: number;
+  readonly top: number;
+  readonly right: number;
+}
+
+export function computeDetailsPopoverGeometry(input: {
+  readonly paneWidth: number;
+  readonly paneHeight: number;
+  readonly headerVisible: boolean;
+}): DetailsPopoverGeometry {
+  const width = Math.min(38, Math.max(24, input.paneWidth - 2));
+  const top = input.headerVisible ? 1 : 0;
+  const maxHeight = Math.max(8, input.paneHeight - top - 4);
+  const height = Math.min(28, maxHeight);
+  return { width, height, top, right: 1 };
+}
+
+export function DetailsSurface(props: {
+  readonly focused?: boolean;
+  readonly standalone?: boolean;
+  readonly boundThread?: ScopedThreadRef | null;
+  readonly paneWidth?: number;
+  readonly headerVisible?: boolean;
+}) {
   const ui = useT3Ui();
+  const dims = useTerminalDimensions();
   const c = () => ui.theme().colors;
+  let scrollRef: ScrollBoxRenderable | undefined;
 
-  const thread = () => ui.activeThreadShell();
-  const project = () => ui.activeProject();
+  const isPopover = () => !props.standalone;
+  const keyboardActive = () =>
+    ui.appState.overlay().kind === "none" && Boolean(props.standalone || props.focused);
+
+  // Register overlay + detailsFocus context keys per ADR-0002 so global prependListener rules
+  // (Ctrl+D, Ctrl+U, g-prefix, <leader>) yield to DetailsSurface while Alt+I still toggles closed.
+  useSurfaceKeyContext("details", () => ({
+    active: keyboardActive(),
+    overlayOpen: true,
+    detailsFocus: true,
+    threadFocus: false,
+    editableFocus: false,
+  }));
+
+  const popoverGeom = createMemo(() =>
+    computeDetailsPopoverGeometry({
+      paneWidth: props.paneWidth ?? dims().width,
+      paneHeight: dims().height,
+      headerVisible: props.headerVisible ?? true,
+    }),
+  );
+
+  const effectiveWidth = () => (isPopover() ? popoverGeom().width : dims().width);
+  const effectiveHeight = () => (isPopover() ? popoverGeom().height : dims().height);
+  const innerWidth = () => Math.max(18, effectiveWidth() - 4);
+
+  const dismiss = () => {
+    void ui.surfaceManager.closeSurface(props.standalone ? ui.surface.id : "details");
+  };
+
+  useKeyboard((key) => {
+    if (!keyboardActive() || key.defaultPrevented || ui.pendingChords().length > 0) return;
+
+    if (key.name === "escape" || (!key.ctrl && !key.option && key.name === "q")) {
+      key.preventDefault();
+      dismiss();
+      return;
+    }
+    if (!key.ctrl && !key.option && (key.name === "j" || key.name === "down")) {
+      key.preventDefault();
+      scrollRef?.scrollBy(2);
+      return;
+    }
+    if (!key.ctrl && !key.option && (key.name === "k" || key.name === "up")) {
+      key.preventDefault();
+      scrollRef?.scrollBy(-2);
+      return;
+    }
+    if (key.name === "pagedown" || (key.ctrl && key.name === "d")) {
+      key.preventDefault();
+      scrollRef?.scrollBy(8);
+      return;
+    }
+    if (key.name === "pageup" || (key.ctrl && key.name === "u")) {
+      key.preventDefault();
+      scrollRef?.scrollBy(-8);
+      return;
+    }
+    if (key.name === "home") {
+      key.preventDefault();
+      scrollRef?.scrollTo(0);
+      return;
+    }
+    if (key.name === "end") {
+      key.preventDefault();
+      scrollRef?.scrollTo(1_000_000);
+      return;
+    }
+    if (!key.ctrl && !key.option && key.name === "g") {
+      key.preventDefault();
+      scrollRef?.scrollTo(key.shift ? 1_000_000 : 0);
+    }
+  });
+
+  const boundRef = createMemo<ScopedThreadRef | null>(() => {
+    if (props.boundThread) return props.boundThread;
+    if (ui.surface.params?.environmentId && ui.surface.params?.threadId) {
+      return {
+        environmentId: EnvironmentId.make(ui.surface.params.environmentId),
+        threadId: ThreadId.make(ui.surface.params.threadId),
+      };
+    }
+    return null;
+  });
+
+  const thread = createMemo(() => {
+    const ref = boundRef();
+    if (!ref) return ui.activeThreadShell();
+    return (
+      ui
+        .allThreads()
+        .find((t) => t.environmentId === ref.environmentId && t.thread.id === ref.threadId) ??
+      ui.activeThreadShell()
+    );
+  });
+
+  const project = createMemo(() => {
+    const t = thread();
+    if (t?.project) {
+      return {
+        environmentId: t.environmentId,
+        environmentLabel: t.environmentLabel,
+        project: t.project,
+      };
+    }
+    return ui.activeProject();
+  });
+
   const envId = () => thread()?.environmentId ?? ui.primaryEnvId();
   const cwd = createMemo(
     () => thread()?.thread.worktreePath ?? project()?.project.workspaceRoot ?? null,
@@ -74,24 +211,46 @@ export function DetailsSurface(props: { readonly focused?: boolean; readonly sta
 
   return (
     <box
+      position={isPopover() ? "absolute" : "relative"}
+      top={isPopover() ? popoverGeom().top : undefined}
+      right={isPopover() ? popoverGeom().right : undefined}
+      zIndex={isPopover() ? 75 : undefined}
       flexDirection="column"
-      width={props.standalone ? "100%" : 32}
-      height="100%"
-      backgroundColor={c().sidebar}
-      border={props.standalone ? [] : ["left"]}
-      borderColor={props.focused ? c().accent : c().sidebarBorder}
+      width={isPopover() ? popoverGeom().width : "100%"}
+      height={isPopover() ? popoverGeom().height : "100%"}
+      backgroundColor={c().surfaceOverlay}
+      border={true}
+      borderStyle="rounded"
+      borderColor={c().accent}
     >
-      <SurfaceHeader
-        title={`${ui.icons().info} Thread Details`}
-        active={props.focused || props.standalone}
-        right={
-          <text fg={c().textMuted} onMouseDown={() => void ui.dispatchCommand("threadPanel.toggle")}>
-            {ui.icons().close}
-          </text>
-        }
-      />
+      {/* Compact Title Bar */}
+      <box
+        flexDirection="row"
+        justifyContent="space-between"
+        height={1}
+        flexShrink={0}
+        paddingLeft={1}
+        paddingRight={1}
+        backgroundColor={c().toolbar}
+      >
+        <text fg={c().accent} wrapMode="none">
+          <strong>{`${ui.icons().info} Thread Info`}</strong>
+        </text>
+        <text fg={c().textMuted} wrapMode="none" onMouseDown={dismiss}>
+          {`Esc ${ui.icons().close}`}
+        </text>
+      </box>
 
-      <scrollbox flexGrow={1} width="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }} verticalScrollbarOptions={{ visible: true }}>
+      <scrollbox
+        ref={(el) => {
+          scrollRef = el;
+        }}
+        flexGrow={1}
+        width="100%"
+        scrollX={false}
+        horizontalScrollbarOptions={{ visible: false }}
+        verticalScrollbarOptions={{ visible: true }}
+      >
         <box flexDirection="column" padding={1} gap={1}>
           {/* 1. Environment */}
           <box flexDirection="column" border={["bottom"]} borderColor={c().sidebarBorder} paddingBottom={1}>
@@ -119,7 +278,7 @@ export function DetailsSurface(props: { readonly focused?: boolean; readonly sta
                 : `${ui.icons().localCheckout} Local Checkout`}
             </text>
             <Show when={cwd()}>
-              <text fg={c().textMuted}>{truncateText(cwd()!, 28)}</text>
+              <text fg={c().textMuted}>{truncateText(cwd()!, innerWidth())}</text>
             </Show>
             <box flexDirection="row" gap={2} paddingTop={0}>
               <QuietAction
@@ -140,7 +299,10 @@ export function DetailsSurface(props: { readonly focused?: boolean; readonly sta
               <QuietAction
                 label="shell"
                 color={c().accent}
-                onPress={() => void ui.dispatchCommand("terminal.toggle")}
+                onPress={() => {
+                  dismiss();
+                  void ui.dispatchCommand("terminal.toggle");
+                }}
               />
             </box>
           </box>
@@ -158,6 +320,7 @@ export function DetailsSurface(props: { readonly focused?: boolean; readonly sta
                     onMouseDown={() => {
                       const dir = cwd();
                       if (!dir) return;
+                      dismiss();
                       void ui.surfaceManager.openTerminal({
                         cwd: dir,
                         isLocalEnvironment: ui.runtime.discovered?.source === "local-runtime",
@@ -166,7 +329,7 @@ export function DetailsSurface(props: { readonly focused?: boolean; readonly sta
                       ui.appState.pushToast(`Script: ${script.name} (${script.command})`, "info");
                     }}
                   >
-                    {`▶ ${truncateText(script.name, 26)}`}
+                    {`▶ ${truncateText(script.name, Math.max(14, innerWidth() - 2))}`}
                   </text>
                 )}
               </For>
@@ -179,7 +342,7 @@ export function DetailsSurface(props: { readonly focused?: boolean; readonly sta
               <strong>GIT &amp; PULL REQUESTS</strong>
             </text>
             <text fg={c().text}>
-              {`${ui.icons().branch} ${thread()?.thread.branch ?? vcsStatus()?.branchChanges?.baseRef ?? "(local)"}`}
+              {`${ui.icons().branch} ${truncateText(thread()?.thread.branch ?? vcsStatus()?.branchChanges?.baseRef ?? "(local)", Math.max(14, innerWidth() - 2))}`}
             </text>
             <Show when={vcsStatus()}>
               {(st) => (
@@ -193,7 +356,10 @@ export function DetailsSurface(props: { readonly focused?: boolean; readonly sta
                     <QuietAction
                       label="diffs"
                       color={c().accent}
-                      onPress={() => void ui.dispatchCommand("diff.toggle")}
+                      onPress={() => {
+                        dismiss();
+                        void ui.dispatchCommand("diff.toggle");
+                      }}
                     />
                   </box>
                 </box>
@@ -207,6 +373,7 @@ export function DetailsSurface(props: { readonly focused?: boolean; readonly sta
                   <text
                     fg={ui.theme().semantic.info}
                     onMouseDown={() => {
+                      dismiss();
                       ui.appState.setSelectedPrUrl(pr().url);
                       void ui.dispatchCommand("pullRequests.open");
                     }}
@@ -231,6 +398,7 @@ export function DetailsSurface(props: { readonly focused?: boolean; readonly sta
                     onMouseDown={() => {
                       const e = envId();
                       if (!e || !sub.childThreadId) return;
+                      dismiss();
                       void ui.surfaceManager.openSurface("thread", {
                         id: `subagent-${sub.childThreadId}`,
                         params: { environmentId: e, threadId: sub.childThreadId },
@@ -256,18 +424,22 @@ export function DetailsSurface(props: { readonly focused?: boolean; readonly sta
                   <box flexDirection="column">
                     <text
                       fg={c().text}
-                      onMouseDown={() => void ui.dispatchCommand("usage.open")}
+                      onMouseDown={() => {
+                        dismiss();
+                        void ui.dispatchCommand("usage.open");
+                      }}
                     >
-                      {truncateText(prov.displayName ?? prov.driver, 26)}
+                      {truncateText(prov.displayName ?? prov.driver, innerWidth())}
                     </text>
                     <For each={(prov.usageLimits?.windows ?? []).slice(0, 2)}>
                       {(win) => {
                         const pct = Math.max(0, Math.min(100, Math.round(win.usedPercent ?? 0)));
                         const filled = Math.round(pct / 10);
                         const bar = `${"█".repeat(filled)}${"░".repeat(10 - filled)}`;
+                        const labelW = Math.max(6, Math.min(10, innerWidth() - 16));
                         return (
                           <text fg={pct >= 90 ? c().error : pct >= 70 ? c().warning : c().textMuted}>
-                            {` ${truncateText(win.label ?? "Quota", 8)} ${bar} ${pct}%`}
+                            {` ${truncateText(win.label ?? "Quota", labelW)} ${bar} ${pct}%`}
                           </text>
                         );
                       }}
@@ -297,6 +469,22 @@ export function DetailsSurface(props: { readonly focused?: boolean; readonly sta
           </Show>
         </box>
       </scrollbox>
+
+      <Show when={effectiveHeight() >= 12}>
+        <box
+          flexDirection="row"
+          justifyContent="space-between"
+          height={1}
+          flexShrink={0}
+          paddingLeft={1}
+          paddingRight={1}
+          backgroundColor={c().chrome}
+        >
+          <text fg={c().textMuted} wrapMode="none">
+            {truncateText("j/k Scroll · Esc / Alt+I Close", innerWidth())}
+          </text>
+        </box>
+      </Show>
 
       <Show when={props.standalone}>
         <ToastStack />

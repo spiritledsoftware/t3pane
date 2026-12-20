@@ -16,7 +16,6 @@ import {
 import type { ThemeDefinition } from "@t3tools/shared/themePalettes";
 import * as DateTime from "effect/DateTime";
 import {
-  batch,
   createContext,
   createEffect,
   createMemo,
@@ -818,7 +817,8 @@ export const T3UiProvider: ParentComponent<{
 
   const evaluateWhenContext = (): TuiKeyContext => {
     const overlayKind = appState.overlay().kind;
-    const overlayOpen = overlayKind !== "none";
+    const isStandaloneDetails = props.surface.kind === "details";
+    const overlayOpen = overlayKind !== "none" || isStandaloneDetails;
     const activeThread = activeThreadShell();
     const turnRunning = Boolean(
       activeThread?.thread.activeRunId || activeThread?.thread.status === "running",
@@ -832,6 +832,7 @@ export const T3UiProvider: ParentComponent<{
       singlePane: !surfaceManager.isNativeSplitMode,
       mux: mux.name,
       overlayOpen,
+      detailsFocus: isStandaloneDetails && overlayKind === "none",
       modelPickerOpen: overlayKind === "model-picker",
       rightPanelOpen,
       terminalOpen,
@@ -880,7 +881,13 @@ export const T3UiProvider: ParentComponent<{
       if (contextKeys.active === false) continue;
       for (const [k, v] of Object.entries(contextKeys)) {
         if (k === "active" || v === undefined) continue;
-        if (k === "editableFocus" || k === "recordingKeybinding" || k === "terminalFocus") {
+        if (
+          k === "editableFocus" ||
+          k === "recordingKeybinding" ||
+          k === "terminalFocus" ||
+          k === "overlayOpen" ||
+          k === "detailsFocus"
+        ) {
           merged[k] = Boolean(merged[k]) || Boolean(v);
         } else {
           merged[k] = v;
@@ -895,6 +902,7 @@ export const T3UiProvider: ParentComponent<{
     on(
       () => [
         appState.overlay().kind,
+        appState.detailsPanel().kind,
         appState.focusedRegion(),
         appState.singleMainView(),
         appState.singleRightSurface(),
@@ -922,7 +930,6 @@ export const T3UiProvider: ParentComponent<{
     if (surfaceManager.isNativeSplitMode) return props.surface.kind;
     const region = appState.focusedRegion();
     if (region === "sidebar") return "sidebar";
-    if (region === "details") return "details";
     if (region === "right") return appState.singleRightSurface() ?? "thread";
     return appState.singleMainView();
   };
@@ -1194,9 +1201,30 @@ export const T3UiProvider: ParentComponent<{
           appState.emitTerminalCommand("next", { targetSurfaceId: props.surface.id });
         }
         return;
-      case "threadPanel.toggle":
-        await surfaceManager.openSurface("details");
+      case "threadPanel.toggle": {
+        const curDetails = appState.detailsPanel();
+        const originSurfaceId =
+          props.surface.kind === "details" && curDetails.kind === "float"
+            ? curDetails.originSurfaceId
+            : props.surface.kind === "thread"
+              ? props.surface.id
+              : undefined;
+        const params =
+          props.surface.kind === "thread" &&
+          props.surface.params?.environmentId &&
+          props.surface.params?.threadId
+            ? {
+                environmentId: props.surface.params.environmentId,
+                threadId: props.surface.params.threadId,
+              }
+            : undefined;
+        await surfaceManager.openSurface("details", {
+          originSurfaceId,
+          params,
+          title: "Thread Info",
+        });
         return;
+      }
       case "rightPanel.toggle":
         if (!surfaceManager.isNativeSplitMode) {
           if (appState.singleRightSurface()) {
@@ -1215,14 +1243,7 @@ export const T3UiProvider: ParentComponent<{
         return;
       case "rightPanel.toggleMaximized":
         if (!surfaceManager.isNativeSplitMode) {
-          const next = !appState.rightPanelMaximized();
-          batch(() => {
-            if (!appState.singleRightSurface()) {
-              appState.setSingleRightSurface("diff");
-            }
-            if (next) appState.setFocusedRegion("right");
-            appState.setRightPanelMaximized(next);
-          });
+          const next = surfaceManager.toggleRightPanelMaximized();
           appState.pushToast(next ? "Right panel maximized" : "Right panel restored", "info");
         } else {
           appState.pushToast("Use your terminal multiplexer's pane zoom in native split mode", "info");

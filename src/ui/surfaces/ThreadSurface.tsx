@@ -68,6 +68,7 @@ import {
   type TimelineBlock,
 } from "../thread/timeline.ts";
 import { buildContextMeter, clampHighlightIndices, sliceInlineDiff } from "../visuals.ts";
+import { DetailsSurface } from "./DetailsSurface.tsx";
 
 function StreamingAssistantMarkdown(props: {
   readonly threadRef: ScopedThreadRef;
@@ -138,6 +139,17 @@ export function ThreadSurface(props: {
   const dims = useTerminalDimensions();
   const c = () => ui.theme().colors;
   const isFocused = () => props.standalone || props.focused === true;
+  const showDetailsPopover = () => {
+    const details = ui.appState.detailsPanel();
+    return details.kind === "popover" && details.surfaceId === ui.surface.id;
+  };
+  const isDetailsOpen = () => {
+    const details = ui.appState.detailsPanel();
+    return (
+      (details.kind === "popover" && details.surfaceId === ui.surface.id) ||
+      (details.kind === "float" && details.originSurfaceId === ui.surface.id)
+    );
+  };
 
   // Bind to explicit split-pane thread params if provided, else track active workspace selection
   const threadRef = createMemo<ScopedThreadRef | null>(() => {
@@ -562,14 +574,16 @@ export function ThreadSurface(props: {
 
   useSurfaceKeyContext("thread", () => ({
     active: isFocused(),
-    threadFocus: isFocused(),
+    threadFocus: isFocused() && !showDetailsPopover(),
     editableFocus:
-      isFocused() && (composerFocused() || ui.appState.threadFindQuery() !== null),
-    composerFocus: isFocused() && composerFocused(),
+      isFocused() &&
+      !showDetailsPopover() &&
+      (composerFocused() || ui.appState.threadFindQuery() !== null),
+    composerFocus: isFocused() && !showDetailsPopover() && composerFocused(),
     composerEmpty: composerText().trim().length === 0,
-    composerMenuOpen: isFocused() && composerFocused() && activeTrigger() !== null,
-    normalMode: !composerFocused(),
-    insertMode: composerFocused(),
+    composerMenuOpen: isFocused() && !showDetailsPopover() && composerFocused() && activeTrigger() !== null,
+    normalMode: !showDetailsPopover() && !composerFocused(),
+    insertMode: !showDetailsPopover() && composerFocused(),
   }));
 
   // React to global thread/composer commands dispatched via `appState.threadCommand` (surface-scoped)
@@ -578,7 +592,7 @@ export function ThreadSurface(props: {
     const cmd = ui.appState.threadCommand();
     if (!cmd || cmd.seq === lastThreadCmdSeq) return;
     lastThreadCmdSeq = cmd.seq;
-    if (cmd.targetSurfaceId !== ui.surface.id || !isFocused()) return;
+    if (cmd.targetSurfaceId !== ui.surface.id || !isFocused() || showDetailsPopover()) return;
     ui.appState.consumeThreadCommand(cmd.seq);
 
     const blocks = timelineBlocks();
@@ -982,7 +996,7 @@ export function ThreadSurface(props: {
 
   useKeyboard((key) => {
     if (key.defaultPrevented || ui.pendingChords().length > 0) return;
-    if (!isFocused() || ui.appState.overlay().kind !== "none") return;
+    if (!isFocused() || ui.appState.overlay().kind !== "none" || showDetailsPopover()) return;
 
     // Ctrl+O toggles all work groups in either INSERT or NORMAL mode
     if (key.ctrl && !key.option && !key.shift && key.name === "o") {
@@ -1390,9 +1404,7 @@ export function ThreadSurface(props: {
     const rightW =
       ui.appState.singleRightSurface() !== null
         ? Math.max(42, Math.floor(dims().width * 0.42))
-        : ui.appState.preferences().detailsRailOpen && dims().width >= 132
-          ? 32
-          : 0;
+        : 0;
     return Math.max(28, dims().width - sidebarW - rightW);
   });
 
@@ -1441,8 +1453,11 @@ export function ThreadSurface(props: {
 
   const compactHeader = () => ui.compactChrome() || dims().height < 20;
 
+  const headerVisible = () => !(ui.compactChrome() && dims().height < 12);
+
   return (
     <box
+      position="relative"
       flexDirection="column"
       flexGrow={1}
       width="100%"
@@ -1450,7 +1465,7 @@ export function ThreadSurface(props: {
       backgroundColor={c().canvas}
     >
       {/* Slim Borderless Thread Header (collapses cleanly in compact/short panes) */}
-      <Show when={!(ui.compactChrome() && dims().height < 12)}>
+      <Show when={headerVisible()}>
         <box
           flexDirection="row"
           justifyContent="space-between"
@@ -1463,7 +1478,13 @@ export function ThreadSurface(props: {
           backgroundColor={compactHeader() ? c().canvas : c().toolbar}
           overflow="hidden"
         >
-          <box flexDirection="row" gap={1} flexShrink={1} overflow="hidden">
+          <box
+            flexDirection="row"
+            gap={1}
+            flexShrink={1}
+            overflow="hidden"
+            onMouseDown={() => ui.appState.closeDetailsPopover()}
+          >
             <Show when={paneWidth() >= 68}>
               <text
                 fg={c().textMuted}
@@ -1512,6 +1533,8 @@ export function ThreadSurface(props: {
               <Show when={paneWidth() >= 96}>
                 <QuietAction
                   label={`${ui.icons().info} Info`}
+                  color={isDetailsOpen() ? c().accent : undefined}
+                  bold={isDetailsOpen()}
                   onPress={() => void ui.dispatchCommand("threadPanel.toggle")}
                 />
               </Show>
@@ -1564,6 +1587,7 @@ export function ThreadSurface(props: {
           horizontalScrollbarOptions={{ visible: false }}
           verticalScrollbarOptions={{ visible: true }}
           onMouseDown={() => {
+            ui.appState.closeDetailsPopover();
             setComposerFocused(false);
             syncScrolledAboveBottom();
           }}
@@ -2711,7 +2735,10 @@ export function ThreadSurface(props: {
         backgroundColor={c().surface}
         paddingLeft={1}
         paddingRight={1}
-        onMouseDown={() => setComposerFocused(true)}
+        onMouseDown={() => {
+          ui.appState.closeDetailsPopover();
+          setComposerFocused(true);
+        }}
       >
         <box
           flexDirection="row"
@@ -2724,7 +2751,12 @@ export function ThreadSurface(props: {
             ref={(el) => {
               textareaRef = el;
             }}
-            focused={composerFocused() && isFocused() && ui.appState.overlay().kind === "none"}
+            focused={
+              composerFocused() &&
+              isFocused() &&
+              ui.appState.overlay().kind === "none" &&
+              !showDetailsPopover()
+            }
             initialValue={composerText()}
             placeholder={
               isRunning()
@@ -2935,6 +2967,15 @@ export function ThreadSurface(props: {
           </Show>
         </box>
       </box>
+
+      <Show when={showDetailsPopover()}>
+        <DetailsSurface
+          focused={isFocused()}
+          boundThread={threadRef()}
+          paneWidth={paneWidth()}
+          headerVisible={headerVisible()}
+        />
+      </Show>
 
       <Show when={props.standalone}>
         <ToastStack />

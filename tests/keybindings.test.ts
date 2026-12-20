@@ -357,6 +357,29 @@ describe("Unified sequence resolution, additive layering, tombstones, & when con
     });
     expect(getActiveContinuations(["space"], rules, ctx()).length).toBeGreaterThanOrEqual(10);
   });
+
+  test("detailsFocus allows Alt+I toggle while suppressing Ctrl+D, Ctrl+U, and g-prefix global rules", () => {
+    const { rules } = compileKeybindingTable([], "space");
+    const detailsCtx = ctx({ overlayOpen: true, detailsFocus: true, threadFocus: false });
+    expect(stepKeySequence([], fakeKey({ name: "i", option: true }), rules, detailsCtx)).toEqual({
+      kind: "command",
+      command: "threadPanel.toggle",
+    });
+    expect(stepKeySequence([], fakeKey({ name: "d", ctrl: true }), rules, detailsCtx)).toEqual({
+      kind: "none",
+    });
+    expect(stepKeySequence([], fakeKey({ name: "u", ctrl: true }), rules, detailsCtx)).toEqual({
+      kind: "none",
+    });
+    expect(stepKeySequence([], fakeKey({ name: "g" }), rules, detailsCtx)).toEqual({
+      kind: "none",
+    });
+    // Non-details modal overlays still block Alt+I
+    const modalCtx = ctx({ overlayOpen: true, detailsFocus: false });
+    expect(stepKeySequence([], fakeKey({ name: "i", option: true }), rules, modalCtx)).toEqual({
+      kind: "none",
+    });
+  });
 });
 
 describe("tui-keybindings.json JSONC persistence, migration, comment preservation, & tui-settings leaderKey", () => {
