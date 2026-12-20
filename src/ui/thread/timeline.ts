@@ -442,6 +442,11 @@ export function resolveSubagentPresentation(
   }
 }
 
+export interface LinkedSubagentContext {
+  readonly viaEnvironmentId: EnvironmentId;
+  readonly label: string;
+}
+
 export function resolveSubagentOpenTarget(
   subagent: Pick<OrchestrationV2Subagent, "childThreadId" | "remoteChild">,
   projectedSubagent:
@@ -451,12 +456,39 @@ export function resolveSubagentOpenTarget(
   environmentId: EnvironmentId,
   ownConnection: (environmentId: EnvironmentId) => { readonly connected: boolean } | undefined,
   isLinked: (environmentId: EnvironmentId) => boolean,
+  linkedContext?: LinkedSubagentContext | null,
 ): SubagentThreadTarget | null {
+  const childThreadId = projectedSubagent?.childThreadId ?? subagent.childThreadId;
+  const remoteChild = projectedSubagent?.remoteChild ?? subagent.remoteChild;
+
+  if (linkedContext) {
+    if (childThreadId !== null) {
+      // A local child inside a linked read-only thread lives on `environmentId`,
+      // accessed either directly (if connected) or through `linkedContext.viaEnvironmentId`.
+      return subagentThreadTarget(
+        {
+          childThreadId: null,
+          remoteChild: {
+            environmentId,
+            threadId: childThreadId,
+            label: linkedContext.label,
+          },
+        },
+        linkedContext.viaEnvironmentId,
+        ownConnection,
+        (envId) => envId === environmentId || isLinked(envId),
+      );
+    }
+    return subagentThreadTarget(
+      { childThreadId: null, remoteChild },
+      linkedContext.viaEnvironmentId,
+      ownConnection,
+      isLinked,
+    );
+  }
+
   return subagentThreadTarget(
-    {
-      childThreadId: projectedSubagent?.childThreadId ?? subagent.childThreadId,
-      remoteChild: projectedSubagent?.remoteChild ?? subagent.remoteChild,
-    },
+    { childThreadId, remoteChild },
     environmentId,
     ownConnection,
     isLinked,

@@ -457,6 +457,39 @@ describe("subagent status & remoteChild parity", () => {
       threadId: remoteChild,
       linked: { viaEnvironmentId: envA, label: "VPS" },
     });
+
+    // Nested local childThreadId inside a linked read-only thread (envB viewed via envA):
+    // resolves on envB via envA when not directly connected to envB
+    expect(
+      resolveSubagentOpenTarget(
+        { childThreadId: remoteChild, remoteChild: undefined },
+        null,
+        envB,
+        () => undefined,
+        () => false,
+        { viaEnvironmentId: envA, label: "VPS" },
+      ),
+    ).toEqual({
+      environmentId: envB,
+      threadId: remoteChild,
+      linked: { viaEnvironmentId: envA, label: "VPS" },
+    });
+
+    // Nested local childThreadId inside a linked read-only thread upgrades to direct
+    // when this client has its own live connection to envB
+    expect(
+      resolveSubagentOpenTarget(
+        { childThreadId: remoteChild, remoteChild: undefined },
+        null,
+        envB,
+        (id) => (id === envB ? { connected: true } : undefined),
+        () => true,
+        { viaEnvironmentId: envA, label: "VPS" },
+      ),
+    ).toEqual({
+      environmentId: envB,
+      threadId: remoteChild,
+    });
   });
 });
 

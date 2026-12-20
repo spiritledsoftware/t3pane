@@ -85,6 +85,7 @@ import {
   type ComposerTriggerItem,
   type ComposerTriggerKind,
 } from "../thread/composerTriggers.ts";
+import { useSubagentReachability } from "../thread/subagentReachability.ts";
 import {
   canForkAssistantTimelineEntry,
   computeComposerLines,
@@ -95,7 +96,6 @@ import {
   groupTimelineItems,
   isWorkGroupActive,
   resolveSubagentEffectiveStatus,
-  resolveSubagentOpenTarget,
   resolveSubagentPresentation,
   summarizeNotificationItem,
   summarizeUserInputRequestItem,
@@ -112,11 +112,15 @@ function StreamingAssistantMarkdown(props: {
   readonly itemId: string;
   readonly fallbackText: string;
   readonly findQuery: string | null;
+  readonly liveStream: boolean;
 }) {
   const ui = useT3Ui();
   const liveText = useDynamicAtom<string | null>(
     ui.runtime.registry,
-    () => ui.runtime.atoms.threadDetails.assistantMessageTextAtom(props.threadRef, props.itemId),
+    () =>
+      props.liveStream
+        ? ui.runtime.atoms.threadDetails.assistantMessageTextAtom(props.threadRef, props.itemId)
+        : null,
     null,
   );
   const content = () => liveText() ?? props.fallbackText;
@@ -127,7 +131,7 @@ function StreamingAssistantMarkdown(props: {
         content={content()}
         syntaxStyle={ui.syntaxStyle()}
         conceal={false}
-        streaming={true}
+        streaming={props.liveStream}
       />
     </box>
   );
@@ -137,11 +141,15 @@ function StreamingReasoningTrace(props: {
   readonly threadRef: ScopedThreadRef;
   readonly itemId: string;
   readonly fallbackText: string;
+  readonly liveStream: boolean;
 }) {
   const ui = useT3Ui();
   const liveText = useDynamicAtom<string | null>(
     ui.runtime.registry,
-    () => ui.runtime.atoms.threadDetails.reasoningTextAtom(props.threadRef, props.itemId),
+    () =>
+      props.liveStream
+        ? ui.runtime.atoms.threadDetails.reasoningTextAtom(props.threadRef, props.itemId)
+        : null,
     null,
   );
   const text = () => (liveText() ?? props.fallbackText).trim();
@@ -206,17 +214,24 @@ export function ThreadSurface(props: {
     },
   );
 
+  const hasPinnedSurfaceThread = () =>
+    Boolean(ui.surface.params?.environmentId && ui.surface.params?.threadId);
+
   const linkedViaEnvId = createMemo<EnvironmentId | null>(() => {
-    if (ui.surface.params?.viaEnvironmentId) {
-      return EnvironmentId.make(ui.surface.params.viaEnvironmentId);
-    }
     if (props.boundThread) return null;
+    if (hasPinnedSurfaceThread()) {
+      return ui.surface.params?.viaEnvironmentId
+        ? EnvironmentId.make(ui.surface.params.viaEnvironmentId)
+        : null;
+    }
     return ui.appState.activeThread()?.viaEnvironmentId ?? null;
   });
 
   const linkedLabel = createMemo<string | null>(() => {
-    if (ui.surface.params?.linkedLabel) return ui.surface.params.linkedLabel;
     if (props.boundThread) return null;
+    if (hasPinnedSurfaceThread()) {
+      return ui.surface.params?.linkedLabel ?? null;
+    }
     return ui.appState.activeThread()?.linkedLabel ?? null;
   });
 
@@ -452,7 +467,7 @@ export function ThreadSurface(props: {
     ui.runtime.registry,
     () => {
       const envId = activeEnvId();
-      if (!envId || !ui.runtime.atoms.server?.configValueAtom) return null;
+      if (!envId || isLinkedReadOnly() || !ui.runtime.atoms.server?.configValueAtom) return null;
       return ui.runtime.atoms.server.configValueAtom(envId);
     },
     null,
@@ -663,105 +678,44 @@ export function ThreadSurface(props: {
     }
   });
 
-  const catalogState = useDynamicAtom(
-    ui.runtime.registry,
-    () => ui.runtime.atoms.catalog?.catalogValueAtom ?? null,
-    null,
-  );
-
-  const peerLinkNamesRes = useDynamicAtom(
-    ui.runtime.registry,
-    () => {
-      const envId = linkedViaEnvId() ?? threadRef()?.environmentId;
-      if (!envId || !ui.runtime.atoms.peerLinks?.names) return null;
-      return ui.runtime.atoms.peerLinks.names({ environmentId: envId, input: {} });
-    },
-    AsyncResult.initial(),
-  );
-
-  const linkedEnvIds = createMemo(() => {
-    const res = peerLinkNamesRes();
-    return res._tag === "Success"
-      ? new Set(res.value.links.map((link) => link.environmentId))
-      : null;
-  });
-
   const subagentsById = createMemo(
     () => new Map((effectiveProjection()?.subagents ?? []).map((s) => [s.id, s] as const)),
   );
 
-  const threadShellsByKey = createMemo(
-    () =>
-      new Map(
-        ui.allThreads().map((t) => [`${t.environmentId}:${t.thread.id}`, t.thread] as const),
-      ),
-  );
-
-  createEffect(() => {
-    const envId = linkedViaEnvId() ?? threadRef()?.environmentId;
-    if (!envId || !ui.runtime.atoms.peerLinks?.refreshNamesLacking) return;
-    const wantedSet = new Set<EnvironmentId>();
-    for (const s of subagentsById().values()) {
-      if (s.remoteChild) wantedSet.add(s.remoteChild.environmentId);
-    }
-    for (const { item } of visibleItems()) {
-      if (item.type === "subagent" && item.remoteChild) {
-        wantedSet.add(item.remoteChild.environmentId);
+  const subagentReachability = useSubagentReachability({
+    threadEnvironmentId: () => threadRef()?.environmentId ?? null,
+    linkedContext: () => {
+      const via = linkedViaEnvId();
+      const ref = threadRef();
+      return via && ref ? { viaEnvironmentId: via, label: linkedLabel() ?? ref.environmentId } : null;
+    },
+    remoteEnvIds: () => {
+      const wanted = new Set<EnvironmentId>();
+      for (const s of subagentsById().values()) {
+        if (s.remoteChild) wanted.add(s.remoteChild.environmentId);
       }
-    }
-    if (wantedSet.size > 0) {
-      ui.runtime.atoms.peerLinks.refreshNamesLacking(ui.runtime.registry, envId, [...wantedSet]);
-    }
+      for (const { item } of visibleItems()) {
+        if (item.type === "subagent" && item.remoteChild) {
+          wanted.add(item.remoteChild.environmentId);
+        }
+      }
+      return [...wanted];
+    },
   });
-
-  const ownConnectionForEnv = (envId: EnvironmentId): { readonly connected: boolean } | undefined => {
-    const entry = catalogState()?.entries.get(envId);
-    if (!entry || !entry.enabled || entry.unsupportedReason !== undefined) {
-      return undefined;
-    }
-    const connRes = ui.runtime.registry.get(ui.runtime.atoms.catalog.stateAtom(envId));
-    const connected = AsyncResult.isSuccess(connRes) && connRes.value.phase === "connected";
-    return { connected };
-  };
 
   const resolveSubagentShell = (
     item: Extract<
       OrchestrationV2ThreadProjection["visibleTurnItems"][number]["item"],
       { readonly type: "subagent" }
     >,
-  ) => {
-    const ref = threadRef();
-    if (!ref) return null;
-    const projected = subagentsById().get(item.subagentId);
-    const childId = projected?.childThreadId ?? item.childThreadId;
-    if (childId !== null) {
-      return threadShellsByKey().get(`${ref.environmentId}:${childId}`) ?? null;
-    }
-    const remote = projected?.remoteChild ?? item.remoteChild;
-    if (remote) {
-      return threadShellsByKey().get(`${remote.environmentId}:${remote.threadId}`) ?? null;
-    }
-    return null;
-  };
+  ) => subagentReachability.resolveChildShell(item, subagentsById().get(item.subagentId));
 
   const resolveSubagentTarget = (
     item: Extract<
       OrchestrationV2ThreadProjection["visibleTurnItems"][number]["item"],
       { readonly type: "subagent" }
     >,
-  ) => {
-    const ref = threadRef();
-    if (!ref) return null;
-    const viaEnvId = linkedViaEnvId() ?? ref.environmentId;
-    const projected = subagentsById().get(item.subagentId);
-    return resolveSubagentOpenTarget(
-      item,
-      projected,
-      viaEnvId,
-      ownConnectionForEnv,
-      (envId) => linkedEnvIds()?.has(envId) ?? false,
-    );
-  };
+  ) => subagentReachability.resolveOpenTarget(item, subagentsById().get(item.subagentId));
 
   const timelineBlocks = createMemo(() => {
     const items = filterVisibleTimelineItems(visibleItems());
@@ -1377,20 +1331,7 @@ export function ThreadSurface(props: {
     if (item.type === "subagent") {
       const target = resolveSubagentTarget(item);
       if (!target) return;
-      void ui.surfaceManager.openSurface("thread", {
-        id: `subagent-${target.threadId}`,
-        params: {
-          environmentId: target.environmentId,
-          threadId: target.threadId,
-          ...(target.linked
-            ? {
-                viaEnvironmentId: target.linked.viaEnvironmentId,
-                linkedLabel: target.linked.label,
-              }
-            : {}),
-        },
-        title: `Subagent (${item.driver})${target.linked ? ` · ${target.linked.label}` : ""}`,
-      });
+      subagentReachability.openSubagentTarget(target, item.driver);
     }
   };
 
@@ -1406,7 +1347,7 @@ export function ThreadSurface(props: {
     }
 
     // Ctrl+G in composer opens current draft in $VISUAL / $EDITOR
-    if (key.ctrl && !key.option && !key.shift && key.name === "g") {
+    if (!isLinkedReadOnly() && key.ctrl && !key.option && !key.shift && key.name === "g") {
       key.preventDefault();
       const curText = textareaRef ? textareaRef.plainText : composerText();
       const keyForDraft = draftKey();
@@ -2115,10 +2056,20 @@ export function ThreadSurface(props: {
               when={timelineBlocks().length > 0}
               fallback={
                 <box paddingTop={1}>
-                  <text fg={c().textMuted}>
-                    {threadDetail()
-                      ? "Empty thread — write a prompt below to begin."
-                      : "Loading transcript…"}
+                  <text
+                    fg={
+                      isLinkedReadOnly() && linkedThreadViewRes()._tag === "Failure"
+                        ? c().error
+                        : c().textMuted
+                    }
+                  >
+                    {isLinkedReadOnly() && linkedThreadViewRes()._tag === "Failure"
+                      ? "Unable to load linked thread — check peer connection."
+                      : effectiveProjection()
+                        ? isLinkedReadOnly()
+                          ? "Empty linked thread."
+                          : "Empty thread — write a prompt below to begin."
+                        : "Loading transcript…"}
                   </text>
                 </box>
               }
@@ -2287,6 +2238,7 @@ export function ThreadSurface(props: {
                                               ? workEntry.item.text
                                               : ""
                                           }
+                                          liveStream={!isLinkedReadOnly()}
                                         />
                                       </box>
                                     </Show>
@@ -2533,6 +2485,7 @@ export function ThreadSurface(props: {
                           itemId={item.id}
                           fallbackText={item.text}
                           findQuery={ui.appState.threadFindQuery()}
+                          liveStream={!isLinkedReadOnly()}
                         />
                       </box>
                     );
@@ -3360,7 +3313,9 @@ export function ThreadSurface(props: {
           <box
             backgroundColor={modePillBg()}
             flexShrink={0}
-            onMouseDown={() => setComposerFocused((f) => !f)}
+            onMouseDown={() => {
+              if (!isLinkedReadOnly()) setComposerFocused((f) => !f);
+            }}
           >
             <text fg={modePillFg()} wrapMode="none">
               <strong>{modePillLabel()}</strong>
