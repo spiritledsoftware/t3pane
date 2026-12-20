@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { batch, createMemo, createSignal } from "solid-js";
+import type { BackgroundWorkStopRequest } from "@t3tools/client-runtime/state/thread-execution";
 import type {
   EnvironmentId,
   ProjectId,
@@ -405,6 +406,29 @@ export function createAppState() {
   const [selectedEffort, setSelectedEffort] = createSignal<string | null>(null);
   const [runtimeMode, setRuntimeMode] = createSignal<RuntimeMode>(preferences().defaultRuntimeMode);
   const [interactionMode, setInteractionMode] = createSignal<"default" | "plan">("default");
+  const [backgroundWorkStopRequests, setBackgroundWorkStopRequests] = createSignal<
+    ReadonlyMap<string, BackgroundWorkStopRequest>
+  >(new Map());
+
+  const getBackgroundWorkStopRequest = (key: string): BackgroundWorkStopRequest | null =>
+    backgroundWorkStopRequests().get(key) ?? null;
+
+  const setBackgroundWorkStopRequest = (
+    key: string,
+    request: BackgroundWorkStopRequest | null,
+  ) => {
+    setBackgroundWorkStopRequests((prev) => {
+      const existing = prev.get(key) ?? null;
+      if (existing === request) return prev;
+      const next = new Map(prev);
+      if (request === null) {
+        next.delete(key);
+      } else {
+        next.set(key, request);
+      }
+      return next;
+    });
+  };
   const [workspaceMode, setWorkspaceModeRaw] = createSignal<WorkspaceMode>(
     preferences().defaultWorkspaceMode,
   );
@@ -825,6 +849,9 @@ export function createAppState() {
     setRuntimeMode,
     interactionMode,
     setInteractionMode,
+    backgroundWorkStopRequests,
+    getBackgroundWorkStopRequest,
+    setBackgroundWorkStopRequest,
     workspaceMode,
     setWorkspaceMode,
     workspaceModeExplicit,
