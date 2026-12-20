@@ -103,6 +103,7 @@ export interface VtRenderPalette {
 export class VtScreen {
   private readonly term: Terminal;
   private viewportOffsetFromBottom = 0;
+  private disposed = false;
 
   constructor(cols = 80, rows = 24, scrollback = 1000) {
     this.term = new Terminal({
@@ -141,12 +142,14 @@ export class VtScreen {
   }
 
   write(data: string, onDone?: () => void): void {
-    if (!data) {
+    if (!data || this.disposed) {
       onDone?.();
       return;
     }
     this.term.write(data, () => {
-      this.clampViewportOffset();
+      if (!this.disposed) {
+        this.clampViewportOffset();
+      }
       onDone?.();
     });
   }
@@ -171,9 +174,9 @@ export class VtScreen {
   }
 
   scrollLines(delta: number): void {
-    const currentOffset = this.clampViewportOffset();
-    const maxOffset = Math.max(0, this.term.buffer.active.baseY);
-    this.viewportOffsetFromBottom = Math.max(0, Math.min(maxOffset, currentOffset - delta));
+    const next = this.clampViewportOffset() - delta;
+    this.viewportOffsetFromBottom = next;
+    this.clampViewportOffset();
   }
 
   scrollToBottom(): void {
@@ -313,6 +316,7 @@ export class VtScreen {
   }
 
   dispose(): void {
+    this.disposed = true;
     this.term.dispose();
   }
 }

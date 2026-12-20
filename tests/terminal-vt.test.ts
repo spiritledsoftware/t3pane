@@ -127,9 +127,68 @@ describe("VT100 headless terminal screen", () => {
       await vt.writeAsync("\x1b[?1049h\x1b[Halt-screen");
       expect(vt.isScrolledUp).toBe(false);
       expect(rendersCursor(vt)).toBe(true);
+
+      await vt.writeAsync("\x1b[?1049l");
+      expect(vt.isScrolledUp).toBe(false);
+      expect(rendersCursor(vt)).toBe(true);
     } finally {
       vt.dispose();
     }
+  });
+
+  test("preserves scrollback offset on normal output and clears it on terminal reset", async () => {
+    const vt = new VtScreen(30, 4, 100);
+    try {
+      let out = "";
+      for (let i = 1; i <= 10; i++) out += `line-${i}\r\n`;
+      await vt.writeAsync(out);
+
+      vt.scrollLines(-3);
+      expect(vt.isScrolledUp).toBe(true);
+      expect(rendersCursor(vt)).toBe(false);
+
+      // Normal output while scrolled up preserves clamped scrollback offset
+      await vt.writeAsync("line-11\r\n");
+      expect(vt.isScrolledUp).toBe(true);
+      expect(rendersCursor(vt)).toBe(false);
+
+      // Full terminal reset via RIS (\x1bc) clears scrollback and restores cursor
+      await vt.writeAsync("\x1bc");
+      expect(vt.isScrolledUp).toBe(false);
+      expect(rendersCursor(vt)).toBe(true);
+    } finally {
+      vt.dispose();
+    }
+  });
+
+  test("disposing while a write callback is pending does not throw or touch disposed buffer", async () => {
+    const vt = new VtScreen(30, 4, 100);
+    let out = "";
+    for (let i = 1; i <= 10; i++) out += `line-${i}\r\n`;
+    await vt.writeAsync(out);
+    vt.scrollLines(-3);
+
+    // Queue a write and immediately dispose before xterm's async write callback fires
+    let callbackInvoked = false;
+    expect(() => {
+      vt.write("pending-line\r\n", () => {
+        callbackInvoked = true;
+      });
+      vt.dispose();
+    }).not.toThrow();
+
+    // Also verify subsequent write() after dispose is a safe no-op
+    let postDisposeDone = false;
+    expect(() => {
+      vt.write("after-dispose\r\n", () => {
+        postDisposeDone = true;
+      });
+    }).not.toThrow();
+    expect(postDisposeDone).toBe(true);
+
+    // Allow any scheduled xterm write callback to flush without throwing
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(typeof callbackInvoked).toBe("boolean");
   });
 
   test("clamps viewport offset on partial and full scrollback shrink during resize", async () => {

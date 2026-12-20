@@ -27,12 +27,30 @@ interface VtSnap {
   readonly viewportOffsetFromBottom: number;
 }
 
+type VtReply =
+  | {
+      readonly beforeOffset: number;
+      readonly afterOffset: number;
+      readonly afterBaseY: number;
+    }
+  | null;
+
 interface VtApp {
   readonly screen: VtScreen;
   inAltScreen: boolean;
 }
 
-const vtHost = host<VtApp, VtAct, null, VtSnap>({
+function getScreenInternals(screen: VtScreen): {
+  term: { buffer: { active: { baseY: number } } };
+  viewportOffsetFromBottom: number;
+} {
+  return screen as unknown as {
+    term: { buffer: { active: { baseY: number } } };
+    viewportOffsetFromBottom: number;
+  };
+}
+
+const vtHost = host<VtApp, VtAct, VtReply, VtSnap>({
   open() {
     return {
       screen: new VtScreen(30, 5, 50),
@@ -63,9 +81,16 @@ const vtHost = host<VtApp, VtAct, null, VtSnap>({
       case "scroll-bottom":
         app.screen.scrollToBottom();
         break;
-      case "resize":
+      case "resize": {
+        const internals = getScreenInternals(app.screen);
+        const beforeOffset = internals.viewportOffsetFromBottom;
         app.screen.resize(a.cols, a.rows);
-        break;
+        return {
+          beforeOffset,
+          afterOffset: internals.viewportOffsetFromBottom,
+          afterBaseY: internals.term.buffer.active.baseY,
+        };
+      }
       case "reset":
         app.inAltScreen = false;
         app.screen.reset();
@@ -75,10 +100,7 @@ const vtHost = host<VtApp, VtAct, null, VtSnap>({
   },
   observe(app) {
     // Capture internal offset before getter/render calls so eager clamping in write/resize is verified.
-    const screenInternals = app.screen as unknown as {
-      term: { buffer: { active: { baseY: number } } };
-      viewportOffsetFromBottom: number;
-    };
+    const screenInternals = getScreenInternals(app.screen);
     const activeBaseY = screenInternals.term.buffer.active.baseY;
     const viewportOffsetFromBottom = screenInternals.viewportOffsetFromBottom;
 
@@ -137,6 +159,14 @@ export default test<VtAct, undefined, { vt: typeof vtHost }>({
   act(w, a) {
     w.hosts.vt.send(a);
   },
+  reply(_w, sent, rawReply) {
+    if (sent.action.op === "resize" && rawReply !== null && typeof rawReply === "object") {
+      const r = rawReply as Exclude<VtReply, null>;
+      expect(r.afterOffset, "resize-clamps-offset-to-baseY").toEqual(
+        Math.min(r.beforeOffset, r.afterBaseY),
+      );
+    }
+  },
   check(w) {
     const s = w.snapshots.vt;
     expect(s.plainLineCount, "plain-lines-match-rows").toEqual(s.rows);
@@ -147,6 +177,10 @@ export default test<VtAct, undefined, { vt: typeof vtHost }>({
       "viewport-offset-within-scrollback",
       `viewportOffsetFromBottom (${s.viewportOffsetFromBottom}) out of [0, ${s.activeBaseY}]`,
     );
+    expect(s.isScrolledUp, "is-scrolled-up-matches-offset").toEqual(
+      s.viewportOffsetFromBottom > 0,
+    );
+    expect(s.cursorVisible, "cursor-visible-iff-not-scrolled-up").toEqual(!s.isScrolledUp);
 
     if (s.activeBaseY === 0) {
       assert(
