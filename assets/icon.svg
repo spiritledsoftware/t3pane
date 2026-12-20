@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="chatBg" x1="182" y1="50" x2="462" y2="322" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#191b23"/>
+      <stop offset="100%" stop-color="#131419"/>
+    </linearGradient>
+    <linearGradient id="cobaltRail" x1="0" y1="50" x2="0" y2="322" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4d82ff"/>
+      <stop offset="50%" stop-color="#346bf1"/>
+      <stop offset="100%" stop-color="#295ae0"/>
+    </linearGradient>
+    <filter id="railGlow" x="-40%" y="-10%" width="320%" height="120%">
+      <feGaussianBlur stdDeviation="6" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <clipPath id="chatClip">
+      <path d="M182 54 C182 51.8 183.8 50 186 50 H394 C431.6 50 462 80.4 462 118 V312 C462 317.5 457.5 322 452 322 H186 C183.8 322 182 320.2 182 318 Z"/>
+    </clipPath>
+  </defs>
+
+  <!-- Outer rounded-square shell -->
+  <rect x="16" y="16" width="480" height="480" rx="104" fill="#0d0d10" stroke="#26262b" stroke-width="3"/>
+
+  <!-- Left pane: Sidebar surface -->
+  <path
+    d="M118 50 H156 C161.5 50 166 54.5 166 60 V452 C166 457.5 161.5 462 156 462 H118 C80.4 462 50 431.6 50 394 V118 C50 80.4 80.4 50 118 50 Z"
+    fill="#131317"
+    stroke="#232329"
+    stroke-width="2"
+  />
+  <!-- Active sidebar thread row -->
+  <circle cx="88" cy="102" r="10.5" fill="#4ade80"/>
+  <rect x="110" y="96.5" width="32" height="11" rx="5.5" fill="#f0f0f2"/>
+  <!-- Muted sidebar thread rows -->
+  <rect x="76" y="144" width="66" height="12" rx="6" fill="#35353d"/>
+  <rect x="76" y="178" width="66" height="12" rx="6" fill="#35353d"/>
+
+  <!-- Top-right pane: Active thread surface -->
+  <g clip-path="url(#chatClip)">
+    <rect x="182" y="50" width="280" height="272" fill="url(#chatBg)"/>
+    <!-- Signature cobalt active rail with subtle inner glow -->
+    <rect x="182" y="50" width="9" height="272" fill="url(#cobaltRail)" filter="url(#railGlow)"/>
+    <rect x="182" y="50" width="8" height="272" fill="url(#cobaltRail)"/>
+  </g>
+  <path
+    d="M186 50 H394 C431.6 50 462 80.4 462 118 V312 C462 317.5 457.5 322 452 322 H186 C183.8 322 182 320.2 182 318 V54 C182 51.8 183.8 50 186 50 Z"
+    stroke="#252730"
+    stroke-width="2"
+  />
+  <!-- Minimalist chat turns -->
+  <rect x="310" y="92" width="118" height="22" rx="11" fill="#48536b"/>
+  <rect x="214" y="144" width="154" height="24" rx="12" fill="#e6e8ec"/>
+
+  <!-- Bottom-right pane: Terminal surface -->
+  <path
+    d="M192 338 H452 C457.5 338 462 342.5 462 348 V394 C462 431.6 431.6 462 394 462 H192 C186.5 462 182 457.5 182 452 V348 C182 342.5 186.5 338 192 338 Z"
+    fill="#131317"
+    stroke="#232329"
+    stroke-width="2"
+  />
+  <!-- Crisp >_ terminal prompt -->
+  <path
+    d="M216 378 L236 394 L216 410"
+    stroke="#f5f5f5"
+    stroke-width="8"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <rect x="245" y="408" width="24" height="7" rx="3" fill="#f5f5f5"/>
+</svg>
