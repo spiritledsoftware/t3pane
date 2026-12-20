@@ -1,6 +1,14 @@
-# t3pane
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.png">
+    <img alt="t3pane" src="assets/logo.png" width="480">
+  </picture>
+</p>
 
-Full-parity, TUI-native terminal UI for [T3 Code](https://github.com/pingdotgg/t3code) built with **Bun**, **Effect-TS**, and **OpenTUI (`@opentui/solid`)**.
+<p align="center">
+  Full-parity, TUI-native terminal UI for <a href="https://github.com/pingdotgg/t3code">T3 Code</a> built with <strong>Bun</strong>, <strong>Effect-TS</strong>, and <strong>OpenTUI (<code>@opentui/solid</code>)</strong>.
+</p>
 
 > **Note:** `t3pane` is an independent, MIT-licensed community client for T3 Code. It is not officially affiliated with T3 Tools Inc.
 
