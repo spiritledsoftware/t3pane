@@ -1,5 +1,6 @@
 import {
   ProviderInstanceId,
+  isProviderAvailable,
   resolveProjectProviderInstanceEnabled,
   type ModelSelection,
   type OrchestrationProjectShell,
@@ -88,11 +89,6 @@ function isProviderUsableForProject(
   return settings
     ? resolveProjectProviderInstanceEnabled(settings, projectId, instanceId)
     : true;
-}
-
-function isProviderAvailable(provider: ServerProvider): boolean {
-  const availability = (provider as { availability?: string }).availability;
-  return provider.installed !== false && availability !== "unavailable";
 }
 
 function isProviderHealthy(provider: ServerProvider): boolean {

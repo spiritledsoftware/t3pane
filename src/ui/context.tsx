@@ -1029,7 +1029,6 @@ export const T3UiProvider: ParentComponent<{
       activeProject()?.environmentId ??
       primaryEnvId();
     const cfg = resolveConfigForEnv(targetEnvId);
-    const threadSelection = active?.thread.modelSelection;
     const effective = resolvedModelSelection();
     const effortDescriptor = resolveReasoningOptionDescriptor(cfg, effective);
     const levels: ReadonlyArray<string> = effortDescriptor
@@ -1045,12 +1044,12 @@ export const T3UiProvider: ParentComponent<{
         : Math.max(0, Math.min(levels.length - 1, curIdx + delta));
     const next = levels[nextIdx]!;
     appState.setSelectedEffort(next);
-    if (active && threadSelection) {
+    if (active) {
       void runAtomCommand(runtime.registry, runtime.atoms.threadCommands.setModelSelection, {
         environmentId: active.environmentId,
         input: {
           threadId: active.thread.id,
-          modelSelection: applyReasoningEffortOption(threadSelection, next, cfg),
+          modelSelection: applyReasoningEffortOption(effective, next, cfg),
         },
       });
     }

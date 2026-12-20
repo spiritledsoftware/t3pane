@@ -319,12 +319,30 @@ export function ThreadSurface(props: {
     null,
   );
 
+  const isPinnedToDifferentThread = createMemo(() => {
+    if (isPinnedToForeignEnv()) return true;
+    const sh = scopedShell();
+    if (!sh) return false;
+    const globalActive = ui.activeThreadShell();
+    return (
+      globalActive === null ||
+      globalActive.environmentId !== sh.environmentId ||
+      globalActive.thread.id !== sh.thread.id
+    );
+  });
+
+  const effectiveServerConfig = createMemo(
+    () => threadServerConfig() ?? (isPinnedToForeignEnv() ? null : ui.activeServerConfig()),
+  );
+
   const activeProvider = createMemo(() =>
     resolveActiveComposerProvider(
-      threadServerConfig() ?? (isPinnedToForeignEnv() ? null : ui.activeServerConfig()),
-      isPinnedToForeignEnv() ? null : ui.appState.selectedProvider(),
+      effectiveServerConfig(),
+      isPinnedToDifferentThread() ? null : ui.appState.selectedProvider(),
       scopedShell()?.thread.modelSelection?.instanceId,
-      scopedShell()?.project ?? ui.activeProject()?.project ?? null,
+      isPinnedToDifferentThread()
+        ? (scopedShell()?.project ?? null)
+        : (scopedShell()?.project ?? ui.activeProject()?.project ?? null),
     ),
   );
 
@@ -933,22 +951,6 @@ export function ThreadSurface(props: {
     return formatDuration(diff);
   });
 
-  const isPinnedToDifferentThread = createMemo(() => {
-    if (isPinnedToForeignEnv()) return true;
-    const sh = scopedShell();
-    if (!sh) return false;
-    const globalActive = ui.activeThreadShell();
-    return (
-      globalActive === null ||
-      globalActive.environmentId !== sh.environmentId ||
-      globalActive.thread.id !== sh.thread.id
-    );
-  });
-
-  const effectiveServerConfig = createMemo(
-    () => threadServerConfig() ?? (isPinnedToForeignEnv() ? null : ui.activeServerConfig()),
-  );
-
   const effectiveModelSelection = createMemo(() => {
     if (isPinnedToDifferentThread()) {
       return resolveEffectiveModelSelection({
@@ -1427,7 +1429,12 @@ export function ThreadSurface(props: {
     scopedShell()?.project?.title ?? ui.activeProject()?.project.title ?? "T3 Code";
   const headerThreadTitle = () =>
     scopedShell()?.thread.title ?? (ui.appState.activeDraft() ? "New thread" : "Select a thread");
-  const branchBadge = () => scopedShell()?.thread.branch ?? ui.appState.baseBranch() ?? null;
+  const branchBadge = () => {
+    const sh = scopedShell();
+    if (sh) return sh.thread.branch ?? null;
+    const draft = ui.appState.activeDraft();
+    return draft ? draft.baseBranch : ui.appState.baseBranch();
+  };
   const isSettled = () => {
     const t = scopedShell()?.thread;
     return Boolean(t && (t.settledAt || t.settledOverride === "settled"));
