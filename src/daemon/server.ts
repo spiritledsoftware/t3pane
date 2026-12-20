@@ -122,13 +122,32 @@ export async function startDaemonServer(options: {
           void surfaceManager.quitAll();
         });
         return { ok: true };
+      default:
+        return {
+          ok: false,
+          error: `Unknown control action: ${String((req as { action?: unknown }).action)}`,
+        };
     }
   };
 
   server = net.createServer((socket) => {
     const decoder = new FrameDecoder();
     let attachedSurfaceId: string | null = null;
+    let socketClosed = false;
     let processing = Promise.resolve();
+
+    const scheduleDisconnect = () => {
+      socketClosed = true;
+      processing = processing
+        .then(async () => {
+          if (attachedSurfaceId) {
+            const sid = attachedSurfaceId;
+            attachedSurfaceId = null;
+            await surfaceManager.handleClientDisconnect(sid, socket);
+          }
+        })
+        .catch(() => {});
+    };
 
     socket.on("data", (chunk: Buffer) => {
       let frames;
@@ -140,87 +159,112 @@ export async function startDaemonServer(options: {
       }
 
       for (const frame of frames) {
-        processing = processing.then(async () => {
-          switch (frame.type) {
-            case FrameType.HELLO: {
-              const hello = decodeJsonPayload<HelloPayload>(frame.payload);
-              attachedSurfaceId = hello.surfaceId;
-              await surfaceManager.attachClient(socket, hello);
-              break;
-            }
-            case FrameType.INPUT: {
-              if (attachedSurfaceId) {
-                const surface = surfaceManager.getSurface(attachedSurfaceId);
-                surface?.tty?.feedInput(frame.payload);
-              }
-              break;
-            }
-            case FrameType.RESIZE: {
-              if (attachedSurfaceId) {
-                const { cols, rows } = decodeResizePayload(frame.payload);
-                const surface = surfaceManager.getSurface(attachedSurfaceId);
-                surface?.tty?.resize(cols, rows);
-              }
-              break;
-            }
-            case FrameType.EXEC_RESULT: {
-              if (attachedSurfaceId) {
-                const result = decodeJsonPayload<ExecResultPayload>(frame.payload);
-                const surface = surfaceManager.getSurface(attachedSurfaceId);
-                surface?.tty?.handleExecResult(result);
-              }
-              break;
-            }
-            case FrameType.DETACH: {
-              if (attachedSurfaceId) {
-                const sid = attachedSurfaceId;
-                attachedSurfaceId = null;
-                await surfaceManager.handleClientDisconnect(sid, socket);
-              }
-              socket.end();
-              break;
-            }
-            case FrameType.CONTROL: {
-              const req = decodeJsonPayload<ControlRequest>(frame.payload);
-              try {
-                const reply = await handleControl(req);
-                if (!socket.destroyed && socket.writable) {
-                  socket.write(encodeJsonFrame(FrameType.CONTROL_REPLY, reply));
+        processing = processing
+          .then(async () => {
+            switch (frame.type) {
+              case FrameType.HELLO: {
+                if (socketClosed || socket.destroyed || !socket.writable) {
+                  return;
                 }
-              } catch (err) {
-                if (!socket.destroyed && socket.writable) {
-                  socket.write(
-                    encodeJsonFrame(FrameType.CONTROL_REPLY, {
-                      ok: false,
-                      error: String(err),
-                    } satisfies ControlReply),
-                  );
+                let hello: HelloPayload;
+                try {
+                  hello = decodeJsonPayload<HelloPayload>(frame.payload);
+                } catch {
+                  socket.destroy();
+                  return;
                 }
+                if (
+                  !hello ||
+                  typeof hello !== "object" ||
+                  typeof hello.surfaceId !== "string" ||
+                  hello.surfaceId.length === 0
+                ) {
+                  socket.destroy();
+                  return;
+                }
+                attachedSurfaceId = hello.surfaceId;
+                const surface = await surfaceManager.attachClient(socket, hello);
+                if (!surface && attachedSurfaceId === hello.surfaceId) {
+                  attachedSurfaceId = null;
+                }
+                break;
               }
-              break;
+              case FrameType.INPUT: {
+                if (attachedSurfaceId) {
+                  const surface = surfaceManager.getSurface(attachedSurfaceId);
+                  surface?.tty?.feedInput(frame.payload);
+                }
+                break;
+              }
+              case FrameType.RESIZE: {
+                if (attachedSurfaceId) {
+                  const { cols, rows } = decodeResizePayload(frame.payload);
+                  const surface = surfaceManager.getSurface(attachedSurfaceId);
+                  surface?.tty?.resize(cols, rows);
+                }
+                break;
+              }
+              case FrameType.EXEC_RESULT: {
+                if (attachedSurfaceId) {
+                  let result: ExecResultPayload;
+                  try {
+                    result = decodeJsonPayload<ExecResultPayload>(frame.payload);
+                  } catch {
+                    break;
+                  }
+                  if (!result || typeof result !== "object" || typeof result.id !== "string") {
+                    break;
+                  }
+                  const surface = surfaceManager.getSurface(attachedSurfaceId);
+                  surface?.tty?.handleExecResult(result);
+                }
+                break;
+              }
+              case FrameType.DETACH: {
+                if (attachedSurfaceId) {
+                  const sid = attachedSurfaceId;
+                  attachedSurfaceId = null;
+                  await surfaceManager.handleClientDisconnect(sid, socket);
+                }
+                socket.end();
+                break;
+              }
+              case FrameType.CONTROL: {
+                try {
+                  const req = decodeJsonPayload<ControlRequest>(frame.payload);
+                  if (!req || typeof req !== "object" || typeof req.action !== "string") {
+                    throw new Error("Invalid control request payload");
+                  }
+                  const reply = await handleControl(req);
+                  if (!socket.destroyed && socket.writable) {
+                    socket.write(encodeJsonFrame(FrameType.CONTROL_REPLY, reply));
+                  }
+                } catch (err) {
+                  if (!socket.destroyed && socket.writable) {
+                    socket.write(
+                      encodeJsonFrame(FrameType.CONTROL_REPLY, {
+                        ok: false,
+                        error: String(err),
+                      } satisfies ControlReply),
+                    );
+                  }
+                }
+                break;
+              }
+              default:
+                break;
             }
-            default:
-              break;
-          }
-        });
+          })
+          .catch(() => {
+            if (!socket.destroyed) {
+              socket.destroy();
+            }
+          });
       }
     });
 
-    socket.on("close", () => {
-      if (attachedSurfaceId) {
-        const sid = attachedSurfaceId;
-        attachedSurfaceId = null;
-        void surfaceManager.handleClientDisconnect(sid, socket);
-      }
-    });
-
-    socket.on("error", () => {
-      if (attachedSurfaceId) {
-        const sid = attachedSurfaceId;
-        attachedSurfaceId = null;
-        void surfaceManager.handleClientDisconnect(sid, socket);
-      }
-    });
+    socket.on("close", scheduleDisconnect);
+    socket.on("error", scheduleDisconnect);
   });
 
   await new Promise<void>((resolve, reject) => {
