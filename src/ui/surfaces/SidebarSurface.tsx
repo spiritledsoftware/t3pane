@@ -14,6 +14,7 @@ import {
   type ScopedThread,
 } from "../context.tsx";
 import { ToastStack, useElapsedClock, useSpinnerFrame } from "../components/Primitives.tsx";
+import { resolveListedAncestorRef } from "../../state/threadVisibility.ts";
 
 type SidebarRow =
   | { readonly kind: "header"; readonly id: string; readonly label: string; readonly count: number; readonly expanded: boolean; readonly toggle: () => void }
@@ -56,7 +57,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
 
   const anyRunningThread = createMemo(() =>
     ui
-      .allThreads()
+      .listedThreads()
       .some(
         (t) =>
           Boolean(t.thread.activeRunId) ||
@@ -68,6 +69,11 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
   const spinner = useSpinnerFrame(anyRunningThread);
   const nowClock = useElapsedClock(anyRunningThread);
 
+  const activeListedRef = createMemo(() => {
+    const sel = ui.appState.activeThread();
+    return sel ? resolveListedAncestorRef(sel, ui.allThreads()) : null;
+  });
+
   const filteredThreads = createMemo<ReadonlyArray<ScopedThread>>(() => {
     const query = ui.appState.sidebarSearch().trim().toLowerCase();
     const projectFilter = ui.appState.selectedProjectId();
@@ -75,7 +81,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     const triage = triageFilter();
 
     return ui
-      .allThreads()
+      .listedThreads()
       .filter((entry) => {
         if (projectFilter && entry.thread.projectId !== projectFilter) return false;
         if (envFilter && entry.environmentId !== envFilter) return false;
@@ -947,7 +953,14 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
 
               // Thread Row matching stock T3 Code density & badges with live Braille spinner
               const item = row.item;
-              const isActive = () => ui.appState.activeThread()?.threadId === item.thread.id;
+              const isActive = () => {
+                const sel = activeListedRef();
+                return (
+                  sel !== null &&
+                  sel.environmentId === item.environmentId &&
+                  sel.threadId === item.thread.id
+                );
+              };
               const isThreadRunning = () =>
                 Boolean(
                   item.thread.activeRunId ||

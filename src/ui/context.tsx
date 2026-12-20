@@ -47,6 +47,7 @@ import {
   type TuiKeyContext,
   type TuiKeyContextInput,
 } from "../state/keybindings.ts";
+import { filterListedThreads } from "../state/threadVisibility.ts";
 import {
   buildSyntaxStyleForRenderer,
   resolveTuiTheme,
@@ -202,6 +203,7 @@ export interface T3UiContextValue extends SurfaceManagerContext {
   readonly activeShellSnapshot: Accessor<OrchestrationV2ShellSnapshot | null>;
   readonly allProjects: Accessor<ReadonlyArray<ScopedProject>>;
   readonly allThreads: Accessor<ReadonlyArray<ScopedThread>>;
+  readonly listedThreads: Accessor<ReadonlyArray<ScopedThread>>;
   readonly activeThreadShell: Accessor<ScopedThread | null>;
   readonly activeProject: Accessor<ScopedProject | null>;
   readonly dispatchCommand: (command: TuiCommandId) => Promise<void>;
@@ -297,26 +299,6 @@ export const T3UiProvider: ParentComponent<{
     return shellSnapshotsByEnv().get(id) ?? null;
   });
 
-  // Auto-select first environment and first active thread across all connected environments
-  createEffect(() => {
-    const id = primaryEnvId();
-    if (id && appState.activeEnvironmentId() !== id) {
-      appState.setActiveEnvironmentId(id);
-    }
-    if (!appState.activeThread() && !appState.activeDraft()) {
-      const snaps = shellSnapshotsByEnv();
-      for (const [envId, snap] of snaps) {
-        const candidates = snap.threads.filter((t) => !t.deletedAt && !t.archivedAt);
-        const firstActive =
-          candidates.find((t) => !t.settledAt && t.settledOverride !== "settled") ?? candidates[0];
-        if (firstActive) {
-          appState.selectThread(envId, firstActive.id, false);
-          break;
-        }
-      }
-    }
-  });
-
   const allProjects = createMemo<ReadonlyArray<ScopedProject>>(() => {
     const snaps = shellSnapshotsByEnv();
     const labels = environmentLabels();
@@ -349,6 +331,27 @@ export const T3UiProvider: ParentComponent<{
       }
     }
     return out;
+  });
+
+  const listedThreads = createMemo<ReadonlyArray<ScopedThread>>(() =>
+    filterListedThreads(allThreads()),
+  );
+
+  // Auto-select first environment and first active listed thread across all connected environments
+  createEffect(() => {
+    const id = primaryEnvId();
+    if (id && appState.activeEnvironmentId() !== id) {
+      appState.setActiveEnvironmentId(id);
+    }
+    if (!appState.activeThread() && !appState.activeDraft()) {
+      const candidates = listedThreads();
+      const firstActive =
+        candidates.find((t) => !t.thread.settledAt && t.thread.settledOverride !== "settled") ??
+        candidates[0];
+      if (firstActive) {
+        appState.selectThread(firstActive.environmentId, firstActive.thread.id, false);
+      }
+    }
   });
 
   const activeThreadShell = createMemo<ScopedThread | null>(() => {
@@ -1013,7 +1016,7 @@ export const T3UiProvider: ParentComponent<{
 
     if (command.startsWith("thread.jump.")) {
       const idx = Number(command.slice("thread.jump.".length)) - 1;
-      const target = allThreads()[idx];
+      const target = listedThreads()[idx];
       if (target) {
         appState.selectThread(target.environmentId, target.thread.id);
       } else {
@@ -1326,7 +1329,7 @@ export const T3UiProvider: ParentComponent<{
           return;
         }
         const curWt = activeThreadShell()?.thread.worktreePath ?? appState.activeDraft()?.worktreePath ?? null;
-        const candidates = allThreads().filter(
+        const candidates = listedThreads().filter(
           (t) =>
             t.project?.id === proj.project.id &&
             Boolean(t.thread.worktreePath) &&
@@ -1334,7 +1337,7 @@ export const T3UiProvider: ParentComponent<{
         );
         const match =
           candidates[0] ??
-          allThreads().find((t) => t.project?.id === proj.project.id && Boolean(t.thread.worktreePath));
+          listedThreads().find((t) => t.project?.id === proj.project.id && Boolean(t.thread.worktreePath));
         if (!match?.thread.worktreePath) {
           appState.pushToast("No previous worktree found for this project", "info");
           return;
@@ -1565,7 +1568,7 @@ export const T3UiProvider: ParentComponent<{
       }
       case "thread.previous":
       case "thread.next": {
-        const list = allThreads();
+        const list = listedThreads();
         if (list.length === 0) return;
         const cur = appState.activeThread();
         const idx = cur ? list.findIndex((t) => t.thread.id === cur.threadId) : 0;
@@ -1780,6 +1783,7 @@ export const T3UiProvider: ParentComponent<{
     activeShellSnapshot,
     allProjects,
     allThreads,
+    listedThreads,
     activeThreadShell,
     activeProject,
     dispatchCommand,
