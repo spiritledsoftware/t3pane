@@ -126,8 +126,18 @@ export class VtScreen {
     return this.term.modes.applicationCursorKeysMode;
   }
 
+  private clampViewportOffset(): number {
+    const maxOffset = Math.max(0, this.term.buffer.active.baseY);
+    if (this.viewportOffsetFromBottom > maxOffset) {
+      this.viewportOffsetFromBottom = maxOffset;
+    } else if (this.viewportOffsetFromBottom < 0) {
+      this.viewportOffsetFromBottom = 0;
+    }
+    return this.viewportOffsetFromBottom;
+  }
+
   get isScrolledUp(): boolean {
-    return this.viewportOffsetFromBottom > 0;
+    return this.clampViewportOffset() > 0;
   }
 
   write(data: string, onDone?: () => void): void {
@@ -135,7 +145,10 @@ export class VtScreen {
       onDone?.();
       return;
     }
-    this.term.write(data, onDone);
+    this.term.write(data, () => {
+      this.clampViewportOffset();
+      onDone?.();
+    });
   }
 
   writeAsync(data: string): Promise<void> {
@@ -149,6 +162,7 @@ export class VtScreen {
     const safeRows = Math.max(4, Math.floor(rows));
     if (safeCols === this.term.cols && safeRows === this.term.rows) return;
     this.term.resize(safeCols, safeRows);
+    this.clampViewportOffset();
   }
 
   reset(): void {
@@ -157,12 +171,9 @@ export class VtScreen {
   }
 
   scrollLines(delta: number): void {
-    const buf = this.term.buffer.active;
-    const maxOffset = Math.max(0, buf.baseY);
-    this.viewportOffsetFromBottom = Math.max(
-      0,
-      Math.min(maxOffset, this.viewportOffsetFromBottom - delta),
-    );
+    const currentOffset = this.clampViewportOffset();
+    const maxOffset = Math.max(0, this.term.buffer.active.baseY);
+    this.viewportOffsetFromBottom = Math.max(0, Math.min(maxOffset, currentOffset - delta));
   }
 
   scrollToBottom(): void {
@@ -171,7 +182,8 @@ export class VtScreen {
 
   getPlainLines(): string[] {
     const buf = this.term.buffer.active;
-    const startRow = Math.max(0, buf.baseY - this.viewportOffsetFromBottom);
+    const offset = this.clampViewportOffset();
+    const startRow = Math.max(0, buf.baseY - offset);
     const out: string[] = [];
     for (let r = 0; r < this.term.rows; r++) {
       const line = buf.getLine(startRow + r);
@@ -182,10 +194,9 @@ export class VtScreen {
 
   renderToStyledText(palette: VtRenderPalette): StyledText {
     const buf = this.term.buffer.active;
-    const startRow = Math.max(0, buf.baseY - this.viewportOffsetFromBottom);
-    const showCursor =
-      palette.showCursor !== false &&
-      this.viewportOffsetFromBottom === 0;
+    const offset = this.clampViewportOffset();
+    const startRow = Math.max(0, buf.baseY - offset);
+    const showCursor = palette.showCursor !== false && offset === 0;
     const cursorAbsRow = buf.baseY + buf.cursorY;
     const cursorCol = buf.cursorX;
 

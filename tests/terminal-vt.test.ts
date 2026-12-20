@@ -1,11 +1,31 @@
 import { describe, expect, test } from "bun:test";
-import type { KeyEvent } from "@opentui/core";
+import { parseColor, type KeyEvent } from "@opentui/core";
 import {
   VtScreen,
   keyEventToPtySequence,
   rgbIntToHex,
   xtermPaletteToHex,
 } from "../src/ui/terminal/vtScreen.ts";
+
+const CURSOR_BG_HEX = "#ff00ff";
+const CURSOR_BG_RGBA = parseColor(CURSOR_BG_HEX);
+
+function rendersCursor(vt: VtScreen): boolean {
+  const styled = vt.renderToStyledText({
+    defaultFg: "#cdd6f4",
+    defaultBg: "#1e1e2e",
+    cursorFg: "#1e1e2e",
+    cursorBg: CURSOR_BG_HEX,
+    showCursor: true,
+  });
+  return styled.chunks.some(
+    (c) =>
+      c.bg !== undefined &&
+      c.bg.r === CURSOR_BG_RGBA.r &&
+      c.bg.g === CURSOR_BG_RGBA.g &&
+      c.bg.b === CURSOR_BG_RGBA.b,
+  );
+}
 
 function fakeKey(partial: Partial<KeyEvent> & { name: string }): KeyEvent {
   return {
@@ -69,6 +89,76 @@ describe("VT100 headless terminal screen", () => {
       vt.resize(60, 10);
       expect(vt.cols).toBe(60);
       expect(vt.rows).toBe(10);
+    } finally {
+      vt.dispose();
+    }
+  });
+
+  test("clamps viewport offset and restores cursor when scrollback is cleared", async () => {
+    const vt = new VtScreen(30, 4, 100);
+    try {
+      let out = "";
+      for (let i = 1; i <= 10; i++) out += `line-${i}\r\n`;
+      await vt.writeAsync(out);
+
+      vt.scrollLines(-5);
+      expect(vt.isScrolledUp).toBe(true);
+      expect(rendersCursor(vt)).toBe(false);
+
+      await vt.writeAsync("\x1b[2J\x1b[3J\x1b[H");
+      expect(vt.isScrolledUp).toBe(false);
+      expect(rendersCursor(vt)).toBe(true);
+    } finally {
+      vt.dispose();
+    }
+  });
+
+  test("clamps viewport offset and restores cursor when entering alternate screen", async () => {
+    const vt = new VtScreen(30, 4, 100);
+    try {
+      let out = "";
+      for (let i = 1; i <= 10; i++) out += `line-${i}\r\n`;
+      await vt.writeAsync(out);
+
+      vt.scrollLines(-5);
+      expect(vt.isScrolledUp).toBe(true);
+      expect(rendersCursor(vt)).toBe(false);
+
+      await vt.writeAsync("\x1b[?1049h\x1b[Halt-screen");
+      expect(vt.isScrolledUp).toBe(false);
+      expect(rendersCursor(vt)).toBe(true);
+    } finally {
+      vt.dispose();
+    }
+  });
+
+  test("clamps viewport offset on partial and full scrollback shrink during resize", async () => {
+    const vt = new VtScreen(30, 4, 100);
+    try {
+      let out = "";
+      for (let i = 1; i <= 10; i++) out += `line-${i}\r\n`;
+      await vt.writeAsync(out);
+
+      // Scroll all the way to the top of scrollback
+      vt.scrollLines(-100);
+      expect(vt.isScrolledUp).toBe(true);
+      expect(vt.getPlainLines()[0]).toBe("line-1");
+
+      // Resize taller so scrollback shrinks partially (still > 0)
+      vt.resize(30, 8);
+      expect(vt.isScrolledUp).toBe(true);
+      const beforeScrollDown = vt.getPlainLines();
+      expect(beforeScrollDown[0]).toBe("line-1");
+
+      // Scrolling down by 1 must move immediately instead of burning stale offset
+      vt.scrollLines(1);
+      const afterScrollDown = vt.getPlainLines();
+      expect(afterScrollDown[0]).toBe("line-2");
+
+      // Resize tall enough that scrollback disappears completely (baseY === 0)
+      vt.resize(30, 16);
+      expect(vt.isScrolledUp).toBe(false);
+      expect(rendersCursor(vt)).toBe(true);
     } finally {
       vt.dispose();
     }
