@@ -23,6 +23,7 @@ import {
   watchTuiSettings,
   type TuiSettings,
 } from "../runtime/tuiSettings.ts";
+import type { DraftThreadOptions, WorkspaceMode } from "./newThreadDefaults.ts";
 import type { TuiKeybindingCommand } from "./keybindingCommands.ts";
 import {
   compileKeybindingTable,
@@ -390,10 +391,48 @@ export function createAppState() {
   const [selectedEffort, setSelectedEffort] = createSignal<string | null>(null);
   const [runtimeMode, setRuntimeMode] = createSignal<RuntimeMode>(preferences().defaultRuntimeMode);
   const [interactionMode, setInteractionMode] = createSignal<"default" | "plan">("default");
-  const [workspaceMode, setWorkspaceMode] = createSignal<"local" | "worktree">(
+  const [workspaceMode, setWorkspaceModeRaw] = createSignal<WorkspaceMode>(
     preferences().defaultWorkspaceMode,
   );
-  const [baseBranch, setBaseBranch] = createSignal<string | null>(null);
+  const [workspaceModeExplicit, setWorkspaceModeExplicit] = createSignal(false);
+  const [baseBranch, setBaseBranchRaw] = createSignal<string | null>(null);
+
+  const patchActiveDraft = (
+    patch: Partial<Pick<LocalDraftThread, "workspaceMode" | "baseBranch" | "worktreePath">>,
+  ) => {
+    const cur = activeDraft();
+    if (!cur) return;
+    const updated: LocalDraftThread = { ...cur, ...patch };
+    setActiveDraft(updated);
+    setHistory((prev) =>
+      prev.map((entry) =>
+        entry.kind === "draft" && entry.draftId === cur.draftId
+          ? { ...entry, draft: updated }
+          : entry,
+      ),
+    );
+  };
+
+  const setWorkspaceMode = (next: WorkspaceMode) => {
+    batch(() => {
+      setWorkspaceModeRaw(next);
+      setWorkspaceModeExplicit(true);
+      patchActiveDraft({ workspaceMode: next, worktreePath: null });
+    });
+  };
+
+  const setBaseBranch = (next: string | null) => {
+    batch(() => {
+      setBaseBranchRaw(next);
+      patchActiveDraft({ baseBranch: next });
+    });
+  };
+
+  const clearComposerModelSelection = () => {
+    setSelectedProvider(null);
+    setSelectedModel(null);
+    setSelectedEffort(null);
+  };
   const [composerAttachments, setComposerAttachments] = createSignal<ReadonlyArray<string>>([]);
   const [replyQuote, setReplyQuote] = createSignal<string | null>(null);
   const [threadFindQuery, setThreadFindQuery] = createSignal<string | null>(null);
@@ -520,12 +559,20 @@ export function createAppState() {
     recordHistory = true,
     recordRecent = true,
   ) => {
+    const prev = activeThread();
+    const switched =
+      prev === null || prev.environmentId !== environmentId || prev.threadId !== threadId;
     batch(() => {
       closeDetailsPopover();
       setActiveEnvironmentId(environmentId);
       setActiveDraft(null);
       setActiveThread({ environmentId, threadId });
       setSingleMainView("thread");
+      if (switched) {
+        clearComposerModelSelection();
+        setBaseBranchRaw(null);
+        setWorkspaceModeExplicit(false);
+      }
       if (recordHistory) {
         pushHistory({ kind: "thread", environmentId, threadId });
       }
@@ -553,6 +600,9 @@ export function createAppState() {
       setActiveEnvironmentId(draft.environmentId);
       setActiveThread(null);
       setActiveDraft(draft);
+      setWorkspaceModeRaw(draft.workspaceMode);
+      setBaseBranchRaw(draft.baseBranch);
+      clearComposerModelSelection();
       setSingleMainView("thread");
     });
   };
@@ -560,11 +610,7 @@ export function createAppState() {
   const startNewDraft = (
     environmentId: EnvironmentId,
     projectId: ProjectId | null,
-    options?: {
-      readonly workspaceMode?: "local" | "worktree";
-      readonly baseBranch?: string | null;
-      readonly worktreePath?: string | null;
-    },
+    options?: DraftThreadOptions,
   ) => {
     const draftId = `draft-${Date.now()}-${++draftSeq}`;
     const mode = options?.workspaceMode ?? workspaceMode();
@@ -579,6 +625,7 @@ export function createAppState() {
       worktreePath: options?.worktreePath ?? null,
     };
     batch(() => {
+      setWorkspaceModeExplicit(false);
       activateDraft(draft);
       pushHistory({ kind: "draft", environmentId, draftId, draft });
     });
@@ -739,6 +786,7 @@ export function createAppState() {
     setInteractionMode,
     workspaceMode,
     setWorkspaceMode,
+    workspaceModeExplicit,
     baseBranch,
     setBaseBranch,
     composerAttachments,

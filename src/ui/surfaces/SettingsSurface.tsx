@@ -562,9 +562,9 @@ export function SettingsSurface(props: {
   const toggleWorktreesItem = (idx: number) => {
     const s = serverSettings();
     if (idx === 0) {
-      const next = prefs().defaultWorkspaceMode === "local" ? "worktree" : "local";
+      const current = s?.defaultThreadEnvMode ?? prefs().defaultWorkspaceMode;
+      const next = current === "local" ? "worktree" : "local";
       ui.appState.updatePreferences({ defaultWorkspaceMode: next });
-      ui.appState.setWorkspaceMode(next);
       void patchServerSettings({ defaultThreadEnvMode: next }, `Default thread env: ${next}`);
     } else if (idx === 1) {
       const next = !(s?.newWorktreesStartFromOrigin ?? true);

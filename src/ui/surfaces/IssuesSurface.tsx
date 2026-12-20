@@ -97,7 +97,7 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
     const e = envId();
     if (!iss || !e) return;
     const prompt = `Work on issue ${iss.key}: ${iss.title}\n${iss.url}\n\n${detail()?.body ?? ""}`.trim();
-    ui.appState.startNewDraft(e, iss.projectId);
+    ui.startNewDraftForProject(e, iss.projectId);
     const key = ui.appState.activeDraft()?.draftId ?? "global";
     ui.appState.setDraftText(key, prompt);
     await ui.surfaceManager.openSurface("thread");
