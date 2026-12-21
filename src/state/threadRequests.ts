@@ -277,6 +277,19 @@ export function getUserInputOptionValue(option: {
   return option.value ?? option.label;
 }
 
+/**
+ * Returns a trimmed option description only when it adds information beyond the option label.
+ */
+export function formatUserInputOptionDescription(option: {
+  readonly label: string;
+  readonly description?: string | null | undefined;
+}): string | null {
+  const desc = option.description?.trim() ?? "";
+  if (desc.length === 0) return null;
+  if (desc.toLowerCase() === option.label.trim().toLowerCase()) return null;
+  return desc;
+}
+
 export function createInitialUserInputDrafts(
   request: ThreadPendingUserInput | null | undefined,
 ): Record<string, PendingUserInputDraftAnswer> {

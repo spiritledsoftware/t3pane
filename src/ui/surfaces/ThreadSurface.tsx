@@ -73,6 +73,7 @@ import {
   executeApprovalResponse,
   executeUserInputDismissal,
   executeUserInputSubmission,
+  formatUserInputOptionDescription,
   hasLivePendingApproval,
   isApprovalLive,
   isUserInputOptionSelected,
@@ -94,6 +95,11 @@ import {
   useSpinnerFrame,
 } from "../components/Primitives.tsx";
 import { fuzzyMatch } from "../fuzzy.ts";
+import {
+  resolveThreadModePill,
+  routeAskQuestionKey,
+  routeFindInThreadKey,
+} from "../thread/threadInputRouting.ts";
 import {
   applyComposerTriggerReplacement,
   computeTriggerDescWidth,
@@ -428,6 +434,13 @@ export function ThreadSurface(props: {
   });
   const activePendingApproval = createMemo(() => pendingApprovals()[0] ?? null);
   const activePendingUserInput = createMemo(() => pendingUserInputs()[0] ?? null);
+  const hasPendingApproval = () => hasLivePendingApproval(pendingApprovals());
+  const hasResumableUserInput = () => canRespondToUserInput(activePendingUserInput());
+  const isFindOpen = () => ui.appState.threadFindQuery() !== null;
+  const isSurfaceInteractive = () =>
+    isFocused() && ui.appState.overlay().kind === "none" && !showDetailsPopover();
+  const isComposerActive = () =>
+    composerFocused() && !isFindOpen() && !hasResumableUserInput();
 
   const activeUserInputScopeKey = createMemo(() =>
     userInputRequestScopeKey(threadRef(), activePendingUserInput()?.requestId),
@@ -912,20 +925,23 @@ export function ThreadSurface(props: {
     return true;
   };
 
-  useSurfaceKeyContext("thread", () => ({
-    active: isFocused(),
-    threadFocus: isFocused() && !showDetailsPopover(),
-    editableFocus:
-      isFocused() &&
-      !showDetailsPopover() &&
-      (composerFocused() || ui.appState.threadFindQuery() !== null),
-    composerFocus: isFocused() && !showDetailsPopover() && composerFocused(),
-    composerEmpty: composerText().trim().length === 0,
-    composerMenuOpen: isFocused() && !showDetailsPopover() && composerFocused() && activeTrigger() !== null,
-    normalMode: !showDetailsPopover() && !composerFocused(),
-    insertMode: !showDetailsPopover() && composerFocused(),
-    turnRunning: isRunning(),
-  }));
+  useSurfaceKeyContext("thread", () => {
+    const findOpen = isFindOpen();
+    const askActive = hasResumableUserInput();
+    const activeComposer = isComposerActive();
+    return {
+      active: isFocused(),
+      threadFocus: isFocused() && !showDetailsPopover(),
+      editableFocus:
+        isFocused() && !showDetailsPopover() && (findOpen || activeComposer || askActive),
+      composerFocus: isFocused() && !showDetailsPopover() && activeComposer,
+      composerEmpty: composerText().trim().length === 0,
+      composerMenuOpen: isFocused() && !showDetailsPopover() && activeComposer && activeTrigger() !== null,
+      normalMode: !showDetailsPopover() && !composerFocused() && !findOpen && !askActive,
+      insertMode: !showDetailsPopover() && activeComposer,
+      turnRunning: isRunning(),
+    };
+  });
 
   const editQueuedRun = (
     queued: NonNullable<ReturnType<typeof queueWorkflow>>["queuedRuns"][number] | undefined,
@@ -1560,7 +1576,17 @@ export function ThreadSurface(props: {
 
   useKeyboard((key) => {
     if (key.defaultPrevented || ui.pendingChords().length > 0) return;
-    if (!isFocused() || ui.appState.overlay().kind !== "none" || showDetailsPopover()) return;
+    if (!isSurfaceInteractive()) return;
+
+    // Isolate all keys while Find-in-Thread bar (`Ctrl+F`) is open
+    const findAction = routeFindInThreadKey(isFindOpen(), key);
+    if (findAction !== null) {
+      if (findAction.kind === "close") {
+        key.preventDefault();
+        ui.appState.setThreadFindQuery(null);
+      }
+      return;
+    }
 
     // Ctrl+O toggles all work groups in either INSERT or NORMAL mode
     if (key.ctrl && !key.option && !key.shift && key.name === "o") {
@@ -1584,19 +1610,12 @@ export function ThreadSurface(props: {
       return;
     }
 
-    // Handle active Find-in-Thread bar
-    if (ui.appState.threadFindQuery() !== null && key.name === "escape") {
-      key.preventDefault();
-      ui.appState.setThreadFindQuery(null);
-      return;
-    }
-
-    // Pending approvals single-key shortcuts when in NORMAL mode or composer empty
+    // Pending approvals single-key Chords when composer is inactive or empty
     const firstApproval = activePendingApproval();
     if (
       firstApproval &&
       isApprovalLive(firstApproval) &&
-      (!composerFocused() || composerText().trim().length === 0)
+      (!isComposerActive() || composerText().trim().length === 0)
     ) {
       if (key.name === "y" && !key.ctrl && !key.option) {
         key.preventDefault();
@@ -1620,30 +1639,57 @@ export function ThreadSurface(props: {
       }
     }
 
-    // Pending user input (`ask_question`) 1..9 quick option selection
+    // Pending user input (`ask_question`) full keyboard routing
     const firstUserInput = activePendingUserInput();
-    if (
-      firstUserInput &&
-      canRespondToUserInput(firstUserInput) &&
-      (!composerFocused() || (key.option && /^[1-9]$/.test(key.name)))
-    ) {
-      const q = firstUserInput.questions[userInputStep()];
-      if (q && /^[1-9]$/.test(key.name)) {
-        const opt = q.options[Number(key.name) - 1];
-        if (opt) {
-          key.preventDefault();
-          setUserInputDrafts((prev) => toggleUserInputOption(q, prev, opt));
-          if (!q.multiSelect && userInputStep() + 1 < firstUserInput.questions.length) {
-            setUserInputStep((s) => s + 1);
+    const askAction = routeAskQuestionKey({
+      request: firstUserInput,
+      step: userInputStep(),
+      key,
+    });
+    if (askAction !== null && firstUserInput) {
+      key.preventDefault();
+      switch (askAction.kind) {
+        case "select_option": {
+          const q = firstUserInput.questions[askAction.questionIndex];
+          const opt = q?.options[askAction.optionIndex];
+          if (q && opt) {
+            setUserInputDrafts((prev) => toggleUserInputOption(q, prev, opt));
+            if (askAction.nextStep !== userInputStep()) {
+              setUserInputStep(askAction.nextStep);
+            }
           }
           return;
         }
+        case "step":
+          setUserInputStep(askAction.nextStep);
+          return;
+        case "scroll": {
+          const total = timelineBlocks().length;
+          if (askAction.direction === "down") {
+            if (total > 0) setBlockCursor((i) => Math.min(total - 1, i + 1));
+            scrollTranscriptBy(3);
+          } else if (askAction.direction === "up") {
+            setBlockCursor((i) => Math.max(0, i - 1));
+            scrollTranscriptBy(-3);
+          } else {
+            jumpTranscriptToLatest();
+          }
+          return;
+        }
+        case "submit":
+          void handleSubmitUserInput();
+          return;
+        case "dismiss":
+          void handleDismissUserInput();
+          return;
+        case "consume":
+          return;
       }
     }
 
     // Inline @ / $ / / trigger completion navigation
     const trig = activeTrigger();
-    if (trig && composerFocused()) {
+    if (trig && isComposerActive()) {
       if (key.name === "escape" && !key.ctrl && !key.option && !key.meta && !key.super) {
         key.preventDefault();
         setDismissedTriggerKey(trig.dismissKey);
@@ -1699,7 +1745,7 @@ export function ThreadSurface(props: {
 
     // Composer Prompt History Recall (Up on empty or row 0 while browsing; Down on last row)
     if (
-      composerFocused() &&
+      isComposerActive() &&
       !trig &&
       !key.ctrl &&
       !key.option &&
@@ -1991,18 +2037,16 @@ export function ThreadSurface(props: {
   const isStreamingActive = () => isLiveRunning() || hasActiveTimelineWork();
   const jumpPillColor = () => (isStreamingActive() ? ui.theme().semantic.info : c().accent);
 
-  const hasPendingApproval = () => hasLivePendingApproval(pendingApprovals());
-  const modePillLabel = () => {
-    if (hasPendingApproval()) return " APPROVE ";
-    if (composerFocused()) return " INSERT ";
-    const m = pendingMotion();
-    return m ? ` NORMAL ${m} ` : " NORMAL ";
-  };
-  const modePillBg = () => {
-    if (hasPendingApproval()) return c().warning;
-    if (composerFocused()) return ui.theme().semantic.success;
-    return ui.theme().semantic.info;
-  };
+  const modePill = createMemo(() =>
+    resolveThreadModePill({
+      hasLiveApproval: hasPendingApproval(),
+      hasResumableUserInput: hasResumableUserInput(),
+      composerFocused: composerFocused(),
+      pendingMotion: pendingMotion(),
+    }),
+  );
+  const modePillLabel = () => modePill().label;
+  const modePillBg = () => toneColor(ui.theme(), modePill().tone);
   const modePillFg = () => c().accentSurfaceForeground;
 
   const envLabel = () => {
@@ -2117,7 +2161,7 @@ export function ThreadSurface(props: {
           <box flexDirection="row" gap={1} flexGrow={1}>
             <text fg={c().accent}>{`${ui.icons().search}`}</text>
             <TextInput
-              focused={true}
+              focused={isSurfaceInteractive()}
               value={ui.appState.threadFindQuery() ?? ""}
               onInput={(v) => ui.appState.setThreadFindQuery(v)}
               width={Math.min(40, Math.max(16, paneWidth() - 22))}
@@ -3147,6 +3191,7 @@ export function ThreadSurface(props: {
                         </text>
                         <Show when={canDismissUserInput(req())}>
                           <QuietAction
+                            keyHint={resumable() ? "Esc" : undefined}
                             label="dismiss"
                             onPress={() => void handleDismissUserInput()}
                           />
@@ -3162,6 +3207,7 @@ export function ThreadSurface(props: {
                         {(opt, idx) => {
                           const chosen = () =>
                             isUserInputOptionSelected(question(), draft(), opt);
+                          const optionDesc = () => formatUserInputOptionDescription(opt);
                           return (
                             <box
                               flexDirection="row"
@@ -3179,10 +3225,12 @@ export function ThreadSurface(props: {
                               <text fg={chosen() ? c().accent : c().textMuted}>
                                 {`${idx() + 1} ${chosen() ? "●" : "○"} ${opt.label}`}
                               </text>
-                              <Show when={opt.description}>
-                                <text fg={c().textMuted}>
-                                  {`— ${truncateText(opt.description, 60)}`}
-                                </text>
+                              <Show when={optionDesc()}>
+                                {(desc) => (
+                                  <text fg={c().textMuted}>
+                                    {`— ${truncateText(desc(), 60)}`}
+                                  </text>
+                                )}
                               </Show>
                             </box>
                           );
@@ -3200,19 +3248,22 @@ export function ThreadSurface(props: {
                           <box flexDirection="row" gap={2}>
                             <Show when={userInputStep() > 0}>
                               <QuietAction
-                                label="← prev"
+                                keyHint="←"
+                                label="prev"
                                 onPress={() => setUserInputStep((s) => Math.max(0, s - 1))}
                               />
                             </Show>
                             <Show when={userInputStep() + 1 < req().questions.length}>
                               <QuietAction
-                                label="next →"
+                                keyHint="→"
+                                label="next"
                                 color={c().accent}
                                 onPress={() => setUserInputStep((s) => s + 1)}
                               />
                             </Show>
                           </box>
                           <QuietAction
+                            keyHint="Enter"
                             label="submit"
                             color={ui.theme().semantic.success}
                             bold={true}
@@ -3322,7 +3373,7 @@ export function ThreadSurface(props: {
       </Show>
 
       {/* Inline @ / $ / / Trigger Floating Popover with Fuzzy Match Highlights */}
-      <Show when={composerFocused() ? activeTrigger() : null}>
+      <Show when={isComposerActive() ? activeTrigger() : null}>
         {(trig) => {
           const maxVisible = createMemo(() => computeTriggerMaxVisible(dims().height));
           const win = createMemo(() =>
@@ -3478,12 +3529,7 @@ export function ThreadSurface(props: {
               ref={(el) => {
                 textareaRef = el;
               }}
-              focused={
-                composerFocused() &&
-                isFocused() &&
-                ui.appState.overlay().kind === "none" &&
-                !showDetailsPopover()
-              }
+              focused={isComposerActive() && isSurfaceInteractive()}
               initialValue={composerText()}
               placeholder={
                 isRunning()

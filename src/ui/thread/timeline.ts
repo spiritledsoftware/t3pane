@@ -172,6 +172,116 @@ function resolveWorkItemIcon(
   return completedIcon;
 }
 
+const ASK_QUESTION_TOOL_NAME_RE =
+  /(?:^|[\s._:/-])(?:askuserquestion|ask_question|ask_user_question|request_user_input(?:_async)?)$/i;
+
+const QUESTION_TEXT_KEYS = ["question", "prompt", "header", "title"] as const;
+
+export function isAskQuestionToolName(toolName: string | null | undefined): boolean {
+  if (!toolName) return false;
+  return ASK_QUESTION_TOOL_NAME_RE.test(toolName.trim());
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function readFirstNonEmptyString(
+  record: Record<string, unknown>,
+  keys: ReadonlyArray<string>,
+): string | null {
+  for (const key of keys) {
+    const val = record[key];
+    if (typeof val === "string") {
+      const cleaned = val.replace(/\s+/g, " ").trim();
+      if (cleaned.length > 0) return cleaned;
+    }
+  }
+  return null;
+}
+
+function summarizeAskQuestionToolInput(input: unknown): {
+  readonly questionCount: number;
+  readonly primaryQuestion: string | null;
+} {
+  let parsed: unknown = input;
+  if (typeof parsed === "string") {
+    const trimmed = parsed.trim();
+    if (!trimmed) return { questionCount: 0, primaryQuestion: null };
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return { questionCount: 0, primaryQuestion: null };
+    }
+  }
+  const obj = asRecord(parsed);
+  if (!obj) return { questionCount: 0, primaryQuestion: null };
+
+  if (Array.isArray(obj.questions) && obj.questions.length > 0) {
+    let primaryQuestion: string | null = null;
+    for (const entry of obj.questions) {
+      const qRec = asRecord(entry);
+      if (!qRec) continue;
+      const text = readFirstNonEmptyString(qRec, QUESTION_TEXT_KEYS);
+      if (text) {
+        primaryQuestion = text;
+        break;
+      }
+    }
+    return { questionCount: obj.questions.length, primaryQuestion };
+  }
+
+  const single = readFirstNonEmptyString(obj, QUESTION_TEXT_KEYS);
+  if (single) {
+    return { questionCount: 1, primaryQuestion: single };
+  }
+  return { questionCount: 0, primaryQuestion: null };
+}
+
+function summarizeAskQuestionWorkItem(
+  item: Extract<OrchestrationV2TurnItem, { readonly type: "dynamic_tool" }>,
+  icons: TuiIcons,
+  spinnerFrame: string | undefined,
+  isRunning: boolean,
+  isFailed: boolean,
+): WorkItemSummary {
+  const { questionCount, primaryQuestion } = summarizeAskQuestionToolInput(item.input);
+  const verb = isRunning ? "Asking" : "Ask";
+  let title: string;
+  if (questionCount > 1 && primaryQuestion) {
+    title = `${verb} (${questionCount} questions) · ${truncateText(primaryQuestion, 44)}`;
+  } else if (questionCount > 1) {
+    title = `${verb} (${questionCount} questions)`;
+  } else if (primaryQuestion) {
+    title = `${verb} · ${truncateText(primaryQuestion, 60)}`;
+  } else {
+    title = isRunning ? "Waiting for user input" : "Asked user question";
+  }
+
+  const detail =
+    item.status === "cancelled"
+      ? "Dismissed"
+      : item.status === "interrupted"
+        ? "Interrupted"
+        : undefined;
+
+  return {
+    icon: resolveWorkItemIcon(
+      item.status,
+      icons,
+      icons.question,
+      spinnerFrame,
+      icons.question,
+    ),
+    title,
+    detail,
+    isRunning,
+    isFailed,
+  };
+}
+
 export function summarizeWorkItem(
   item: OrchestrationV2TurnItem,
   icons: TuiIcons,
@@ -250,6 +360,9 @@ export function summarizeWorkItem(
         isFailed,
       };
     case "dynamic_tool": {
+      if (isAskQuestionToolName(item.toolName)) {
+        return summarizeAskQuestionWorkItem(item, icons, spinnerFrame, isRunning, isFailed);
+      }
       const name = item.toolName ?? "tool";
       const rawInput =
         item.input !== undefined
