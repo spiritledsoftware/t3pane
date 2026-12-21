@@ -463,6 +463,7 @@ export const DEFAULT_TUI_KEYBINDINGS: ReadonlyArray<RawUserKeybindingRule> = [
 
   // Global Ctrl / Alt chords (shell-colliding chords guarded by !terminalFocus)
   { key: "ctrl+k", command: "commandPalette.toggle", when: "!terminalFocus" },
+  { key: "alt+o", command: "projectPicker.toggle", when: "!terminalFocus" },
   { key: "ctrl+p", command: "filePicker.toggle", when: "!terminalFocus && !overlayOpen && !composerMenuOpen" },
   { key: "alt+shift+f", command: "projectSearch.toggle", when: "!terminalFocus && !overlayOpen" },
   { key: "ctrl+b", command: "sidebar.toggle", when: "!terminalFocus" },
@@ -576,6 +577,7 @@ export const DEFAULT_TUI_KEYBINDINGS: ReadonlyArray<RawUserKeybindingRule> = [
   { key: "<leader> n", command: "chat.new", when: "leaderReady" },
   { key: "<leader> s", command: "sidebar.toggle", when: "leaderReady" },
   { key: "<leader> z", command: "zenMode.toggle", when: "leaderReady" },
+  { key: "<leader> o", command: "projectPicker.toggle", when: "leaderReady" },
   { key: "<leader> t", command: "threadSwitcher.toggle", when: "leaderReady" },
   { key: "<leader> f", command: "filePicker.toggle", when: "leaderReady" },
   { key: "<leader> /", command: "projectSearch.toggle", when: "leaderReady" },

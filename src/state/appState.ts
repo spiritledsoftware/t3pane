@@ -94,6 +94,7 @@ export interface ActiveReferenceHint {
 export type OverlayMode =
   | { readonly kind: "none" }
   | { readonly kind: "command-palette"; readonly initialQuery?: string }
+  | { readonly kind: "project-picker" }
   | { readonly kind: "thread-switcher" }
   | { readonly kind: "file-picker" }
   | { readonly kind: "content-search" }
@@ -203,7 +204,11 @@ export interface LocalDraftThread {
   readonly worktreePath?: string | null;
 }
 
-export function createAppState() {
+export interface CreateAppStateOptions {
+  readonly launchCwd?: string | null;
+}
+
+export function createAppState(options?: CreateAppStateOptions) {
   const [preferences, setPreferencesSignal] = createSignal<PersistedPreferences>(loadPreferences());
   const [tuiSettings, setTuiSettingsSignal] = createSignal<TuiSettings>(loadTuiSettings());
   const [toasts, setToasts] = createSignal<ReadonlyArray<ToastNotice>>([]);
@@ -374,6 +379,16 @@ export function createAppState() {
   const [sidebarSearch, setSidebarSearch] = createSignal("");
   const [selectedProjectId, setSelectedProjectId] = createSignal<ProjectId | null>(null);
   const [selectedEnvFilter, setSelectedEnvFilter] = createSignal<EnvironmentId | null>(null);
+  const [pendingLaunchCwd, setPendingLaunchCwd] = createSignal<string | null>(
+    options?.launchCwd?.trim() ? options.launchCwd.trim() : null,
+  );
+  const requestLaunchCwdFilter = (cwd: string | null) => {
+    const trimmed = cwd?.trim() ?? "";
+    setPendingLaunchCwd(trimmed.length > 0 ? trimmed : null);
+  };
+  const clearPendingLaunchCwd = () => {
+    if (pendingLaunchCwd() !== null) setPendingLaunchCwd(null);
+  };
   const [collapsedGroups, setCollapsedGroups] = createSignal<ReadonlySet<string>>(new Set());
   const [collapsedProjects, setCollapsedProjects] = createSignal<ReadonlySet<string>>(new Set());
   const [settledVisibleCount, setSettledVisibleCount] = createSignal(25);
@@ -436,7 +451,12 @@ export function createAppState() {
   const [baseBranch, setBaseBranchRaw] = createSignal<string | null>(null);
 
   const patchActiveDraft = (
-    patch: Partial<Pick<LocalDraftThread, "workspaceMode" | "baseBranch" | "worktreePath">>,
+    patch: Partial<
+      Pick<
+        LocalDraftThread,
+        "environmentId" | "projectId" | "workspaceMode" | "baseBranch" | "worktreePath"
+      >
+    >,
   ) => {
     const cur = activeDraft();
     if (!cur) return;
@@ -445,10 +465,37 @@ export function createAppState() {
     setHistory((prev) =>
       prev.map((entry) =>
         entry.kind === "draft" && entry.draftId === cur.draftId
-          ? { ...entry, draft: updated }
+          ? { ...entry, environmentId: updated.environmentId, draft: updated }
           : entry,
       ),
     );
+  };
+
+  const retargetActiveDraft = (
+    environmentId: EnvironmentId,
+    projectId: ProjectId | null,
+    options?: { readonly workspaceMode?: WorkspaceMode },
+  ) => {
+    const cur = activeDraft();
+    if (!cur) return;
+    const changed = cur.environmentId !== environmentId || cur.projectId !== projectId;
+    batch(() => {
+      setActiveEnvironmentId(environmentId);
+      if (changed) {
+        setBaseBranchRaw(null);
+        setWorkspaceModeExplicit(false);
+        clearComposerModelSelection();
+      }
+      if (options?.workspaceMode !== undefined) {
+        setWorkspaceModeRaw(options.workspaceMode);
+      }
+      patchActiveDraft({
+        environmentId,
+        projectId,
+        ...(options?.workspaceMode !== undefined ? { workspaceMode: options.workspaceMode } : {}),
+        ...(changed ? { baseBranch: null, worktreePath: null } : {}),
+      });
+    });
   };
 
   const setWorkspaceMode = (next: WorkspaceMode) => {
@@ -834,6 +881,9 @@ export function createAppState() {
     setSelectedProjectId,
     selectedEnvFilter,
     setSelectedEnvFilter,
+    pendingLaunchCwd,
+    requestLaunchCwdFilter,
+    clearPendingLaunchCwd,
     collapsedGroups,
     setCollapsedGroups,
     collapsedProjects,
@@ -853,6 +903,7 @@ export function createAppState() {
     stepRecentThread,
     selectThread,
     startNewDraft,
+    retargetActiveDraft,
     recordClosedView,
     popClosedView,
     getDraftText,

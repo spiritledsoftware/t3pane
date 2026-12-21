@@ -131,6 +131,7 @@ async function main(): Promise<void> {
     daemonMode: sub === "__daemon",
     socketPath: getFlag(args, "--socket"),
     originPaneId: getFlag(args, "--origin-pane"),
+    cwd: getFlag(args, "--cwd") ?? process.cwd(),
   });
   process.exit(code);
 }

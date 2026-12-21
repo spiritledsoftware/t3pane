@@ -547,17 +547,29 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
       );
       return;
     }
-    if (key.name === "f" && key.shift && !key.ctrl && !key.option) {
-      // Shift+F cycles project scope filter
+    if (
+      (key.name === "f" || key.name === "p") &&
+      key.shift &&
+      !key.ctrl &&
+      !key.option &&
+      !key.meta &&
+      !key.super
+    ) {
+      // Shift+F / Shift+P opens the Telescope Project Switcher
       key.preventDefault();
-      const projects = ui.allProjects();
-      const cur = ui.appState.selectedProjectId();
-      if (!cur) {
-        ui.appState.setSelectedProjectId(projects[0]?.project.id ?? null);
-      } else {
-        const idx = projects.findIndex((p) => p.project.id === cur);
-        ui.appState.setSelectedProjectId(projects[idx + 1]?.project.id ?? null);
-      }
+      void ui.surfaceManager.openOverlay({ kind: "project-picker" });
+      return;
+    }
+    if (
+      key.name === "backspace" &&
+      !key.ctrl &&
+      !key.option &&
+      !key.meta &&
+      !key.super &&
+      ui.appState.selectedProjectId() !== null
+    ) {
+      key.preventDefault();
+      ui.switchProject(null);
       return;
     }
     if (key.name === "e" && !key.ctrl && !key.option) {
@@ -586,8 +598,13 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
       ui.appState.setFocusedRegion("main");
       return;
     }
-    if (key.name === "n" && !key.ctrl && !key.option) {
+    if (key.name === "n" && !key.ctrl && !key.option && !key.meta && !key.super) {
       key.preventDefault();
+      const curRow = selectedRow();
+      if (curRow?.kind === "project-folder") {
+        ui.startNewDraftForProject(curRow.envId, curRow.project.id);
+        return;
+      }
       void ui.dispatchCommand("chat.new");
       return;
     }
@@ -629,7 +646,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
       ui.appState.pushToast(settled ? "Thread reopened" : "Settled & advanced", "success");
       return;
     }
-    if (key.name === "p" && !key.ctrl && !key.option) {
+    if (key.name === "p" && !key.ctrl && !key.option && !key.shift && !key.meta && !key.super) {
       key.preventDefault();
       const pinned = Boolean(thread.pinnedAt);
       void runAtomCommand(
@@ -791,18 +808,28 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
         paddingLeft={1}
         paddingRight={1}
       >
-        <text
-          fg={ui.appState.selectedProjectId() ? c().accent : c().sidebarMutedForeground}
-          wrapMode="none"
-          onMouseDown={() => {
-            const projects = ui.allProjects();
-            const cur = ui.appState.selectedProjectId();
-            const idx = cur ? projects.findIndex((p) => p.project.id === cur) : -1;
-            ui.appState.setSelectedProjectId(projects[idx + 1]?.project.id ?? null);
-          }}
-        >
-          {truncateText(`${ui.icons().projects} ${activeFilterProject()}`, Math.max(8, width() - 12))}
-        </text>
+        <box flexDirection="row" gap={1} flexShrink={1} overflow="hidden">
+          <text
+            fg={ui.appState.selectedProjectId() ? c().accent : c().sidebarMutedForeground}
+            wrapMode="none"
+            onMouseDown={() => void ui.surfaceManager.openOverlay({ kind: "project-picker" })}
+          >
+            {truncateText(
+              `${ui.icons().projects} ${activeFilterProject()}`,
+              Math.max(8, width() - (ui.appState.selectedProjectId() ? 14 : 12)),
+            )}
+          </text>
+          <Show when={ui.appState.selectedProjectId() !== null}>
+            <text
+              fg={c().sidebarMutedForeground}
+              flexShrink={0}
+              wrapMode="none"
+              onMouseDown={() => ui.switchProject(null)}
+            >
+              {ui.icons().close}
+            </text>
+          </Show>
+        </box>
         <box flexDirection="row" gap={1} flexShrink={0}>
           <text
             fg={triageFilter() !== "all" ? c().accent : c().sidebarMutedForeground}
@@ -869,9 +896,29 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
           fallback={
             <box flexDirection="column" padding={1} gap={1}>
               <text fg={c().sidebarMutedForeground}>
-                {ui.activeShellSnapshot() ? "No matching threads." : "Connecting to T3 Code…"}
+                {ui.activeShellSnapshot()
+                  ? ui.appState.selectedProjectId()
+                    ? `No threads in ${truncateText(activeFilterProject(), Math.max(8, width() - 16))}.`
+                    : "No matching threads."
+                  : "Connecting to T3 Code…"}
               </text>
-              <Show when={ui.runtime.discovered}>
+              <Show when={ui.activeShellSnapshot() && ui.appState.selectedProjectId() !== null}>
+                <box flexDirection="column" gap={0}>
+                  <text
+                    fg={c().accent}
+                    onMouseDown={() => void ui.dispatchCommand("chat.new")}
+                  >
+                    {`${ui.icons().plus} New thread (n)`}
+                  </text>
+                  <text
+                    fg={c().sidebarMutedForeground}
+                    onMouseDown={() => ui.switchProject(null)}
+                  >
+                    {`${ui.icons().projects} All projects (Bksp)`}
+                  </text>
+                </box>
+              </Show>
+              <Show when={!ui.activeShellSnapshot() && ui.runtime.discovered}>
                 <text fg={c().textMuted}>
                   {truncateText(ui.runtime.discovered!.httpBaseUrl, width() - 3)}
                 </text>

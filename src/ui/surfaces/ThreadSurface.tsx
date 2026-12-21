@@ -2045,10 +2045,10 @@ export function ThreadSurface(props: {
           >
             <Show when={paneWidth() >= 68}>
               <text
-                fg={c().textMuted}
+                fg={ui.appState.activeDraft() ? c().accent : c().textMuted}
                 flexShrink={0}
                 wrapMode="none"
-                onMouseDown={() => void ui.dispatchCommand("chat.new")}
+                onMouseDown={() => void ui.dispatchCommand("projectPicker.toggle")}
               >
                 {truncateText(headerProjectTitle(), 14)}
               </text>
@@ -2192,6 +2192,11 @@ export function ThreadSurface(props: {
                 {/* Quick-Start Actions */}
                 <Show when={dims().height >= 16}>
                   <box flexDirection="row" gap={3} flexWrap="wrap" paddingLeft={1}>
+                    <QuietAction
+                      keyHint="Alt+O"
+                      label="Switch project"
+                      onPress={() => void ui.dispatchCommand("projectPicker.toggle")}
+                    />
                     <QuietAction
                       keyHint="SPC t"
                       label="Switch thread"

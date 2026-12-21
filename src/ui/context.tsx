@@ -39,6 +39,7 @@ import {
   createSignal,
   on,
   onCleanup,
+  untrack,
   useContext,
   type Accessor,
   type ParentComponent,
@@ -74,6 +75,10 @@ import {
   type DraftThreadOptions,
 } from "../state/newThreadDefaults.ts";
 import { filterListedThreads, stepListedThread } from "../state/threadVisibility.ts";
+import {
+  matchProjectForDirectory,
+  resolveProjectSwitchAction,
+} from "../state/projectScope.ts";
 import {
   computeNextSnoozeWakeDelayMs,
   partitionPresentedSidebarThreads,
@@ -288,6 +293,10 @@ export interface T3UiContextValue extends SurfaceManagerContext {
   readonly openExternalUrl: (url: string) => void;
   readonly openFileInEditor: (filePath: string, line?: number) => Promise<void>;
   readonly switchEnvironment: (envId: EnvironmentId) => void;
+  readonly switchProject: (
+    target: { readonly environmentId: EnvironmentId; readonly projectId: ProjectId } | null,
+    options?: { readonly silent?: boolean; readonly startNewThread?: boolean },
+  ) => void;
   readonly editDraftInExternalEditor: (
     initialText: string,
     onSync: (nextText: string) => void,
@@ -441,12 +450,22 @@ export const T3UiProvider: ParentComponent<{
   const [snoozeWakeTick, setSnoozeWakeTick] = createSignal(Date.now(), { equals: false });
   const snoozeWakeClock = () => Math.max(Date.now(), snoozeWakeTick());
 
-  const presentedListedThreads = createMemo(() =>
+  const allPresentedListedThreads = createMemo(() =>
     presentSidebarThreads(filterListedThreads(allThreads()), threadStatusContext()),
   );
 
+  const scopedPresentedListedThreads = createMemo(() =>
+    presentSidebarThreads(
+      filterListedThreads(allThreads(), {
+        environmentId: appState.selectedEnvFilter(),
+        projectId: appState.selectedProjectId(),
+      }),
+      threadStatusContext(),
+    ),
+  );
+
   const nextSnoozeWakeAt = createMemo(() =>
-    resolveNextSnoozeWakeAtFromPresented(presentedListedThreads(), snoozeWakeClock()),
+    resolveNextSnoozeWakeAtFromPresented(allPresentedListedThreads(), snoozeWakeClock()),
   );
   createEffect(() => {
     const nowMs = Math.max(Date.now(), snoozeWakeTick());
@@ -468,7 +487,7 @@ export const T3UiProvider: ParentComponent<{
     });
 
   const listedThreads = createMemo<ReadonlyArray<ScopedThread>>(() =>
-    partitionPresentedSidebarThreads(presentedListedThreads(), {
+    partitionPresentedSidebarThreads(scopedPresentedListedThreads(), {
       nowMs: snoozeWakeClock(),
       boringSidebar: appState.preferences().boringSidebar,
     }).ordered.map((entry) => entry.item),
@@ -518,17 +537,63 @@ export const T3UiProvider: ParentComponent<{
     return true;
   };
 
-  // Auto-select first environment and first active listed thread across all connected environments
+  // Auto-filter to the launch working directory when started inside a project,
+  // and auto-select the first environment and first active listed thread.
   createEffect(() => {
     const id = primaryEnvId();
     if (id && appState.activeEnvironmentId() !== id) {
       appState.setActiveEnvironmentId(id);
     }
+
+    const pendingCwd = appState.pendingLaunchCwd();
+    if (pendingCwd) {
+      const projects = allProjects();
+      const snaps = shellSnapshotsByEnv();
+      const primaryLoaded = id !== null && snaps.has(id);
+      if (projects.length > 0) {
+        const match = matchProjectForDirectory({
+          cwd: pendingCwd,
+          projects,
+          threads: allThreads(),
+          preferredEnvironmentId: id,
+        });
+        if (match) {
+          const hadSelection = Boolean(appState.activeThread() || appState.activeDraft());
+          appState.clearPendingLaunchCwd();
+          if (hadSelection) {
+            untrack(() =>
+              switchProject(
+                { environmentId: match.environmentId, projectId: match.projectId },
+                { silent: false },
+              ),
+            );
+          } else {
+            appState.setSelectedProjectId(match.projectId);
+            appState.setActiveEnvironmentId(match.environmentId);
+          }
+        } else if (primaryLoaded) {
+          appState.clearPendingLaunchCwd();
+        }
+      } else if (primaryLoaded) {
+        appState.clearPendingLaunchCwd();
+      }
+    }
+
     if (!appState.activeThread() && !appState.activeDraft()) {
       const candidates = listedThreads();
       const firstActive = candidates.find((t) => !isThreadSettled(t.thread)) ?? candidates[0];
       if (firstActive) {
         appState.selectThread(firstActive.environmentId, firstActive.thread.id, false);
+      } else {
+        const filteredProjectId = appState.selectedProjectId();
+        if (filteredProjectId) {
+          const filteredProj = allProjects().find((p) => p.project.id === filteredProjectId);
+          if (filteredProj) {
+            untrack(() =>
+              startNewDraftForProject(filteredProj.environmentId, filteredProj.project.id),
+            );
+          }
+        }
       }
     }
   });
@@ -899,7 +964,7 @@ export const T3UiProvider: ParentComponent<{
     }
     if (liveEnvironmentIds.size === 0) return;
 
-    const livePresentedThreads = presentedListedThreads()
+    const livePresentedThreads = allPresentedListedThreads()
       .filter((entry) => liveEnvironmentIds.has(entry.item.environmentId))
       .map((entry) => entry.presented);
 
@@ -1207,6 +1272,10 @@ export const T3UiProvider: ParentComponent<{
     }
     if (trimmed === "/model") {
       await surfaceManager.openOverlay({ kind: "model-picker" });
+      return true;
+    }
+    if (trimmed === "/project" || trimmed === "/projects") {
+      await surfaceManager.openOverlay({ kind: "project-picker" });
       return true;
     }
     if (trimmed === "/theme") {
@@ -1594,6 +1663,103 @@ export const T3UiProvider: ParentComponent<{
     appState.pushToast(`Environment: ${environmentLabels().get(nextEnv) ?? nextEnv}`, "info");
   };
 
+  const switchProject = (
+    target: { readonly environmentId: EnvironmentId; readonly projectId: ProjectId } | null,
+    options?: { readonly silent?: boolean; readonly startNewThread?: boolean },
+  ) => {
+    appState.clearPendingLaunchCwd();
+    if (!target) {
+      appState.setSelectedProjectId(null);
+      if (!options?.silent) {
+        appState.pushToast("Project: All projects", "info");
+      }
+      return;
+    }
+
+    const projEntry =
+      allProjects().find(
+        (p) => p.environmentId === target.environmentId && p.project.id === target.projectId,
+      ) ?? allProjects().find((p) => p.project.id === target.projectId);
+    const envId = projEntry?.environmentId ?? target.environmentId;
+    const projectId = projEntry?.project.id ?? target.projectId;
+    const projectTitle = projEntry?.project.title ?? String(projectId);
+
+    appState.setSelectedProjectId(projectId);
+    const currentEnvFilter = appState.selectedEnvFilter();
+    if (currentEnvFilter && currentEnvFilter !== envId) {
+      appState.setSelectedEnvFilter(envId);
+    }
+    appState.setActiveEnvironmentId(envId);
+
+    if (options?.startNewThread) {
+      startNewDraftForProject(envId, projectId);
+      if (!options?.silent) {
+        appState.pushToast(`New thread in ${projectTitle}`, "info");
+      }
+      return;
+    }
+
+    const orderedAll = partitionPresentedSidebarThreads(allPresentedListedThreads(), {
+      nowMs: snoozeWakeClock(),
+      boringSidebar: appState.preferences().boringSidebar,
+    }).ordered.map((entry) => entry.item);
+
+    const active = activeThreadShell();
+    const action = resolveProjectSwitchAction({
+      target: { environmentId: envId, projectId },
+      hasActiveDraft: appState.activeDraft() !== null,
+      activeThread: active
+        ? { environmentId: active.environmentId, projectId: active.thread.projectId }
+        : null,
+      orderedProjectThreads: orderedAll,
+    });
+
+    switch (action.kind) {
+      case "update-draft": {
+        const cfg = resolveConfigForEnv(action.environmentId);
+        const mode = resolveEffectiveWorkspaceMode({
+          workspaceModeExplicit: false,
+          workspaceMode: appState.workspaceMode(),
+          config: cfg,
+          project: projEntry?.project ?? null,
+          localFallback: appState.preferences().defaultWorkspaceMode,
+        });
+        appState.retargetActiveDraft(action.environmentId, action.projectId, {
+          workspaceMode: mode,
+        });
+        break;
+      }
+      case "select-thread":
+        appState.selectThread(action.environmentId, action.threadId);
+        break;
+      case "start-draft":
+        startNewDraftForProject(action.environmentId, action.projectId);
+        break;
+      case "keep-thread":
+      case "clear-filter":
+        break;
+    }
+
+    if (!options?.silent) {
+      appState.pushToast(`Project: ${projectTitle}`, "info");
+    }
+  };
+
+  const resolveNewThreadTargetProject = (): ScopedProject | null => {
+    const filteredPid = appState.selectedProjectId();
+    if (filteredPid) {
+      const envFilter = appState.selectedEnvFilter();
+      const filtered =
+        (envFilter
+          ? allProjects().find(
+              (p) => p.environmentId === envFilter && p.project.id === filteredPid,
+            )
+          : null) ?? allProjects().find((p) => p.project.id === filteredPid);
+      if (filtered) return filtered;
+    }
+    return activeProject();
+  };
+
   const currentFocusedSurfaceKind = (): SurfaceKind => {
     if (surfaceManager.isNativeSplitMode) return props.surface.kind;
     const region = appState.focusedRegion();
@@ -1727,6 +1893,13 @@ export const T3UiProvider: ParentComponent<{
       case "projectSearch.toggle":
         await surfaceManager.openOverlay({ kind: "content-search" });
         return;
+      case "projectPicker.toggle":
+        if (appState.overlay().kind === "project-picker") {
+          await surfaceManager.closeOverlay();
+        } else {
+          await surfaceManager.openOverlay({ kind: "project-picker" });
+        }
+        return;
       case "threadSwitcher.toggle":
         await surfaceManager.openOverlay({ kind: "thread-switcher" });
         return;
@@ -1749,16 +1922,18 @@ export const T3UiProvider: ParentComponent<{
         appState.goForward();
         return;
       case "chat.new": {
-        const envId = primaryEnvId();
+        const targetProj = resolveNewThreadTargetProject();
+        const envId = targetProj?.environmentId ?? primaryEnvId();
         if (envId) {
-          startNewDraftForProject(envId, activeProject()?.project.id ?? null);
+          startNewDraftForProject(envId, targetProj?.project.id ?? null);
         }
         return;
       }
       case "chat.newLocal": {
-        const envId = primaryEnvId();
+        const targetProj = resolveNewThreadTargetProject();
+        const envId = targetProj?.environmentId ?? primaryEnvId();
         if (envId) {
-          appState.startNewDraft(envId, activeProject()?.project.id ?? null, {
+          appState.startNewDraft(envId, targetProj?.project.id ?? null, {
             workspaceMode: "local",
             baseBranch: null,
           });
@@ -2593,6 +2768,7 @@ export const T3UiProvider: ParentComponent<{
     openExternalUrl,
     openFileInEditor,
     switchEnvironment,
+    switchProject,
     editDraftInExternalEditor,
     sendPrompt,
     pendingChords,
