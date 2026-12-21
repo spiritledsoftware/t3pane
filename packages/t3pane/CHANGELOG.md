@@ -1,5 +1,19 @@
 # t3pane
 
+## 0.5.0
+
+### Minor Changes
+
+- [#80](https://github.com/spiritledsoftware/t3pane/pull/80) [`8ae34f2`](https://github.com/spiritledsoftware/t3pane/commit/8ae34f2c57f5e48725c06ccb365230256053831b) Thanks [@ian-pascoe](https://github.com/ian-pascoe)! - Implement the OSC 7501 Program Status Protocol so multiplexers such as Rex and herdr display live working, blocked (`permission`, `question`, `auth`), completed, error, and idle indicators across native split panes, pinned/peer-linked thread panes, and direct single-pane mode, with clean teardown clearing.
+
+- [#82](https://github.com/spiritledsoftware/t3pane/pull/82) [`43016d6`](https://github.com/spiritledsoftware/t3pane/commit/43016d61a2659886a3919bba7edbcbc8ba5bc83a) Thanks [@ian-pascoe](https://github.com/ian-pascoe)! - Add a Telescope-style Project Switcher (`Alt+O` / `<leader> o` / sidebar `Shift+P` or `Shift+F` / `/project`) with live project previews, draft retargeting, and automatic project thread filtering when launching or reattaching `t3pane` inside a project directory or git worktree.
+
+### Patch Changes
+
+- [#77](https://github.com/spiritledsoftware/t3pane/pull/77) [`7152855`](https://github.com/spiritledsoftware/t3pane/commit/7152855f126b25bd86f153b605acfbad07fa94c0) Thanks [@ian-pascoe](https://github.com/ian-pascoe)! - Fix Rex native terminal pane splits failing with `--interactive requires a command run through a shell` by omitting `--interactive` when opening a default shell split.
+
+- [#79](https://github.com/spiritledsoftware/t3pane/pull/79) [`222115e`](https://github.com/spiritledsoftware/t3pane/commit/222115ebd76d79d37b6820e999d380666b3c5de5) Thanks [@ian-pascoe](https://github.com/ian-pascoe)! - Keep the thread transcript locked to the bottom while an agent is working or streaming across INSERT, NORMAL, and read-only linked modes, while still yielding when the user scrolls up and re-locking on `G`, Jump-to-Latest, prompt submission, or thread switch.
+
 ## 0.4.1
 
 ### Patch Changes
