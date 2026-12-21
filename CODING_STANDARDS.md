@@ -58,6 +58,47 @@ if (key.name === "tab" && !props.standalone) {
 }
 ```
 
+### 1.4 Multiplex `CliRenderer` `EventEmitter` listeners per renderer
+
+- **What fails**: Calling `renderer.on(...)` or `useTerminalDimensions()` directly inside repeated components or multiple mounted **Surfaces** triggers Node/Bun's `MaxListenersExceededWarning` (and duplicates listener work) once more than 10 instances attach to the same `CliRenderer`.
+- **Why**: `CliRenderer` extends `EventEmitter` with `defaultMaxListeners = 10`. Each `useTerminalDimensions()` call attaches a `"resize"` listener to the shared `CliRenderer`, and each per-component `renderer.on("capabilities", ...)` (or other event) call adds another listener on the same emitter—quickly exceeding 10 across repeated transcript items or multi-**Surface** layouts.
+- **Preferred pattern**: Multiplex subscriptions per `CliRenderer` instance using a ref-counted `WeakMap<CliRenderer, ...>` subscriber set (see `subscribeRendererHyperlinks` in `src/ui/components/MarkdownView.tsx`), or share a single subscription through a provider signal (such as `PaneWidthProvider` / `usePaneWidth` in `src/ui/paneWidth.tsx` or `T3UiProvider`) rather than calling `renderer.on(...)` or `useTerminalDimensions()` per mounted component or **Surface**:
+
+```tsx
+// Ref-counted per-renderer fan-out (see src/ui/components/MarkdownView.tsx)
+const subscriptions = new WeakMap<
+  CliRenderer,
+  { subscribers: Set<(supported: boolean) => void>; onCapabilities: (caps?: { hyperlinks?: boolean }) => void }
+>();
+
+function subscribeRendererHyperlinks(renderer: CliRenderer, notify: (supported: boolean) => void): () => void {
+  let entry = subscriptions.get(renderer);
+  if (!entry) {
+    const subscribers = new Set<(supported: boolean) => void>();
+    const onCapabilities = (caps?: { hyperlinks?: boolean }) => {
+      const supported = caps?.hyperlinks === true;
+      for (const subscriber of subscribers) subscriber(supported);
+    };
+    entry = { subscribers, onCapabilities };
+    subscriptions.set(renderer, entry);
+    renderer.on("capabilities", onCapabilities);
+  }
+  entry.subscribers.add(notify);
+  return () => {
+    const current = subscriptions.get(renderer);
+    if (!current) return;
+    current.subscribers.delete(notify);
+    if (current.subscribers.size === 0) {
+      renderer.off("capabilities", current.onCapabilities);
+      subscriptions.delete(renderer);
+    }
+  };
+}
+
+// Shared provider signal instead of per-component useTerminalDimensions() (see src/ui/paneWidth.tsx)
+const width = usePaneWidth(); // falls back to useTerminalDimensions() only in standalone Native Panes
+```
+
 ---
 
 ## 2. SolidJS Reactivity
