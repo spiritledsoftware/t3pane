@@ -4,6 +4,7 @@ import {
   EnvironmentId,
   MessageId,
   ProjectId,
+  ProviderInstanceId,
   RunId,
   ThreadId,
   type OrchestrationV2ThreadProjection,
@@ -20,7 +21,9 @@ import { createVirtualTtyHarness, dumpRenderer } from "./helpers/liveTuiHarness.
 import {
   createStubRuntime,
   makeProjectShell,
+  makeRun,
   makeShellSnapshot,
+  makeThreadProjection,
   makeThreadShell,
 } from "./helpers/mockRuntime.ts";
 
@@ -60,7 +63,7 @@ function makeVisibleItems(count: number): VisibleItem[] {
 
 function makeThreadRuntime(options?: { readonly itemCount?: number }) {
   const items = makeVisibleItems(options?.itemCount ?? 18);
-  const projection = {
+  const projection = makeThreadProjection({
     thread: {
       id: THREAD_A,
       projectId: PROJ_1,
@@ -68,38 +71,28 @@ function makeThreadRuntime(options?: { readonly itemCount?: number }) {
       runtimeMode: "full-access",
       interactionMode: "default",
       modelSelection: {
-        instanceId: "claude-code",
+        instanceId: ProviderInstanceId.make("claude-code"),
         model: "claude-sonnet-4-5-20250929",
-        options: { reasoningEffort: "medium" },
+        options: [{ id: "reasoningEffort", value: "medium" }],
       },
       branch: "85-thread-header-statusline-overlays",
-      worktreePath: null,
-      activeProviderThreadId: null,
       createdAt: NOW,
       updatedAt: NOW,
     },
     runs: [
-      {
+      makeRun({
         id: RUN_A,
+        threadId: THREAD_A,
         status: "completed",
         requestedAt: NOW,
         startedAt: NOW,
         completedAt: NOW,
-      },
+      }),
     ],
-    messages: [],
     turnItems: items.map((entry) => entry.item),
     visibleTurnItems: items,
-    activities: [],
-    subagents: [],
-    providerThreads: [],
-    providerSessions: [],
-    providerTurns: [],
-    approvals: [],
-    userInputRequests: [],
-    checkpoints: [],
-    checkpointScopes: [],
-  } as unknown as OrchestrationV2ThreadProjection;
+    updatedAt: NOW,
+  });
 
   const detailAtom = Atom.make({ projection });
   const visibleItemsAtom = Atom.make<VisibleItem[]>(items);

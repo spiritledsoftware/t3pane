@@ -12,6 +12,7 @@ import type { ThreadQueueWorkflowState } from "@t3tools/client-runtime/state/thr
 import {
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
+  MessageId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -20,8 +21,13 @@ import {
   type ExecutionEnvironmentCapabilities,
   type ExecutionEnvironmentDescriptor,
   type ExecutionEnvironmentPlatform,
+  type ModelSelection,
   type OrchestrationProjectShell,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2AppThreadLineage,
+  type OrchestrationV2Run,
   type OrchestrationV2ShellSnapshot,
+  type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
   type ScopedThreadRef,
   type ServerAuthDescriptor,
@@ -40,6 +46,37 @@ export const DEFAULT_TEST_ISO = "2026-12-20T12:00:00.000Z";
 export const DEFAULT_TEST_ENV_ID = EnvironmentId.make("env-local");
 export const DEFAULT_TEST_PROJECT_ID = ProjectId.make("proj-1");
 export const DEFAULT_TEST_PROVIDER_ID = ProviderInstanceId.make("antigravity");
+
+const DEFAULT_TEST_MODEL = "gemini-4-neon";
+
+function omitUndefined<T extends object>(obj: T | undefined): Partial<T> {
+  if (!obj) return {};
+  const result: Partial<T> = {};
+  for (const key of Object.keys(obj) as Array<keyof T>) {
+    if (obj[key] !== undefined) {
+      result[key] = obj[key];
+    }
+  }
+  return result;
+}
+
+function resolveTestModelSelection(overrides: {
+  readonly providerInstanceId?: ProviderInstanceId | undefined;
+  readonly modelSelection?: ModelSelection | undefined;
+}): {
+  readonly providerInstanceId: ProviderInstanceId;
+  readonly modelSelection: ModelSelection;
+} {
+  const providerInstanceId =
+    overrides.providerInstanceId ??
+    overrides.modelSelection?.instanceId ??
+    DEFAULT_TEST_PROVIDER_ID;
+  const modelSelection = overrides.modelSelection ?? {
+    instanceId: providerInstanceId,
+    model: DEFAULT_TEST_MODEL,
+  };
+  return { providerInstanceId, modelSelection };
+}
 
 type RuntimeAtoms = T3ClientRuntime["atoms"];
 
@@ -211,10 +248,7 @@ export function makeThreadShell(
   const status = overrides.status ?? "idle";
   const createdAt = overrides.createdAt ?? DateTime.makeUnsafe("2026-12-20T11:00:00.000Z");
   const updatedAt = overrides.updatedAt ?? DateTime.makeUnsafe("2026-12-20T11:30:00.000Z");
-  const providerInstanceId =
-    overrides.providerInstanceId ??
-    overrides.modelSelection?.instanceId ??
-    DEFAULT_TEST_PROVIDER_ID;
+  const { providerInstanceId, modelSelection } = resolveTestModelSelection(overrides);
   const hasRun = status !== "idle";
   const isTerminal =
     status === "completed" ||
@@ -229,10 +263,7 @@ export function makeThreadShell(
     projectId: DEFAULT_TEST_PROJECT_ID,
     title: `Thread ${id}`,
     providerInstanceId,
-    modelSelection: overrides.modelSelection ?? {
-      instanceId: providerInstanceId,
-      model: "gemini-4-neon",
-    },
+    modelSelection,
     runtimeMode: "full-access",
     interactionMode: "default",
     branch: null,
@@ -273,6 +304,133 @@ export function makeThreadShell(
     lastVisitedAt: updatedAt,
     deletedAt: null,
     ...overrides,
+  };
+}
+
+export function makeRun(overrides: Partial<OrchestrationV2Run> = {}): OrchestrationV2Run {
+  const cleanOverrides = omitUndefined(overrides);
+  const id = cleanOverrides.id ?? RunId.make("run-1");
+  const threadId = cleanOverrides.threadId ?? ThreadId.make("thread-1");
+  const status = cleanOverrides.status ?? "completed";
+  const { providerInstanceId, modelSelection } = resolveTestModelSelection(cleanOverrides);
+  const requestedAt = cleanOverrides.requestedAt ?? DateTime.makeUnsafe(DEFAULT_TEST_ISO);
+  const isPreStart = status === "preparing" || status === "queued";
+  const isTerminal =
+    status === "completed" ||
+    status === "interrupted" ||
+    status === "failed" ||
+    status === "cancelled" ||
+    status === "rolled_back";
+  const startedAt =
+    cleanOverrides.startedAt !== undefined
+      ? cleanOverrides.startedAt
+      : isPreStart
+        ? null
+        : requestedAt;
+  const completedAt =
+    cleanOverrides.completedAt !== undefined
+      ? cleanOverrides.completedAt
+      : isTerminal
+        ? (startedAt ?? requestedAt)
+        : null;
+
+  return {
+    id,
+    threadId,
+    ordinal: 1,
+    providerInstanceId,
+    modelSelection,
+    providerThreadId: null,
+    userMessageId: MessageId.make(`msg-${id}`),
+    rootNodeId: null,
+    activeAttemptId: null,
+    status,
+    requestedAt,
+    startedAt,
+    completedAt,
+    checkpointId: null,
+    contextHandoffId: null,
+    ...cleanOverrides,
+  };
+}
+
+export interface MakeThreadProjectionThreadOverrides
+  extends Omit<Partial<OrchestrationV2AppThread>, "lineage"> {
+  readonly lineage?: Partial<OrchestrationV2AppThreadLineage>;
+}
+
+export interface MakeThreadProjectionOverrides
+  extends Omit<Partial<OrchestrationV2ThreadProjection>, "thread"> {
+  readonly thread?: MakeThreadProjectionThreadOverrides;
+}
+
+export function makeThreadProjection(
+  overrides: MakeThreadProjectionOverrides = {},
+): OrchestrationV2ThreadProjection {
+  const { thread: threadOverrides, ...rawProjectionRest } = overrides;
+  const projectionRest = omitUndefined(rawProjectionRest);
+  const { lineage: rawLineageOverrides, ...rawThreadRest } = threadOverrides ?? {};
+  const threadRest = omitUndefined(rawThreadRest);
+  const lineageOverrides = omitUndefined(rawLineageOverrides);
+
+  const id = threadRest.id ?? ThreadId.make("thread-1");
+  const createdAt = threadRest.createdAt ?? DateTime.makeUnsafe(DEFAULT_TEST_ISO);
+  const updatedAt = threadRest.updatedAt ?? projectionRest.updatedAt ?? createdAt;
+  const { providerInstanceId, modelSelection } = resolveTestModelSelection(threadRest);
+
+  const lineage: OrchestrationV2AppThreadLineage = {
+    parentThreadId: null,
+    relationshipToParent: null,
+    rootThreadId: lineageOverrides.rootThreadId ?? lineageOverrides.parentThreadId ?? id,
+    ...lineageOverrides,
+  };
+
+  const thread: OrchestrationV2AppThread = {
+    createdBy: "user",
+    creationSource: "web",
+    id,
+    projectId: DEFAULT_TEST_PROJECT_ID,
+    title: `Thread ${id}`,
+    providerInstanceId,
+    modelSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    pullRequests: [],
+    activeProviderThreadId: null,
+    forkedFrom: null,
+    createdAt,
+    updatedAt,
+    archivedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    lastVisitedAt: updatedAt,
+    deletedAt: null,
+    ...threadRest,
+    lineage,
+  };
+
+  return {
+    thread,
+    runs: [],
+    attempts: [],
+    nodes: [],
+    subagents: [],
+    providerSessions: [],
+    providerThreads: [],
+    providerTurns: [],
+    runtimeRequests: [],
+    messages: [],
+    plans: [],
+    turnItems: [],
+    checkpointScopes: [],
+    checkpoints: [],
+    contextHandoffs: [],
+    contextTransfers: [],
+    visibleTurnItems: [],
+    updatedAt,
+    ...projectionRest,
   };
 }
 

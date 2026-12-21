@@ -2,11 +2,13 @@ import { describe, expect, test } from "bun:test";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import {
   EnvironmentId,
+  NodeId,
   ProjectId,
+  ProviderInstanceId,
   RunId,
   RuntimeRequestId,
   ThreadId,
-  type OrchestrationV2ThreadProjection,
+  TurnItemId,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -36,13 +38,40 @@ import { createVirtualTtyHarness } from "./helpers/liveTuiHarness.ts";
 import {
   createStubRuntime,
   makeProjectShell,
+  makeRun,
   makeShellSnapshot,
+  makeThreadProjection,
   makeThreadShell as makeSharedThreadShell,
 } from "./helpers/mockRuntime.ts";
 
 const ENV_LOCAL = EnvironmentId.make("env-local");
 const ENV_REMOTE = EnvironmentId.make("env-remote");
 const NOW_ISO = "2026-12-20T12:00:00.000Z";
+
+function makeLinkedProjection(options: {
+  readonly threadId: ThreadId;
+  readonly title: string;
+  readonly runId: RunId;
+}) {
+  return makeThreadProjection({
+    thread: {
+      id: options.threadId,
+      title: options.title,
+      providerInstanceId: ProviderInstanceId.make("prov-1"),
+      creationSource: "mcp",
+    },
+    runs: [
+      makeRun({
+        id: options.runId,
+        threadId: options.threadId,
+        status: "running",
+        requestedAt: DateTime.makeUnsafe(NOW_ISO),
+        startedAt: DateTime.makeUnsafe(NOW_ISO),
+      }),
+    ],
+    updatedAt: DateTime.makeUnsafe(NOW_ISO),
+  });
+}
 const NOW_MS = Date.parse(NOW_ISO);
 
 function makeThreadShell(
@@ -1321,41 +1350,11 @@ describe("OSC 7501 Program Status Protocol state derivation and diffing", () => 
       { state: "working", app: "t3pane", msg: "Thread B (+1 more)" },
     ]);
 
-    const linkedProjection = {
-      thread: {
-        title: "Remote worker",
-        providerInstanceId: "prov-1",
-        activeProviderThreadId: null,
-        pullRequests: [],
-        creationSource: "mcp",
-        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: ThreadId.make("remote-1") },
-      },
-      runs: [
-        {
-          id: RunId.make("r-1"),
-          status: "running",
-          requestedAt: DateTime.makeUnsafe(NOW_ISO),
-          startedAt: DateTime.makeUnsafe(NOW_ISO),
-          completedAt: null,
-        },
-      ],
-      attempts: [],
-      nodes: [],
-      subagents: [],
-      providerSessions: [],
-      providerThreads: [],
-      providerTurns: [],
-      runtimeRequests: [],
-      messages: [],
-      plans: [],
-      turnItems: [],
-      checkpointScopes: [],
-      checkpoints: [],
-      contextHandoffs: [],
-      contextTransfers: [],
-      visibleTurnItems: [],
-      updatedAt: DateTime.makeUnsafe(NOW_ISO),
-    } as unknown as OrchestrationV2ThreadProjection;
+    const linkedProjection = makeLinkedProjection({
+      threadId: ThreadId.make("remote-1"),
+      title: "Remote worker",
+      runId: RunId.make("r-1"),
+    });
 
     expect(buildProjectionProgramStatusReport(linkedProjection)).toEqual({
       state: "working",
@@ -1364,20 +1363,31 @@ describe("OSC 7501 Program Status Protocol state derivation and diffing", () => 
     });
 
     // Waiting secret_request turnItem on a live run -> blocked kind=auth
-    const secretProjection = {
+    const secretProjection = makeThreadProjection({
       ...linkedProjection,
       turnItems: [
         {
-          id: "item-secret",
-          nodeId: "node-1",
+          id: TurnItemId.make("item-secret"),
+          threadId: linkedProjection.thread.id,
+          nodeId: NodeId.make("node-1"),
           runId: RunId.make("r-1"),
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 0,
+          title: null,
           type: "secret_request",
+          label: "API token",
+          reason: "Auth needed",
+          secretStatus: "pending",
           status: "waiting",
           startedAt: DateTime.makeUnsafe(NOW_ISO),
+          completedAt: null,
           updatedAt: DateTime.makeUnsafe(NOW_ISO),
         },
       ],
-    } as unknown as OrchestrationV2ThreadProjection;
+    });
     expect(buildProjectionProgramStatusReport(secretProjection)).toEqual({
       state: "blocked",
       kind: "auth",
@@ -1397,7 +1407,7 @@ describe("OSC 7501 Program Status Protocol state derivation and diffing", () => 
     });
 
     // Provider-native runless subagent work (running root_turn node with no runs) -> working
-    const runlessProjection = {
+    const runlessProjection = makeThreadProjection({
       ...linkedProjection,
       thread: {
         ...linkedProjection.thread,
@@ -1411,15 +1421,24 @@ describe("OSC 7501 Program Status Protocol state derivation and diffing", () => 
       runs: [],
       nodes: [
         {
-          id: "node-root",
-          kind: "root_turn",
+          id: NodeId.make("node-root"),
+          threadId: linkedProjection.thread.id,
           runId: null,
+          parentNodeId: null,
+          rootNodeId: NodeId.make("node-root"),
+          kind: "root_turn",
           status: "running",
+          countsForRun: true,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          runtimeRequestId: null,
+          checkpointScopeId: null,
           startedAt: DateTime.makeUnsafe(NOW_ISO),
           completedAt: null,
         },
       ],
-    } as unknown as OrchestrationV2ThreadProjection;
+    });
     expect(buildProjectionProgramStatusReport(runlessProjection)).toEqual({
       state: "working",
       app: "t3pane",
@@ -1427,18 +1446,19 @@ describe("OSC 7501 Program Status Protocol state derivation and diffing", () => 
     });
 
     // Completed watched peer-linked subagent emits done when notifyCompletion is true
-    const completedLinkedProjection = {
+    const completedLinkedProjection = makeThreadProjection({
       ...linkedProjection,
       runs: [
-        {
+        makeRun({
           id: RunId.make("r-1"),
+          threadId: linkedProjection.thread.id,
           status: "completed",
           requestedAt: DateTime.makeUnsafe(NOW_ISO),
           startedAt: DateTime.makeUnsafe(NOW_ISO),
           completedAt: DateTime.makeUnsafe(NOW_ISO),
-        },
+        }),
       ],
-    } as unknown as OrchestrationV2ThreadProjection;
+    });
     expect(
       buildProjectionProgramStatusReport(completedLinkedProjection, { notifyCompletion: true }),
     ).toEqual({
@@ -1547,41 +1567,11 @@ describe("T3UiProvider OSC 7501 Program Status emission & SurfaceManager teardow
     });
     const project = makeProjectShell({ id: projectId, title: "t3pane", workspaceRoot: "/t3pane" });
 
-    const linkedProjection = {
-      thread: {
-        title: "Peer subagent",
-        providerInstanceId: "prov-1",
-        activeProviderThreadId: null,
-        pullRequests: [],
-        creationSource: "mcp",
-        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: linkedId },
-      },
-      runs: [
-        {
-          id: RunId.make("r-peer"),
-          status: "running",
-          requestedAt: DateTime.makeUnsafe(NOW_ISO),
-          startedAt: DateTime.makeUnsafe(NOW_ISO),
-          completedAt: null,
-        },
-      ],
-      attempts: [],
-      nodes: [],
-      subagents: [],
-      providerSessions: [],
-      providerThreads: [],
-      providerTurns: [],
-      runtimeRequests: [],
-      messages: [],
-      plans: [],
-      turnItems: [],
-      checkpointScopes: [],
-      checkpoints: [],
-      contextHandoffs: [],
-      contextTransfers: [],
-      visibleTurnItems: [],
-      updatedAt: DateTime.makeUnsafe(NOW_ISO),
-    } as unknown as OrchestrationV2ThreadProjection;
+    const linkedProjection = makeLinkedProjection({
+      threadId: linkedId,
+      title: "Peer subagent",
+      runId: RunId.make("r-peer"),
+    });
     const linkedAtom = Atom.make(
       AsyncResult.success({
         thread: { projection: linkedProjection },

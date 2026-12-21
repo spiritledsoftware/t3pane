@@ -5,6 +5,7 @@ import {
   EnvironmentId,
   MessageId,
   ProjectId,
+  ProviderInstanceId,
   RunId,
   ThreadId,
   type OrchestrationV2ThreadProjection,
@@ -23,7 +24,9 @@ import { createVirtualTtyHarness } from "./helpers/liveTuiHarness.ts";
 import {
   createStubRuntime,
   makeProjectShell,
+  makeRun,
   makeShellSnapshot,
+  makeThreadProjection,
   makeThreadShell,
 } from "./helpers/mockRuntime.ts";
 
@@ -481,7 +484,7 @@ describe("Surface and Overlay scrollbar visibility integration", () => {
   test("ThreadSurface hides vertical scrollbar and rendered bar glyphs for a short transcript and shows them for an overflowing transcript", async () => {
     const makeRuntimeForCount = (itemCount: number) => {
       const items = makeVisibleItems(itemCount);
-      const projection = {
+      const projection = makeThreadProjection({
         thread: {
           id: THREAD_A,
           projectId: PROJ_1,
@@ -489,38 +492,28 @@ describe("Surface and Overlay scrollbar visibility integration", () => {
           runtimeMode: "full-access",
           interactionMode: "default",
           modelSelection: {
-            instanceId: "claude-code",
+            instanceId: ProviderInstanceId.make("claude-code"),
             model: "claude-sonnet-4-5-20250929",
-            options: { reasoningEffort: "medium" },
+            options: [{ id: "reasoningEffort", value: "medium" }],
           },
           branch: "main",
-          worktreePath: null,
-          activeProviderThreadId: null,
           createdAt: NOW,
           updatedAt: NOW,
         },
         runs: [
-          {
+          makeRun({
             id: RUN_A,
+            threadId: THREAD_A,
             status: "completed",
             requestedAt: NOW,
             startedAt: NOW,
             completedAt: NOW,
-          },
+          }),
         ],
-        messages: [],
         turnItems: items.map((entry) => entry.item),
         visibleTurnItems: items,
-        activities: [],
-        subagents: [],
-        providerThreads: [],
-        providerSessions: [],
-        providerTurns: [],
-        approvals: [],
-        userInputRequests: [],
-        checkpoints: [],
-        checkpointScopes: [],
-      } as unknown as OrchestrationV2ThreadProjection;
+        updatedAt: NOW,
+      });
 
       const detailAtom = Atom.make({ projection });
       const visibleItemsAtom = Atom.make<VisibleItem[]>(items);

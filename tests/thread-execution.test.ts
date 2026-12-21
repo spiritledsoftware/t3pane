@@ -60,9 +60,11 @@ import { createVirtualTtyHarness } from "./helpers/liveTuiHarness.ts";
 import {
   createStubRuntime,
   makeProjectShell,
+  makeRun,
   makeRuntimeCommand,
   makeServerConfig,
   makeShellSnapshot,
+  makeThreadProjection,
   makeThreadShell,
 } from "./helpers/mockRuntime.ts";
 
@@ -144,7 +146,7 @@ function makeCapabilities(overrides?: {
 function makeProjection(overrides: Partial<ThreadStructure> = {}): ThreadStructure {
   const run1 = RunId.make("run-1");
   const msg1 = MessageId.make("msg-1");
-  return {
+  const base = makeThreadProjection({
     thread: {
       id: THREAD_A,
       projectId: PROJ_1,
@@ -156,45 +158,24 @@ function makeProjection(overrides: Partial<ThreadStructure> = {}): ThreadStructu
       },
       runtimeMode: "full-access",
       interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      pullRequests: [],
-      lineage: {
-        parentThreadId: null,
-        relationshipToParent: null,
-        rootThreadId: THREAD_A,
-      },
-      forkedFrom: null,
       activeProviderThreadId: PROVIDER_THREAD_ID,
       createdAt: NOW_DT,
-      archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
-      unsettledAt: null,
-      snoozedUntil: null,
-      snoozedAt: null,
-      pinnedAt: null,
-      pinOrderKey: null,
-      activeOrderKey: null,
-      deletedAt: null,
-      createdBy: "user",
-      creationSource: "web",
+      updatedAt: NOW_DT,
       historyOrigin: "native",
-    } as ThreadStructure["thread"],
+    },
     runs: [
-      {
+      makeRun({
         id: run1,
+        threadId: THREAD_A,
         ordinal: 1,
         status: "running",
         userMessageId: msg1,
         rootNodeId: NodeId.make("node-1"),
         providerInstanceId: PROVIDER_ID,
         providerThreadId: PROVIDER_THREAD_ID,
-        activeAttemptId: null,
         requestedAt: NOW_DT,
         startedAt: NOW_DT,
-        completedAt: null,
-      } as ThreadStructure["runs"][number],
+      }),
     ],
     messages: [
       {
@@ -224,18 +205,12 @@ function makeProjection(overrides: Partial<ThreadStructure> = {}): ThreadStructu
         lastError: null,
       } as unknown as ThreadStructure["providerSessions"][number],
     ],
-    attempts: [],
-    providerTurns: [],
-    nodes: [],
-    turnItems: [],
-    visibleTurnItems: [],
-    subagents: [],
-    runtimeRequests: [],
-    checkpoints: [],
-    checkpointScopes: [],
-    contextHandoffs: [],
+    updatedAt: NOW_DT,
+  });
+  return {
+    ...base,
     ...overrides,
-  } as ThreadStructure;
+  };
 }
 
 function makeSuccess<A>(value: A): AtomCommandResult<A, never> {

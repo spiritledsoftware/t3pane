@@ -10,6 +10,7 @@ import {
   RunId,
   RuntimeRequestId,
   ThreadId,
+  TurnItemId,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -31,6 +32,7 @@ import {
   makeProjectShell,
   makeRuntimeCommand,
   makeShellSnapshot,
+  makeThreadProjection,
   makeThreadShell,
 } from "./helpers/mockRuntime.ts";
 
@@ -413,17 +415,26 @@ describe("ThreadSurface Find-in-Thread and ask_question keyboard integration", (
       lastVisitedAt: now,
     });
 
-    const projection = {
-      thread: threadShell,
-      runs: [],
-      providerThreads: [],
-      providerSessions: [],
-      subagents: [],
+    const projection = makeThreadProjection({
+      thread: {
+        id: threadId,
+        projectId,
+        title: "Find isolation thread",
+        runtimeMode: "auto",
+        interactionMode: "default",
+        branch: "main",
+        createdAt: now,
+        updatedAt: now,
+        lastVisitedAt: now,
+      },
       visibleTurnItems: [
         {
+          position: 0,
+          visibility: "local",
           sourceThreadId: threadId,
+          sourceItemId: TurnItemId.make("u1"),
           item: {
-            id: "u1",
+            id: TurnItemId.make("u1"),
             runId,
             type: "user_message",
             messageId: MessageId.make("m1"),
@@ -431,12 +442,15 @@ describe("ThreadSurface Find-in-Thread and ask_question keyboard integration", (
             status: "completed",
             createdAt: now,
             updatedAt: now,
-          },
+          } as unknown as OrchestrationV2TurnItem,
         },
         {
+          position: 1,
+          visibility: "local",
           sourceThreadId: threadId,
+          sourceItemId: TurnItemId.make("a1"),
           item: {
-            id: "a1",
+            id: TurnItemId.make("a1"),
             runId,
             type: "assistant_message",
             messageId: MessageId.make("m2"),
@@ -444,10 +458,11 @@ describe("ThreadSurface Find-in-Thread and ask_question keyboard integration", (
             status: "completed",
             createdAt: now,
             updatedAt: now,
-          },
+          } as unknown as OrchestrationV2TurnItem,
         },
       ],
-    };
+      updatedAt: now,
+    });
 
     const runtime = createStubRuntime({
       environments: [
@@ -544,17 +559,26 @@ describe("ThreadSurface Find-in-Thread and ask_question keyboard integration", (
       lastVisitedAt: now,
     });
 
-    const projection = {
-      thread: threadShell,
-      runs: [],
-      providerThreads: [],
-      providerSessions: [],
-      subagents: [],
+    const projection = makeThreadProjection({
+      thread: {
+        id: threadId,
+        projectId,
+        title: "Ask question thread",
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        branch: "main",
+        createdAt: now,
+        updatedAt: now,
+        lastVisitedAt: now,
+      },
       visibleTurnItems: [
         {
+          position: 0,
+          visibility: "local",
           sourceThreadId: threadId,
+          sourceItemId: TurnItemId.make("cmd-1"),
           item: {
-            id: "cmd-1",
+            id: TurnItemId.make("cmd-1"),
             runId,
             type: "command_execution",
             input: "echo hidden-work-group-command",
@@ -562,10 +586,11 @@ describe("ThreadSurface Find-in-Thread and ask_question keyboard integration", (
             status: "completed",
             createdAt: now,
             updatedAt: now,
-          },
+          } as unknown as OrchestrationV2TurnItem,
         },
       ],
-    };
+      updatedAt: now,
+    });
 
     const pending: PendingThreadRequests = {
       approvals: [],
