@@ -172,17 +172,14 @@ function resolveWorkItemIcon(
   return completedIcon;
 }
 
-const ASK_QUESTION_TOOL_NAMES = new Set([
-  "ask_question",
-  "askuserquestion",
-  "ask_user_question",
-  "request_user_input",
-  "request_user_input_async",
-]);
+const ASK_QUESTION_TOOL_NAME_RE =
+  /(?:^|[\s._:/-])(?:askuserquestion|ask_question|ask_user_question|request_user_input(?:_async)?)$/i;
+
+const QUESTION_TEXT_KEYS = ["question", "prompt", "header", "title"] as const;
 
 export function isAskQuestionToolName(toolName: string | null | undefined): boolean {
   if (!toolName) return false;
-  return ASK_QUESTION_TOOL_NAMES.has(toolName.trim().toLowerCase());
+  return ASK_QUESTION_TOOL_NAME_RE.test(toolName.trim());
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -205,7 +202,7 @@ function readFirstNonEmptyString(
   return null;
 }
 
-export function summarizeAskQuestionToolInput(input: unknown): {
+function summarizeAskQuestionToolInput(input: unknown): {
   readonly questionCount: number;
   readonly primaryQuestion: string | null;
 } {
@@ -227,7 +224,7 @@ export function summarizeAskQuestionToolInput(input: unknown): {
     for (const entry of obj.questions) {
       const qRec = asRecord(entry);
       if (!qRec) continue;
-      const text = readFirstNonEmptyString(qRec, ["question", "prompt", "header", "title"]);
+      const text = readFirstNonEmptyString(qRec, QUESTION_TEXT_KEYS);
       if (text) {
         primaryQuestion = text;
         break;
@@ -236,7 +233,7 @@ export function summarizeAskQuestionToolInput(input: unknown): {
     return { questionCount: obj.questions.length, primaryQuestion };
   }
 
-  const single = readFirstNonEmptyString(obj, ["question", "prompt", "header", "title"]);
+  const single = readFirstNonEmptyString(obj, QUESTION_TEXT_KEYS);
   if (single) {
     return { questionCount: 1, primaryQuestion: single };
   }

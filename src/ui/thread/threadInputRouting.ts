@@ -44,8 +44,8 @@ export type FindInThreadKeyAction =
 
 /**
  * Isolates keypresses while the Find-in-Thread bar (`Ctrl+F`) is open so printable
- * and navigation keys target the search `<TextInput>` instead of falling through to
- * `NORMAL`-mode Thread Surface bindings.
+ * and navigation Chords target the search `<TextInput>` instead of falling through to
+ * `NORMAL`-mode Thread Surface Keybinding Rules.
  */
 export function routeFindInThreadKey(
   findOpen: boolean,
@@ -61,44 +61,45 @@ export function routeFindInThreadKey(
 export type AskQuestionKeyAction =
   | {
       readonly kind: "select_option";
+      readonly questionIndex: number;
       readonly optionIndex: number;
       readonly nextStep: number;
     }
   | { readonly kind: "step"; readonly nextStep: number }
+  | { readonly kind: "scroll"; readonly direction: "down" | "up" | "bottom" }
   | { readonly kind: "submit" }
   | { readonly kind: "dismiss" }
   | { readonly kind: "consume" };
 
 /**
  * Pure keyboard router for active resumable `ask_question` prompts on the Thread Surface.
- * Handles 1..9 option selection, multi-question navigation, Enter submission, Esc/d dismissal,
- * and consumes bare keys that would otherwise leak into the composer or fold timeline blocks.
+ * Handles 1..9 option selection, multi-question navigation, transcript scrolling, Enter
+ * submission, Esc/d dismissal, and consumes bare Chords that would otherwise leak into
+ * the composer or fold timeline blocks.
  */
 export function routeAskQuestionKey(input: {
   readonly request: ThreadPendingUserInput | null;
   readonly step: number;
   readonly key: ThreadInputKey;
-  readonly hasLiveApproval?: boolean | undefined;
 }): AskQuestionKeyAction | null {
   const { request, key } = input;
   if (!request || !canRespondToUserInput(request)) return null;
 
   const noModifiers = !key.ctrl && !key.option && !key.meta && !key.super;
-  const noCtrlMetaSuper = !key.ctrl && !key.meta && !key.super;
   const questions = request.questions;
   const maxStep = Math.max(0, questions.length - 1);
   const clampedStep = Math.max(0, Math.min(input.step, maxStep));
   const currentQuestion = questions[clampedStep];
 
-  // 1..9 quick option selection (bare or Alt/Option+1..9)
-  if (noCtrlMetaSuper && !key.shift && /^[1-9]$/.test(key.name)) {
+  // 1..9 quick option selection (bare digits only; Alt+1..9 is globally bound to thread.jump)
+  if (noModifiers && !key.shift && /^[1-9]$/.test(key.name)) {
     const optionIndex = Number(key.name) - 1;
     if (currentQuestion && optionIndex < currentQuestion.options.length) {
       const nextStep =
         !currentQuestion.multiSelect && clampedStep + 1 < questions.length
           ? clampedStep + 1
           : clampedStep;
-      return { kind: "select_option", optionIndex, nextStep };
+      return { kind: "select_option", questionIndex: clampedStep, optionIndex, nextStep };
     }
     return { kind: "consume" };
   }
@@ -130,43 +131,22 @@ export function routeAskQuestionKey(input: {
     return { kind: "dismiss" };
   }
 
-  // Allow live approval shortcuts when an approval is also active
-  if (
-    input.hasLiveApproval &&
-    noModifiers &&
-    !key.shift &&
-    (key.name === "y" || key.name === "a" || key.name === "n" || key.name === "c")
-  ) {
-    return null;
+  // Explicit vertical transcript scrolling so users can inspect context above the question
+  // without leaking Up/Down into composer prompt history or trigger menus.
+  if (noModifiers && !key.shift && (key.name === "j" || key.name === "down")) {
+    return { kind: "scroll", direction: "down" };
+  }
+  if (noModifiers && !key.shift && (key.name === "k" || key.name === "up")) {
+    return { kind: "scroll", direction: "up" };
+  }
+  if (noModifiers && key.shift === true && key.name === "g") {
+    return { kind: "scroll", direction: "bottom" };
   }
 
-  // Allow vertical transcript scrolling so users can inspect context above the question
-  if (
-    noModifiers &&
-    ((!key.shift &&
-      (key.name === "j" || key.name === "k" || key.name === "up" || key.name === "down")) ||
-      (key.shift === true && key.name === "g"))
-  ) {
-    return null;
-  }
-
-  // Swallow other bare keys so they cannot enter INSERT mode or fold/act on timeline blocks
+  // Swallow other bare Chords so they cannot enter INSERT mode or fold/act on timeline blocks
   if (noModifiers) {
     return { kind: "consume" };
   }
 
   return null;
-}
-
-/**
- * Returns a trimmed option description only when it adds information beyond the option label.
- */
-export function formatUserInputOptionDescription(option: {
-  readonly label: string;
-  readonly description?: string | null | undefined;
-}): string | null {
-  const desc = option.description?.trim() ?? "";
-  if (desc.length === 0) return null;
-  if (desc.toLowerCase() === option.label.trim().toLowerCase()) return null;
-  return desc;
 }

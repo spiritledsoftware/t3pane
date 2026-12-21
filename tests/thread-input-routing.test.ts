@@ -14,9 +14,9 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { Atom } from "effect/reactivity";
+import { formatUserInputOptionDescription } from "../src/state/threadRequests.ts";
 import { UNICODE_ICONS } from "../src/ui/theme/icons.ts";
 import {
-  formatUserInputOptionDescription,
   resolveThreadModePill,
   routeAskQuestionKey,
   routeFindInThreadKey,
@@ -70,7 +70,7 @@ describe("routeFindInThreadKey", () => {
     expect(routeFindInThreadKey(true, { name: "escape" })).toEqual({ kind: "close" });
   });
 
-  test("routes printable, navigation, and Enter keys to the search input without leaking to NORMAL bindings", () => {
+  test("routes printable, navigation, and Enter Chords to the search input without leaking to NORMAL Keybinding Rules", () => {
     for (const key of [
       { name: "r" },
       { name: "a" },
@@ -176,21 +176,19 @@ describe("routeAskQuestionKey", () => {
     ).toBeNull();
   });
 
-  test("selects 1..9 options, auto-advances single-select, and stays on multi-select", () => {
+  test("selects bare 1..9 options, auto-advances single-select, stays on multi-select, and leaves Option+1..9 unmodified", () => {
     expect(routeAskQuestionKey({ request: multiReq, step: 0, key: { name: "2" } })).toEqual({
       kind: "select_option",
+      questionIndex: 0,
       optionIndex: 1,
       nextStep: 1,
     });
     expect(
       routeAskQuestionKey({ request: multiReq, step: 0, key: { name: "1", option: true } }),
-    ).toEqual({
-      kind: "select_option",
-      optionIndex: 0,
-      nextStep: 1,
-    });
+    ).toBeNull();
     expect(routeAskQuestionKey({ request: multiReq, step: 1, key: { name: "1" } })).toEqual({
       kind: "select_option",
+      questionIndex: 1,
       optionIndex: 0,
       nextStep: 1,
     });
@@ -244,24 +242,34 @@ describe("routeAskQuestionKey", () => {
     });
   });
 
-  test("consumes bare keys that would leak into composer or fold timeline blocks", () => {
-    for (const name of ["i", "a", "r", "u", "o", "w", "[", "]", "z"]) {
+  test("routes transcript scroll explicitly and consumes bare Chords that would leak into composer or fold timeline blocks", () => {
+    for (const name of ["i", "a", "r", "u", "o", "w", "[", "]", "z", "g", "space"]) {
       expect(routeAskQuestionKey({ request: multiReq, step: 0, key: { name } })).toEqual({
         kind: "consume",
       });
     }
-    // Transcript scroll remains available
-    expect(routeAskQuestionKey({ request: multiReq, step: 0, key: { name: "j" } })).toBeNull();
-    expect(routeAskQuestionKey({ request: multiReq, step: 0, key: { name: "k" } })).toBeNull();
-    // Live approval shortcuts still pass through when an approval is also active
+    expect(routeAskQuestionKey({ request: multiReq, step: 0, key: { name: "j" } })).toEqual({
+      kind: "scroll",
+      direction: "down",
+    });
+    expect(routeAskQuestionKey({ request: multiReq, step: 0, key: { name: "down" } })).toEqual({
+      kind: "scroll",
+      direction: "down",
+    });
+    expect(routeAskQuestionKey({ request: multiReq, step: 0, key: { name: "k" } })).toEqual({
+      kind: "scroll",
+      direction: "up",
+    });
+    expect(routeAskQuestionKey({ request: multiReq, step: 0, key: { name: "up" } })).toEqual({
+      kind: "scroll",
+      direction: "up",
+    });
     expect(
-      routeAskQuestionKey({
-        request: multiReq,
-        step: 0,
-        key: { name: "y" },
-        hasLiveApproval: true,
-      }),
-    ).toBeNull();
+      routeAskQuestionKey({ request: multiReq, step: 0, key: { name: "g", shift: true } }),
+    ).toEqual({
+      kind: "scroll",
+      direction: "bottom",
+    });
   });
 });
 
@@ -295,17 +303,23 @@ describe("ask_question work-item summary", () => {
       ...overrides,
     }) as unknown as Extract<OrchestrationV2TurnItem, { readonly type: "dynamic_tool" }>;
 
-  test("recognizes ask_question tool name variants", () => {
+  test("recognizes bare and namespaced/prefixed ask_question tool name variants", () => {
     expect(isAskQuestionToolName("ask_question")).toBe(true);
     expect(isAskQuestionToolName("AskUserQuestion")).toBe(true);
     expect(isAskQuestionToolName("request_user_input")).toBe(true);
     expect(isAskQuestionToolName("request_user_input_async")).toBe(true);
+    expect(isAskQuestionToolName("default_api:ask_question")).toBe(true);
+    expect(isAskQuestionToolName("t3.ask_question")).toBe(true);
+    expect(isAskQuestionToolName("mcp__t3__ask_question")).toBe(true);
+    expect(isAskQuestionToolName("acp/request_user_input")).toBe(true);
+    expect(isAskQuestionToolName("my_ask_question_helper")).toBe(false);
     expect(isAskQuestionToolName("read_file")).toBe(false);
   });
 
   test("summarizes single-question and multi-question payloads without raw JSON", () => {
     const pendingSingle = summarizeWorkItem(
       mkDynamicTool({
+        toolName: "default_api:ask_question",
         status: "running",
         input: {
           questions: [
@@ -361,7 +375,7 @@ describe("ask_question work-item summary", () => {
 });
 
 describe("ThreadSurface Find-in-Thread and ask_question keyboard integration", () => {
-  test("Find-in-Thread isolates NORMAL-mode keys (r, a, i, j, k, y, u, o, Enter) and closes on Esc", async () => {
+  test("Find-in-Thread isolates NORMAL-mode Chords (r, a, i, j, k, y, u, o, Enter) and closes on Esc", async () => {
     const envId = EnvironmentId.make("env-local");
     const projectId = ProjectId.make("proj-1");
     const threadId = ThreadId.make("thread-find");
@@ -467,7 +481,7 @@ describe("ThreadSurface Find-in-Thread and ask_question keyboard integration", (
       surface.emitKey({ name: "f", ctrl: true });
       await surface.waitForText("· Esc");
 
-      // Type keys that would trigger NORMAL mode bindings (r=quote, a/i=INSERT, j/k=step, y=yank, u=undo, o=open, Enter=fold)
+      // Type Chords that would trigger NORMAL mode Keybinding Rules (r, a, i, j, k, y, u, o, Enter)
       for (const ch of "raijkyuo") {
         surface.emitKey({ name: ch, sequence: ch, raw: ch });
       }
@@ -489,10 +503,11 @@ describe("ThreadSurface Find-in-Thread and ask_question keyboard integration", (
     }
   });
 
-  test("ask_question shows INPUT mode badge, omits duplicate option descriptions, and supports full keyboard select/step/submit", async () => {
+  test("ask_question shows INPUT badge, omits duplicate descriptions, blocks history/fold/global-prefix leaks, and supports full keyboard submit/dismiss", async () => {
     const envId = EnvironmentId.make("env-local");
     const projectId = ProjectId.make("proj-1");
     const threadId = ThreadId.make("thread-ask");
+    const runId = RunId.make("run-ask");
     const now = DateTime.makeUnsafe("2026-12-21T12:00:00.000Z");
 
     const submitted: Array<unknown> = [];
@@ -505,17 +520,40 @@ describe("ThreadSurface Find-in-Thread and ask_question keyboard integration", (
       runtimeMode: "approval-required",
       interactionMode: "default",
       branch: "main",
-      latestRunId: null,
-      latestRunRequestedAt: null,
-      latestRunStartedAt: null,
-      latestRunCompletedAt: null,
+      latestRunId: runId,
+      latestRunRequestedAt: now,
+      latestRunStartedAt: now,
+      latestRunCompletedAt: now,
       latestUserMessageAt: now,
-      itemCount: 0,
-      visibleItemCount: 0,
+      itemCount: 1,
+      visibleItemCount: 1,
       createdAt: now,
       updatedAt: now,
       lastVisitedAt: now,
     });
+
+    const projection = {
+      thread: threadShell,
+      runs: [],
+      providerThreads: [],
+      providerSessions: [],
+      subagents: [],
+      visibleTurnItems: [
+        {
+          sourceThreadId: threadId,
+          item: {
+            id: "cmd-1",
+            runId,
+            type: "command_execution",
+            input: "echo hidden-work-group-command",
+            output: "hidden-work-group-output",
+            status: "completed",
+            createdAt: now,
+            updatedAt: now,
+          },
+        },
+      ],
+    };
 
     const pending: PendingThreadRequests = {
       approvals: [],
@@ -561,6 +599,8 @@ describe("ThreadSurface Find-in-Thread and ask_question keyboard integration", (
         },
       ],
       threadDetails: {
+        threadAtom: () => Atom.make(projection),
+        isolatedTimelineVisibleTurnItemsAtom: () => Atom.make(projection.visibleTurnItems),
         pendingRequestsAtom: () => Atom.make<PendingThreadRequests | null>(pending),
       },
       threadCommands: {
@@ -577,6 +617,7 @@ describe("ThreadSurface Find-in-Thread and ask_question keyboard integration", (
       runtime,
       configureAppState: (appState) => {
         appState.selectThread(envId, threadId);
+        appState.pushPromptHistory("previous prompt from history");
       },
     });
 
@@ -599,11 +640,22 @@ describe("ThreadSurface Find-in-Thread and ask_question keyboard integration", (
       // Duplicate description "Fast — Fast" is omitted, distinct description is kept
       expect(initialScreen).not.toContain("— Fast");
       expect(initialScreen).toContain("— Default tradeoff");
+      // Work-group starts collapsed (command text is hidden)
+      expect(initialScreen).toContain("1 step");
+      expect(initialScreen).not.toContain("hidden-work-group-command");
+
+      // Up/Down must not recall composer prompt history, and g / Space must not hijack ask_question
+      surface.emitKey({ name: "up" });
+      surface.emitKey({ name: "down" });
+      surface.emitKey({ name: "g", sequence: "g", raw: "g" });
+      surface.emitKey({ name: "space", sequence: " ", raw: " " });
+      expect(h.appState.getDraftText(threadId)).toBe("");
+      expect(h.appState.overlay().kind).toBe("none");
 
       // Select option 1 on question 1 -> auto-advances to question 2 without leaking into composer
       surface.emitKey({ name: "1", sequence: "1", raw: "1" });
       await surface.waitForText("Choose a scope");
-      expect(h.appState.getDraftText(`${envId}:${threadId}`)).toBe("");
+      expect(h.appState.getDraftText(threadId)).toBe("");
 
       // Navigate back and forward via keyboard
       surface.emitKey({ name: "left" });
@@ -611,7 +663,7 @@ describe("ThreadSurface Find-in-Thread and ask_question keyboard integration", (
       surface.emitKey({ name: "right" });
       await surface.waitForText("Choose a scope");
 
-      // Select option 2 on question 2 and submit with Enter
+      // Select option 2 on question 2 and submit with Enter (must not fold/unfold work-group)
       surface.emitKey({ name: "2", sequence: "2", raw: "2" });
       surface.emitKey({ name: "return", sequence: "\r", raw: "\r" });
 
@@ -628,12 +680,15 @@ describe("ThreadSurface Find-in-Thread and ask_question keyboard integration", (
           },
         },
       });
-      expect(h.appState.getDraftText(`${envId}:${threadId}`)).toBe("");
+      expect(h.appState.getDraftText(threadId)).toBe("");
+      expect(surface.getScreen()).not.toContain("hidden-work-group-command");
 
-      // Esc dismisses from keyboard
+      // Esc dismisses from keyboard without leaking into composer or toggling folds
       surface.emitKey({ name: "escape" });
       await surface.waitForText("Question dismissed");
       expect(dismissed.length).toBe(1);
+      expect(h.appState.getDraftText(threadId)).toBe("");
+      expect(surface.getScreen()).not.toContain("hidden-work-group-command");
     } finally {
       await h.cleanup();
     }
