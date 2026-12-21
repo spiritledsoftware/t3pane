@@ -1,5 +1,11 @@
 # t3pane
 
+## 0.4.1
+
+### Patch Changes
+
+- [#74](https://github.com/spiritledsoftware/t3pane/pull/74) [`4d67b09`](https://github.com/spiritledsoftware/t3pane/commit/4d67b097cdd3d8a5391d8b047654a1d27567c10d) Thanks [@ian-pascoe](https://github.com/ian-pascoe)! - Extract themed `TextInput` primitive in `Primitives.tsx` and migrate all surface inputs to prevent light-theme focused and placeholder contrast regressions.
+
 ## 0.4.0
 
 ### Minor Changes
