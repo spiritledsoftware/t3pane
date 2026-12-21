@@ -940,3 +940,105 @@ export function computeWhichKeyAnchor(input: WhichKeyAnchorInput): WhichKeyAncho
     width: Math.max(1, w - left - right),
   };
 }
+
+export interface ConnectionsHeaderLayout {
+  readonly title: string;
+  readonly showSubtitle: boolean;
+  readonly compactTabs: boolean;
+  readonly shortTabLabels: boolean;
+}
+
+export function computeConnectionsHeaderLayout(paneWidth: number): ConnectionsHeaderLayout {
+  const w = Math.max(20, Math.floor(paneWidth));
+  return {
+    title: w < 78 ? "Connections" : "Connections & Peer Links",
+    showSubtitle: w >= 96,
+    compactTabs: w < 78,
+    shortTabLabels: w < 64,
+  };
+}
+
+export interface SettingsPaneLayout {
+  readonly navWidth: number;
+  readonly navInnerWidth: number;
+  readonly contentWidth: number;
+  readonly contentInnerWidth: number;
+  readonly showThemeId: boolean;
+  readonly showKeybindingsLeaderInline: boolean;
+}
+
+export function computeSettingsLayout(paneWidth: number): SettingsPaneLayout {
+  const w = Math.max(20, Math.floor(paneWidth));
+  // 28 cols leaves 25 inner chars (border + 1ch left/right padding = 3),
+  // enough to render the longest section ("▸ ⇄ Connections & Access", 24 chars) cleanly.
+  const navWidth = w >= 72 ? 28 : w >= 56 ? 22 : 18;
+  const navInnerWidth = Math.max(8, navWidth - 3);
+  const contentWidth = Math.max(16, w - navWidth);
+  const contentInnerWidth = Math.max(12, contentWidth - 4);
+
+  return {
+    navWidth,
+    navInnerWidth,
+    contentWidth,
+    contentInnerWidth,
+    showThemeId: contentInnerWidth >= 46,
+    showKeybindingsLeaderInline: contentInnerWidth >= 60,
+  };
+}
+
+/**
+ * Computes a fixed label column width for Settings → Appearance & Themes so
+ * theme color swatches align into a single vertical column regardless of label length.
+ */
+export function computeThemeSwatchLabelWidth(
+  labels: ReadonlyArray<string>,
+  contentInnerWidth: number,
+  showThemeId: boolean,
+): number {
+  const longest = labels.reduce((max, label) => Math.max(max, label.length), 12);
+  // Reserve: 4ch prefix ("▸ ● "), 1ch gap, 8ch swatches ("██ ██ ██"), 1ch trailing gap,
+  // plus 18ch for theme id column when visible.
+  const reserved = 4 + 1 + 8 + 1 + (showThemeId ? 18 : 0);
+  const maxAllowed = Math.max(10, Math.floor(contentInnerWidth) - reserved);
+  return Math.min(longest, maxAllowed);
+}
+
+/**
+ * Truncates (with ellipsis) or right-pads a label to an exact character width
+ * for crisp columnar alignment in monospace terminal grids.
+ */
+export function formatFixedWidthLabel(label: string, width: number): string {
+  const target = Math.max(1, Math.floor(width));
+  if (label.length > target) {
+    return target === 1 ? label.slice(0, 1) : `${label.slice(0, target - 1)}…`;
+  }
+  return label.padEnd(target, " ");
+}
+
+/**
+ * Formats a Key Sequence label cleanly without `[bracket]` pill chrome.
+ */
+export function formatKeySequenceLabel(key: string | null): string {
+  if (!key || key.trim().length === 0) return "unbound";
+  return key.trim();
+}
+
+export interface KeybindingRowLayout {
+  readonly labelMaxChars: number;
+  readonly showOriginBadge: boolean;
+}
+
+export function computeKeybindingRowLayout(input: {
+  readonly contentInnerWidth: number;
+  readonly keyText: string;
+  readonly originBadge: string | null;
+}): KeybindingRowLayout {
+  const inner = Math.max(12, Math.floor(input.contentInnerWidth));
+  const badgeLen = input.originBadge ? input.originBadge.length : 0;
+  const showOriginBadge =
+    badgeLen > 0 && inner >= input.keyText.length + badgeLen + 18;
+  const rightWidth = input.keyText.length + (showOriginBadge ? badgeLen + 1 : 0);
+  // Reserve 2ch cursor prefix + 2ch gap between label and key column + 2ch row padding/border slack
+  const labelMaxChars = Math.max(8, inner - rightWidth - 6);
+  return { labelMaxChars, showOriginBadge };
+}

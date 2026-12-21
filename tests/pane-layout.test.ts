@@ -1,10 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import {
+  computeConnectionsHeaderLayout,
   computeDiffPaneLayout,
   computeFilesPaneLayout,
   computeJumpToLatestBottomOffset,
+  computeKeybindingRowLayout,
+  computeSettingsLayout,
   computeSinglePaneFocusRegions,
   computeSinglePaneLayout,
+  computeThemeSwatchLabelWidth,
   computeThreadHeaderLayout,
   computeThreadStatuslineLayout,
   computeToastMaxCardWidth,
@@ -16,6 +20,8 @@ import {
   computeWorktreeDrawerLayout,
   displayWidth,
   fitKeyHints,
+  formatFixedWidthLabel,
+  formatKeySequenceLabel,
   formatToastMessage,
 } from "../src/ui/paneLayout.ts";
 
@@ -742,5 +748,99 @@ describe("computeWhichKeyAnchor", () => {
       expect(anchor.left).toBe(layout.sidebarWidth + layout.mainWidth + 2);
       expect(anchor.right).toBe(2);
     }
+  });
+});
+
+describe("Connections and Settings layout helpers", () => {
+  test("computeConnectionsHeaderLayout compacts title, subtitle, and tab labels on narrow panes", () => {
+    const narrow = computeConnectionsHeaderLayout(56);
+    expect(narrow.title).toBe("Connections");
+    expect(narrow.showSubtitle).toBe(false);
+    expect(narrow.compactTabs).toBe(true);
+    expect(narrow.shortTabLabels).toBe(true);
+
+    const medium = computeConnectionsHeaderLayout(80);
+    expect(medium.title).toBe("Connections & Peer Links");
+    expect(medium.showSubtitle).toBe(false);
+    expect(medium.compactTabs).toBe(false);
+    expect(medium.shortTabLabels).toBe(false);
+
+    const wide = computeConnectionsHeaderLayout(104);
+    expect(wide.title).toBe("Connections & Peer Links");
+    expect(wide.showSubtitle).toBe(true);
+    expect(wide.compactTabs).toBe(false);
+    expect(wide.shortTabLabels).toBe(false);
+  });
+
+  test("computeSettingsLayout gives left nav enough width for all section names at standard widths", () => {
+    // Longest section: "▸ ⇄ Connections & Access" = 24 chars
+    const w80 = computeSettingsLayout(80);
+    expect(w80.navWidth).toBe(28);
+    expect(w80.navInnerWidth).toBeGreaterThanOrEqual(24);
+    expect(w80.contentWidth).toBe(52);
+
+    const w110 = computeSettingsLayout(110);
+    expect(w110.navWidth).toBe(28);
+    expect(w110.navInnerWidth).toBeGreaterThanOrEqual(24);
+    expect(w110.showThemeId).toBe(true);
+    expect(w110.showKeybindingsLeaderInline).toBe(true);
+
+    const w58 = computeSettingsLayout(58);
+    expect(w58.navWidth).toBe(22);
+    expect(w58.navInnerWidth).toBe(19);
+    expect(w58.showThemeId).toBe(false);
+
+    const w48 = computeSettingsLayout(48);
+    expect(w48.navWidth).toBe(18);
+    expect(w48.navInnerWidth).toBe(15);
+  });
+
+  test("computeThemeSwatchLabelWidth and formatFixedWidthLabel align swatches to a single column", () => {
+    const labels = ["T3 Code", "Nord", "Catppuccin Mocha", "Tokyo Night"];
+    const width = computeThemeSwatchLabelWidth(labels, 76, true);
+    expect(width).toBe("Catppuccin Mocha".length);
+
+    const formatted = labels.map((l) => formatFixedWidthLabel(l, width));
+    for (const f of formatted) {
+      expect(f.length).toBe(width);
+    }
+
+    // Narrow pane clamps cleanly and truncates with ellipsis while preserving equal column width
+    const narrowWidth = computeThemeSwatchLabelWidth(labels, 26, false);
+    const narrowFormatted = labels.map((l) => formatFixedWidthLabel(l, narrowWidth));
+    for (const f of narrowFormatted) {
+      expect(f.length).toBe(narrowWidth);
+    }
+    expect(narrowFormatted[2]).toEndWith("…");
+  });
+
+  test("formatKeySequenceLabel strips bracket chrome and computeKeybindingRowLayout fits labels cleanly", () => {
+    expect(formatKeySequenceLabel("<leader> /")).toBe("<leader> /");
+    expect(formatKeySequenceLabel("  ctrl+k  ")).toBe("ctrl+k");
+    expect(formatKeySequenceLabel(null)).toBe("unbound");
+    expect(formatKeySequenceLabel("")).toBe("unbound");
+
+    const wideRow = computeKeybindingRowLayout({
+      contentInnerWidth: 74,
+      keyText: "<leader> /",
+      originBadge: null,
+    });
+    expect(wideRow.labelMaxChars).toBeGreaterThanOrEqual("Search Project Contents".length);
+    expect(wideRow.showOriginBadge).toBe(false);
+
+    const customWide = computeKeybindingRowLayout({
+      contentInnerWidth: 74,
+      keyText: "<leader> /",
+      originBadge: "custom",
+    });
+    expect(customWide.showOriginBadge).toBe(true);
+
+    const narrowRow = computeKeybindingRowLayout({
+      contentInnerWidth: 28,
+      keyText: "<leader> /",
+      originBadge: "custom",
+    });
+    expect(narrowRow.labelMaxChars).toBeGreaterThanOrEqual(8);
+    expect(narrowRow.labelMaxChars).toBeLessThan(28);
   });
 });
