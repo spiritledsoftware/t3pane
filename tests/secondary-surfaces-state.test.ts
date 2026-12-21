@@ -256,6 +256,7 @@ describe("Workflows state adapter", () => {
       message: "Loading workflow definitions…",
       hint: null,
       tone: "muted",
+      icon: null,
     });
 
     const disabled = deriveWorkflowDefinitionsEmptyState({
@@ -264,6 +265,7 @@ describe("Workflows state adapter", () => {
       workflowsEnabled: false,
     });
     expect(disabled?.tone).toBe("warning");
+    expect(disabled?.icon).toBe("warning");
     expect(disabled?.message).toContain("No workflow definitions");
     expect(disabled?.hint).toContain("Settings");
     expect(disabled?.hint).toContain("g s");
@@ -274,6 +276,7 @@ describe("Workflows state adapter", () => {
       workflowsEnabled: true,
     });
     expect(enabledEmpty?.tone).toBe("muted");
+    expect(enabledEmpty?.icon).toBeNull();
     expect(enabledEmpty?.message).toContain("No workflow definitions");
     expect(enabledEmpty?.hint).toBeTruthy();
   });

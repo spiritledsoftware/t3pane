@@ -1,4 +1,10 @@
 import type { IssueInvolvement, IssueListState } from "@t3tools/contracts";
+import {
+  cycleFilterOption,
+  resolveSurfaceFilterKeyAction,
+  type SurfaceFilterKeyAction,
+  type SurfaceFilterKeyEvent,
+} from "./secondarySurfaces.ts";
 
 // ---------------------------------------------------------------------------
 // Diffs surface helpers
@@ -156,38 +162,22 @@ export const ISSUE_INVOLVEMENT_FILTER_ORDER: ReadonlyArray<IssueInvolvement> = [
   "authored",
 ];
 
-function cycleFilterOption<T>(options: ReadonlyArray<T>, current: T, delta: 1 | -1): T {
-  const idx = options.indexOf(current);
-  const base = idx >= 0 ? idx : 0;
-  return options[(base + delta + options.length) % options.length]!;
+export function cycleIssueStateFilter(current: IssueListState): IssueListState {
+  return cycleFilterOption(ISSUE_STATE_FILTER_ORDER, current);
 }
 
-export function cycleIssueStateFilter(
-  current: IssueListState,
-  delta: 1 | -1 = 1,
-): IssueListState {
-  return cycleFilterOption(ISSUE_STATE_FILTER_ORDER, current, delta);
+export function cycleIssueInvolvementFilter(current: IssueInvolvement): IssueInvolvement {
+  return cycleFilterOption(ISSUE_INVOLVEMENT_FILTER_ORDER, current);
 }
 
-export function cycleIssueInvolvementFilter(
-  current: IssueInvolvement,
-  delta: 1 | -1 = 1,
-): IssueInvolvement {
-  return cycleFilterOption(ISSUE_INVOLVEMENT_FILTER_ORDER, current, delta);
+export function resolveIssueFilterKeyAction(key: SurfaceFilterKeyEvent): SurfaceFilterKeyAction {
+  return resolveSurfaceFilterKeyAction(key);
 }
 
-export function resolveIssueFilterKeyAction(key: {
-  readonly name: string;
-  readonly ctrl?: boolean;
-  readonly option?: boolean;
-  readonly meta?: boolean;
-  readonly super?: boolean;
-  readonly shift?: boolean;
-}): "cycle-state" | "cycle-involvement" | null {
-  if (key.ctrl || key.option || key.meta || key.super || key.shift) return null;
-  if (key.name === "f") return "cycle-state";
-  if (key.name === "w") return "cycle-involvement";
-  return null;
+function truncateSegment(text: string, maxWidth: number): string {
+  if (text.length <= maxWidth) return text;
+  if (maxWidth <= 1) return "…";
+  return `${text.slice(0, maxWidth - 1).trimEnd()}…`;
 }
 
 function compactScopeForWidth(scope: string, maxWidth: number): string {
@@ -197,15 +187,16 @@ function compactScopeForWidth(scope: string, maxWidth: number): string {
   if (slashIdx > 0 && slashIdx < scope.length - 1) {
     const repo = scope.slice(slashIdx + 1);
     const owner = scope.slice(0, slashIdx);
-    // Preserve the repository segment when shortening `owner/repo` so multi-repo
-    // lists under the same organization remain distinguishable.
+    // Always prioritize the repository segment when shortening `owner/repo` so
+    // multi-repo lists under the same organization remain distinguishable.
     if (repo.length + 2 <= maxWidth) {
       const ownerPrefixLen = maxWidth - repo.length - 2; // 2 chars for "…/"
       return `${owner.slice(0, ownerPrefixLen)}…/${repo}`;
     }
     if (repo.length <= maxWidth) return repo;
+    return truncateSegment(repo, maxWidth);
   }
-  return `${scope.slice(0, maxWidth - 1)}…`;
+  return truncateSegment(scope, maxWidth);
 }
 
 export function formatIssueRowMeta(
@@ -228,42 +219,45 @@ export function formatIssueRowMeta(
 
   const budget = Math.max(1, Math.floor(maxWidth));
   if (scope.length > 0 && suffixParts.length > 0) {
-    const suffix = ` · ${suffixParts.join(" · ")}`;
-    const scopeBudget = budget - suffix.length;
+    const fullSuffix = ` · ${suffixParts.join(" · ")}`;
+    const scopeBudget = budget - fullSuffix.length;
     if (scopeBudget >= 6) {
-      return `${compactScopeForWidth(scope, scopeBudget)}${suffix}`;
+      return `${compactScopeForWidth(scope, scopeBudget)}${fullSuffix}`;
+    }
+
+    // Tight pane width: allocate a compact budget across scope, tracker, and state
+    // so every multi-repo row retains its repo name alongside tracker and state.
+    const sepLen = 3 * suffixParts.length; // " · " per suffix part
+    const avail = budget - sepLen;
+    if (suffixParts.length === 2 && avail >= 9) {
+      let trackerLen = Math.min(tracker.length, Math.max(3, Math.floor(avail * 0.28)));
+      let stateLen = Math.min(stateName.length, Math.max(3, Math.floor(avail * 0.28)));
+      const scopeLen = avail - trackerLen - stateLen;
+      const compactedScope = compactScopeForWidth(scope, scopeLen);
+      let spare = scopeLen - compactedScope.length;
+      if (spare > 0 && stateLen < stateName.length) {
+        const add = Math.min(spare, stateName.length - stateLen);
+        stateLen += add;
+        spare -= add;
+      }
+      if (spare > 0 && trackerLen < tracker.length) {
+        const add = Math.min(spare, tracker.length - trackerLen);
+        trackerLen += add;
+      }
+      return `${compactedScope} · ${truncateSegment(tracker, trackerLen)} · ${truncateSegment(stateName, stateLen)}`;
+    }
+    if (suffixParts.length === 1 && avail >= 6) {
+      const only = suffixParts[0]!;
+      let suffixLen = Math.min(only.length, Math.max(3, Math.floor(avail * 0.4)));
+      const scopeLen = avail - suffixLen;
+      const compactedScope = compactScopeForWidth(scope, scopeLen);
+      const spare = scopeLen - compactedScope.length;
+      if (spare > 0 && suffixLen < only.length) {
+        suffixLen += Math.min(spare, only.length - suffixLen);
+      }
+      return `${compactedScope} · ${truncateSegment(only, suffixLen)}`;
     }
   }
 
-  return budget <= 1 ? "…" : `${full.slice(0, budget - 1)}…`;
-}
-
-export interface IssueDetailHeaderLayout {
-  readonly stacked: boolean;
-  readonly actionsGap: 1 | 2;
-  readonly titleMaxChars: number;
-}
-
-/**
- * Computes the Issues detail header layout so `t Thread`, `c Comment`, and `o open`
- * stay visible without clipping at standard and narrow pane widths.
- */
-export function computeIssueDetailHeaderLayout(detailWidth: number): IssueDetailHeaderLayout {
-  const w = Math.max(1, Math.floor(detailWidth));
-  if (w < 46) {
-    return {
-      stacked: true,
-      actionsGap: 1,
-      titleMaxChars: Math.max(12, w - 2),
-    };
-  }
-  // Action widths: "t Thread" (8) + "c Comment" (9) + "o open" (6) = 23 chars
-  // Plus 2 gaps between 3 actions, 2 chars horizontal padding, and 1 char gap between title & actions.
-  const actionsGap: 1 | 2 = w < 54 ? 1 : 2;
-  const reservedForActions = 23 + actionsGap * 2 + 3;
-  return {
-    stacked: false,
-    actionsGap,
-    titleMaxChars: Math.max(12, w - reservedForActions),
-  };
+  return truncateSegment(full, budget);
 }

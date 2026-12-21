@@ -52,7 +52,7 @@ export function WorkflowsSurface(props: {
 
   const definitionsEmptyState = createMemo(() =>
     deriveWorkflowDefinitionsEmptyState({
-      loaded: snapshot() !== null,
+      loaded: workflowsRes()._tag !== "Initial",
       workflowCount: snapshot()?.workflows.length ?? 0,
       workflowsEnabled: workflowsEnabled(),
     }),
@@ -65,28 +65,21 @@ export function WorkflowsSurface(props: {
   useKeyboard((key) => {
     if (key.defaultPrevented || ui.pendingChords().length > 0) return;
     if (!isFocused() || ui.appState.overlay().kind !== "none") return;
-    const noModifiers = !key.ctrl && !key.option && !key.meta && !key.super;
-    if (!noModifiers) return;
     const list = nodes();
-    if (key.name === "down" || (!key.shift && key.name === "j")) {
-      key.preventDefault();
+    if (key.name === "down" || key.name === "j") {
       if (list.length > 0) setSelectedIdx((i) => Math.min(list.length - 1, i + 1));
-    } else if (key.name === "up" || (!key.shift && key.name === "k")) {
-      key.preventDefault();
+    } else if (key.name === "up" || key.name === "k") {
       setSelectedIdx((i) => Math.max(0, i - 1));
     } else if (key.name === "1") {
-      key.preventDefault();
       setViewMode("all");
       setSelectedIdx(0);
     } else if (key.name === "2") {
-      key.preventDefault();
       setViewMode("needs-you");
       setSelectedIdx(0);
     } else if (key.name === "return") {
       const node = selectedNode();
       const target = node ? resolveWorkflowLinkedThread(node, envId()) : null;
       if (target) {
-        key.preventDefault();
         ui.appState.selectThread(target.environmentId, target.threadId);
         void ui.surfaceManager.openSurface("thread");
       }
@@ -190,7 +183,9 @@ export function WorkflowsSurface(props: {
                         <RailBlock
                           railColor={empty().tone === "warning" ? c().warning : c().border}
                         >
-                          <text fg={toneColor(ui.theme(), empty().tone)}>{empty().message}</text>
+                          <text fg={toneColor(ui.theme(), empty().tone)}>
+                            {`${empty().icon ? `${ui.icons()[empty().icon!]} ` : ""}${empty().message}`}
+                          </text>
                           <Show when={empty().hint}>
                             {(hint) => <text fg={c().textMuted}>{hint()}</text>}
                           </Show>

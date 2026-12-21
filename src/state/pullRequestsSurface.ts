@@ -17,7 +17,14 @@ import {
   type ServerSettings,
 } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import type { SurfaceSemanticTone, SurfaceStatusIcon } from "./secondarySurfaces.ts";
+import {
+  cycleFilterOption,
+  resolveSurfaceFilterKeyAction,
+  type SurfaceFilterKeyAction,
+  type SurfaceFilterKeyEvent,
+  type SurfaceSemanticTone,
+  type SurfaceStatusIcon,
+} from "./secondarySurfaces.ts";
 
 // ---------------------------------------------------------------------------
 // Shared PullRequestDetail slices
@@ -427,24 +434,16 @@ export const PULL_REQUEST_INVOLVEMENT_FILTER_ORDER: ReadonlyArray<PullRequestInv
   "authored",
 ];
 
-function cycleOption<T>(options: ReadonlyArray<T>, current: T, delta: 1 | -1): T {
-  const idx = options.indexOf(current);
-  const base = idx >= 0 ? idx : 0;
-  return options[(base + delta + options.length) % options.length]!;
-}
-
 export function cyclePullRequestStateFilter(
   current: PullRequestListState,
-  delta: 1 | -1 = 1,
 ): PullRequestListState {
-  return cycleOption(PULL_REQUEST_STATE_FILTER_ORDER, current, delta);
+  return cycleFilterOption(PULL_REQUEST_STATE_FILTER_ORDER, current);
 }
 
 export function cyclePullRequestInvolvementFilter(
   current: PullRequestInvolvement,
-  delta: 1 | -1 = 1,
 ): PullRequestInvolvement {
-  return cycleOption(PULL_REQUEST_INVOLVEMENT_FILTER_ORDER, current, delta);
+  return cycleFilterOption(PULL_REQUEST_INVOLVEMENT_FILTER_ORDER, current);
 }
 
 export function formatPullRequestInvolvementLabel(involvement: PullRequestInvolvement): string {
@@ -458,22 +457,10 @@ export function formatPullRequestInvolvementLabel(involvement: PullRequestInvolv
   }
 }
 
-export interface SurfaceFilterKeyEvent {
-  readonly name: string;
-  readonly ctrl?: boolean;
-  readonly option?: boolean;
-  readonly meta?: boolean;
-  readonly super?: boolean;
-  readonly shift?: boolean;
-}
-
-export type SurfaceFilterKeyAction = "cycle-state" | "cycle-involvement" | null;
+export type { SurfaceFilterKeyAction, SurfaceFilterKeyEvent };
 
 export function resolvePullRequestFilterKeyAction(
   key: SurfaceFilterKeyEvent,
 ): SurfaceFilterKeyAction {
-  if (key.ctrl || key.option || key.meta || key.super || key.shift) return null;
-  if (key.name === "f") return "cycle-state";
-  if (key.name === "w") return "cycle-involvement";
-  return null;
+  return resolveSurfaceFilterKeyAction(key);
 }

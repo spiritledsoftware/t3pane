@@ -470,14 +470,12 @@ describe("Pull Requests Surface filter cycling", () => {
     expect(cyclePullRequestStateFilter("merged")).toBe("closed");
     expect(cyclePullRequestStateFilter("closed")).toBe("all");
     expect(cyclePullRequestStateFilter("all")).toBe("open");
-    expect(cyclePullRequestStateFilter("open", -1)).toBe("all");
   });
 
   test("cycles involvement filter across all, reviewing, and authored with display labels", () => {
     expect(cyclePullRequestInvolvementFilter("all")).toBe("reviewing");
     expect(cyclePullRequestInvolvementFilter("reviewing")).toBe("authored");
     expect(cyclePullRequestInvolvementFilter("authored")).toBe("all");
-    expect(cyclePullRequestInvolvementFilter("all", -1)).toBe("authored");
 
     expect(formatPullRequestInvolvementLabel("all")).toBe("all");
     expect(formatPullRequestInvolvementLabel("reviewing")).toBe("review");

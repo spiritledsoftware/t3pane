@@ -7,7 +7,6 @@ import {
 } from "../src/state/scheduledTasksSurface.ts";
 import { clampSelectionIndex } from "../src/state/secondarySurfaces.ts";
 import {
-  computeIssueDetailHeaderLayout,
   cycleIssueInvolvementFilter,
   cycleIssueStateFilter,
   deriveFileRowVisualState,
@@ -18,6 +17,7 @@ import {
   resolveIssueIdentity,
   resolveSelectedFilePathForCwd,
 } from "../src/state/workspaceSurfaces.ts";
+import { computeIssueDetailHeaderLayout } from "../src/ui/paneLayout.ts";
 
 describe("Scheduled Tasks state helpers", () => {
   test("displays blockedByPolicy state with warning tone and reason", () => {
@@ -266,12 +266,10 @@ describe("Issues surface helpers", () => {
     expect(cycleIssueStateFilter("open")).toBe("closed");
     expect(cycleIssueStateFilter("closed")).toBe("all");
     expect(cycleIssueStateFilter("all")).toBe("open");
-    expect(cycleIssueStateFilter("open", -1)).toBe("all");
 
     expect(cycleIssueInvolvementFilter("all")).toBe("assigned");
     expect(cycleIssueInvolvementFilter("assigned")).toBe("authored");
     expect(cycleIssueInvolvementFilter("authored")).toBe("all");
-    expect(cycleIssueInvolvementFilter("all", -1)).toBe("authored");
 
     expect(resolveIssueFilterKeyAction({ name: "f" })).toBe("cycle-state");
     expect(resolveIssueFilterKeyAction({ name: "w" })).toBe("cycle-involvement");
@@ -315,6 +313,46 @@ describe("Issues surface helpers", () => {
     expect(compact).toContain("t3pane");
     expect(compact).toContain("github");
     expect(compact).toContain("open");
+
+    // Prioritizes repo segment over org prefix when repo alone exceeds scopeBudget
+    const longRepo = formatIssueRowMeta(
+      {
+        scope: "spiritledsoftware/t3code-cloud",
+        tracker: "github",
+        state: { name: "open" },
+      },
+      26,
+    );
+    expect(longRepo.length).toBeLessThanOrEqual(26);
+    expect(longRepo).toContain("t3code-");
+    expect(longRepo).not.toContain("spirit");
+    expect(longRepo).toContain("github");
+    expect(longRepo).toContain("open");
+
+    // Tight list width (e.g. 100x30 Single-Pane listWidth - 4 = 21) retains distinct repo, tracker, and state
+    const tightA = formatIssueRowMeta(
+      {
+        scope: "spiritledsoftware/t3pane",
+        tracker: "linear",
+        state: { name: "In Progress" },
+      },
+      21,
+    );
+    const tightB = formatIssueRowMeta(
+      {
+        scope: "spiritledsoftware/t3flare",
+        tracker: "linear",
+        state: { name: "In Progress" },
+      },
+      21,
+    );
+    expect(tightA.length).toBeLessThanOrEqual(21);
+    expect(tightB.length).toBeLessThanOrEqual(21);
+    expect(tightA).not.toBe(tightB);
+    expect(tightA).toContain("t3pane");
+    expect(tightB).toContain("t3fla");
+    expect(tightA.split(" · ").length).toBe(3);
+    expect(tightB.split(" · ").length).toBe(3);
   });
 
   test("reserves enough width in Issue detail header so o open never clips", () => {

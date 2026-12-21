@@ -6,7 +6,6 @@ import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { clampSelectionIndex } from "../../state/secondarySurfaces.ts";
 import {
-  computeIssueDetailHeaderLayout,
   cycleIssueInvolvementFilter,
   cycleIssueStateFilter,
   formatIssueRowMeta,
@@ -15,7 +14,7 @@ import {
 } from "../../state/workspaceSurfaces.ts";
 import { formatRelativeTime, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { KeyHintsBar, QuietAction, SurfaceHeader, TabStrip, TextInput, ToastStack } from "../components/Primitives.tsx";
-import { computeTwoColumnLayout } from "../paneLayout.ts";
+import { computeIssueDetailHeaderLayout, computeTwoColumnLayout } from "../paneLayout.ts";
 import { usePaneWidth } from "../paneWidth.tsx";
 
 export function IssuesSurface(props: { readonly focused?: boolean; readonly standalone?: boolean }) {
@@ -193,27 +192,23 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
       return;
     }
 
-    const noModifiers = !key.ctrl && !key.option && !key.meta && !key.super;
-    if (!noModifiers) return;
-
     const list = items();
-    if (key.name === "down" || (!key.shift && key.name === "j")) {
+    if (key.name === "down" || key.name === "j") {
       key.preventDefault();
       if (list.length > 0) setSelectedIdx((i) => Math.min(list.length - 1, i + 1));
-    } else if (key.name === "up" || (!key.shift && key.name === "k")) {
+    } else if (key.name === "up" || key.name === "k") {
       key.preventDefault();
       setSelectedIdx((i) => Math.max(0, i - 1));
     } else if (key.name === "/") {
       key.preventDefault();
       setSearchFocused(true);
-    } else if (!key.shift && key.name === "t" && selectedIssue()) {
+    } else if (key.name === "t" && selectedIssue()) {
       key.preventDefault();
       void launchThreadFromIssue();
-    } else if (!key.shift && key.name === "c" && selectedIssue()) {
+    } else if (key.name === "c" && selectedIssue()) {
       key.preventDefault();
       setCommentOpen(true);
-    } else if (!key.shift && key.name === "o" && selectedIssue()) {
-      key.preventDefault();
+    } else if (key.name === "o" && selectedIssue()) {
       ui.openExternalUrl(selectedIssue()!.url);
     }
   });
@@ -222,34 +217,55 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
     <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>
       <SurfaceHeader
         title="Issues"
-        subtitle={paneWidth() >= 52 ? `${items().length} issue(s)` : undefined}
+        subtitle={
+          paneWidth() >= 86 || (paneWidth() >= 60 && paneWidth() < 76) || (paneWidth() >= 44 && paneWidth() < 56)
+            ? `${items().length} issue(s)`
+            : undefined
+        }
         active={isFocused()}
         right={
           <box flexDirection="row" gap={paneWidth() < 86 ? 1 : 2} flexShrink={0}>
-            <box flexDirection="row" gap={1} flexShrink={0}>
-              <text
-                fg={c().accent}
-                flexShrink={0}
-                wrapMode="none"
-                onMouseDown={() => setIssueState((st) => cycleIssueStateFilter(st))}
-              >
-                f:
-              </text>
-              <TabStrip
-                compact={paneWidth() < 86}
-                items={[
-                  { id: "open" as const, label: "open" },
-                  { id: "closed" as const, label: "closed" },
-                  { id: "all" as const, label: "all" },
-                ]}
-                active={issueState()}
-                onSelect={(st) => setIssueState(st)}
-              />
-            </box>
+            <Show
+              when={paneWidth() >= 56}
+              fallback={
+                <box
+                  flexDirection="row"
+                  gap={0}
+                  flexShrink={0}
+                  onMouseDown={() => setIssueState((st) => cycleIssueStateFilter(st))}
+                >
+                  <text fg={c().accent} flexShrink={0} wrapMode="none">f:</text>
+                  <text fg={c().accent} flexShrink={0} wrapMode="none">
+                    <strong>{issueState()}</strong>
+                  </text>
+                </box>
+              }
+            >
+              <box flexDirection="row" gap={1} flexShrink={0}>
+                <text
+                  fg={c().accent}
+                  flexShrink={0}
+                  wrapMode="none"
+                  onMouseDown={() => setIssueState((st) => cycleIssueStateFilter(st))}
+                >
+                  f:
+                </text>
+                <TabStrip
+                  compact={paneWidth() < 86}
+                  items={[
+                    { id: "open" as const, label: "open" },
+                    { id: "closed" as const, label: "closed" },
+                    { id: "all" as const, label: "all" },
+                  ]}
+                  active={issueState()}
+                  onSelect={(st) => setIssueState(st)}
+                />
+              </box>
+            </Show>
             <Show
               when={paneWidth() >= 76}
               fallback={
-                <Show when={paneWidth() >= 52}>
+                <Show when={paneWidth() >= 32}>
                   <text fg={c().border} flexShrink={0} wrapMode="none">│</text>
                   <box
                     flexDirection="row"
@@ -258,8 +274,8 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
                     onMouseDown={() => setInvolvement((inv) => cycleIssueInvolvementFilter(inv))}
                   >
                     <text fg={c().accent} flexShrink={0} wrapMode="none">w:</text>
-                    <text fg={c().textMuted} flexShrink={0} wrapMode="none">
-                      {involvement()}
+                    <text fg={c().accent} flexShrink={0} wrapMode="none">
+                      <strong>{involvement()}</strong>
                     </text>
                   </box>
                 </Show>
@@ -384,11 +400,12 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
             }
           >
             {(iss) => (
-              <box flexDirection="column" flexGrow={1}>
+              <box flexDirection="column" flexGrow={1} width="100%">
                 <box
                   flexDirection={detailHeaderLayout().stacked ? "column" : "row"}
                   justifyContent="space-between"
                   gap={detailHeaderLayout().stacked ? 0 : 1}
+                  flexShrink={0}
                   paddingLeft={1}
                   paddingRight={1}
                   backgroundColor={c().surfaceRaised}
@@ -430,8 +447,8 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
                 </box>
 
                 <Show when={commentOpen()}>
-                  <box flexDirection="row" gap={1} paddingLeft={1} paddingRight={1} backgroundColor={c().surfaceOverlay}>
-                    <text fg={c().accent}>Comment:</text>
+                  <box flexDirection="row" gap={1} flexShrink={0} paddingLeft={1} paddingRight={1} backgroundColor={c().surfaceOverlay}>
+                    <text fg={c().accent} flexShrink={0}>Comment:</text>
                     <TextInput
                       focused={true}
                       value={commentBody()}

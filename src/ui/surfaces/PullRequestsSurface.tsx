@@ -736,35 +736,56 @@ export function PullRequestsSurface(props: {
     <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>
       <SurfaceHeader
         title="Pull Requests"
-        subtitle={paneWidth() >= 54 ? `${items().length} PR(s)` : undefined}
+        subtitle={
+          paneWidth() >= 96 || (paneWidth() >= 48 && paneWidth() < 68)
+            ? `${items().length} PR(s)`
+            : undefined
+        }
         active={isFocused()}
         right={
           <box flexDirection="row" gap={paneWidth() < 92 ? 1 : 2} flexShrink={0}>
-            <box flexDirection="row" gap={1} flexShrink={0}>
-              <text
-                fg={c().accent}
-                flexShrink={0}
-                wrapMode="none"
-                onMouseDown={() => setPrState((st) => cyclePullRequestStateFilter(st))}
-              >
-                f:
-              </text>
-              <TabStrip
-                compact={paneWidth() < 92}
-                items={[
-                  { id: "open" as const, label: "open" },
-                  { id: "merged" as const, label: "merged" },
-                  { id: "closed" as const, label: "closed" },
-                  { id: "all" as const, label: "all" },
-                ]}
-                active={prState()}
-                onSelect={(st) => setPrState(st)}
-              />
-            </box>
+            <Show
+              when={paneWidth() >= 68}
+              fallback={
+                <box
+                  flexDirection="row"
+                  gap={0}
+                  flexShrink={0}
+                  onMouseDown={() => setPrState((st) => cyclePullRequestStateFilter(st))}
+                >
+                  <text fg={c().accent} flexShrink={0} wrapMode="none">f:</text>
+                  <text fg={c().accent} flexShrink={0} wrapMode="none">
+                    <strong>{prState()}</strong>
+                  </text>
+                </box>
+              }
+            >
+              <box flexDirection="row" gap={1} flexShrink={0}>
+                <text
+                  fg={c().accent}
+                  flexShrink={0}
+                  wrapMode="none"
+                  onMouseDown={() => setPrState((st) => cyclePullRequestStateFilter(st))}
+                >
+                  f:
+                </text>
+                <TabStrip
+                  compact={paneWidth() < 92}
+                  items={[
+                    { id: "open" as const, label: "open" },
+                    { id: "merged" as const, label: "merged" },
+                    { id: "closed" as const, label: "closed" },
+                    { id: "all" as const, label: "all" },
+                  ]}
+                  active={prState()}
+                  onSelect={(st) => setPrState(st)}
+                />
+              </box>
+            </Show>
             <Show
               when={paneWidth() >= 88}
               fallback={
-                <Show when={paneWidth() >= 60}>
+                <Show when={paneWidth() >= 36}>
                   <text fg={c().border} flexShrink={0} wrapMode="none">│</text>
                   <box
                     flexDirection="row"
@@ -773,8 +794,8 @@ export function PullRequestsSurface(props: {
                     onMouseDown={() => setInvolvement((inv) => cyclePullRequestInvolvementFilter(inv))}
                   >
                     <text fg={c().accent} flexShrink={0} wrapMode="none">w:</text>
-                    <text fg={c().textMuted} flexShrink={0} wrapMode="none">
-                      {formatPullRequestInvolvementLabel(involvement())}
+                    <text fg={c().accent} flexShrink={0} wrapMode="none">
+                      <strong>{formatPullRequestInvolvementLabel(involvement())}</strong>
                     </text>
                   </box>
                 </Show>

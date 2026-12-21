@@ -56,6 +56,7 @@ export interface WorkflowDefinitionsEmptyState {
   readonly message: string;
   readonly hint: string | null;
   readonly tone: SurfaceSemanticTone;
+  readonly icon: SurfaceStatusIcon | null;
 }
 
 export function deriveWorkflowDefinitionsEmptyState(input: {
@@ -69,6 +70,7 @@ export function deriveWorkflowDefinitionsEmptyState(input: {
       message: "Loading workflow definitions…",
       hint: null,
       tone: "muted",
+      icon: null,
     };
   }
   if (!input.workflowsEnabled) {
@@ -76,13 +78,45 @@ export function deriveWorkflowDefinitionsEmptyState(input: {
       message: "No workflow definitions are registered.",
       hint: "Server workflows are disabled in Settings (press g s to open Settings and enable Workflows).",
       tone: "warning",
+      icon: "warning",
     };
   }
   return {
     message: "No workflow definitions are registered yet.",
     hint: "Add workflow definitions to your workspace or server configuration to run automated multi-step flows here.",
     tone: "muted",
+    icon: null,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Shared Surface filter cycling & Chord helpers
+// ---------------------------------------------------------------------------
+
+export interface SurfaceFilterKeyEvent {
+  readonly name: string;
+  readonly ctrl?: boolean;
+  readonly option?: boolean;
+  readonly meta?: boolean;
+  readonly super?: boolean;
+  readonly shift?: boolean;
+}
+
+export type SurfaceFilterKeyAction = "cycle-state" | "cycle-involvement" | null;
+
+export function cycleFilterOption<T>(options: ReadonlyArray<T>, current: T): T {
+  const idx = options.indexOf(current);
+  const base = idx >= 0 ? idx : 0;
+  return options[(base + 1) % options.length]!;
+}
+
+export function resolveSurfaceFilterKeyAction(
+  key: SurfaceFilterKeyEvent,
+): SurfaceFilterKeyAction {
+  if (key.ctrl || key.option || key.meta || key.super || key.shift) return null;
+  if (key.name === "f") return "cycle-state";
+  if (key.name === "w") return "cycle-involvement";
+  return null;
 }
 
 /**
