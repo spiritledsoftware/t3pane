@@ -40,7 +40,7 @@
     "typecheck": "tsc --noEmit",
     "test": "bun test tests",
     "test:tear": "tear test --runs 100",
-    "lint": "oxlint src tests",
+    "lint": "oxlint src tests scripts",
     "worktree:setup": "bun scripts/worktree-setup.ts"
   },
   "workspaces": {
