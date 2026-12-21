@@ -2046,7 +2046,7 @@ export function ThreadSurface(props: {
           >
             <Show when={paneWidth() >= 68}>
               <text
-                fg={ui.appState.activeDraft() ? c().accent : c().textMuted}
+                fg={threadRef() === null && ui.appState.activeDraft() ? c().accent : c().textMuted}
                 flexShrink={0}
                 wrapMode="none"
                 onMouseDown={() => void ui.dispatchCommand("projectPicker.toggle")}

@@ -1,10 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
+import { projectKey } from "@t3tools/client-runtime/state/entities";
 import type {
   EnvironmentId,
   OrchestrationProjectShell,
   OrchestrationV2ThreadShell,
   ProjectId,
+  ScopedProjectRef,
   ThreadId,
 } from "@t3tools/contracts";
 import { isThreadSettled, isThreadStatusSpinning, resolveThreadStatusKind } from "./threadStatus.ts";
@@ -23,9 +25,14 @@ export interface ThreadWorktreeCandidate {
   >;
 }
 
-export interface DirectoryProjectMatch {
-  readonly environmentId: EnvironmentId;
-  readonly projectId: ProjectId;
+export interface GitRepoRootInfo {
+  /** Directory containing the `.git` entry for the current checkout or linked worktree. */
+  readonly worktreeRoot: string;
+  /** Primary git repository root (same as `worktreeRoot` for normal repos, main repo root for linked worktrees). */
+  readonly repoRoot: string;
+}
+
+export interface DirectoryProjectMatch extends ScopedProjectRef {
   readonly matchedBy: "workspace" | "worktree" | "git-common-dir";
 }
 
@@ -35,7 +42,7 @@ export interface MatchProjectForDirectoryOptions {
   readonly threads?: ReadonlyArray<ThreadWorktreeCandidate>;
   readonly preferredEnvironmentId?: EnvironmentId | null;
   readonly realpath?: (targetPath: string) => string;
-  readonly resolveRepoRoot?: (targetPath: string) => string | null;
+  readonly resolveRepoRoot?: (targetPath: string) => GitRepoRootInfo | null;
 }
 
 function defaultSafeRealpath(targetPath: string): string {
@@ -82,18 +89,22 @@ export function isPathWithinRoot(candidate: string, root: string): boolean {
 }
 
 /**
- * Resolve the primary git repository root for `startDir` using only filesystem reads
- * (zero subprocess spawns). Handles both normal repositories (`.git/` directory) and
- * linked git worktrees (`.git` file pointing to `<main>/.git/worktrees/<name>`).
+ * Resolve the checkout/worktree root and primary git repository root for `startDir`
+ * using only filesystem reads (zero subprocess spawns). Handles both normal
+ * repositories (`.git/` directory) and linked git worktrees (`.git` file pointing
+ * to `<main>/.git/worktrees/<name>` with absolute or relative `gitdir:`).
  */
-export function resolveGitCommonRepoRoot(startDir: string): string | null {
-  let current = path.resolve(startDir);
+export function resolveGitCommonRepoRoot(
+  startDir: string,
+  realpathFn: (p: string) => string = defaultSafeRealpath,
+): GitRepoRootInfo | null {
+  let current = path.resolve(realpathFn(startDir));
   for (let depth = 0; depth < 64; depth += 1) {
     const dotGit = path.join(current, ".git");
     try {
       const stat = fs.statSync(dotGit);
       if (stat.isDirectory()) {
-        return current;
+        return { worktreeRoot: current, repoRoot: current };
       }
       if (stat.isFile()) {
         const content = fs.readFileSync(dotGit, "utf8");
@@ -105,16 +116,16 @@ export function resolveGitCommonRepoRoot(startDir: string): string | null {
           const commonRel = fs.readFileSync(commonDirPath, "utf8").trim();
           if (commonRel) {
             const commonGitDir = path.resolve(gitDir, commonRel);
-            if (path.basename(commonGitDir) === ".git") {
-              return path.dirname(commonGitDir);
-            }
-            return commonGitDir;
+            const rawRepoRoot =
+              path.basename(commonGitDir) === ".git"
+                ? path.dirname(commonGitDir)
+                : commonGitDir;
+            return { worktreeRoot: current, repoRoot: path.resolve(realpathFn(rawRepoRoot)) };
           }
         }
-        if (path.basename(gitDir) === ".git") {
-          return path.dirname(gitDir);
-        }
-        return current;
+        const rawRepoRoot =
+          path.basename(gitDir) === ".git" ? path.dirname(gitDir) : current;
+        return { worktreeRoot: current, repoRoot: path.resolve(realpathFn(rawRepoRoot)) };
       }
     } catch {
       // `.git` does not exist at this level; continue walking up.
@@ -126,27 +137,34 @@ export function resolveGitCommonRepoRoot(startDir: string): string | null {
   return null;
 }
 
-function findBestWorkspaceMatch(
-  cwdVariants: ReadonlyArray<string>,
-  projects: ReadonlyArray<ProjectMatchCandidate>,
+interface PathMatchItem<T> {
+  readonly item: T;
+  readonly environmentId: EnvironmentId;
+  readonly rootPath: string;
+}
+
+interface ScoredPathMatch<T> {
+  readonly item: T;
+  readonly rootLength: number;
+  readonly preferred: boolean;
+}
+
+function findBestPathMatch<T>(
+  targetVariants: ReadonlyArray<string>,
+  candidates: ReadonlyArray<PathMatchItem<T>>,
   preferredEnvironmentId: EnvironmentId | null | undefined,
   realpathFn: (p: string) => string,
-): { readonly candidate: ProjectMatchCandidate; readonly score: number } | null {
-  let best: {
-    readonly candidate: ProjectMatchCandidate;
-    readonly rootLength: number;
-    readonly preferred: boolean;
-  } | null = null;
+): ScoredPathMatch<T> | null {
+  let best: ScoredPathMatch<T> | null = null;
 
-  for (const candidate of projects) {
-    if (candidate.project.archivedAt != null) continue;
-    const rootVariants = normalizePathVariants(candidate.project.workspaceRoot, realpathFn);
+  for (const entry of candidates) {
+    const rootVariants = normalizePathVariants(entry.rootPath, realpathFn);
     if (rootVariants.length === 0) continue;
 
     let bestRootLen = -1;
     for (const root of rootVariants) {
-      for (const cwd of cwdVariants) {
-        if (isPathWithinRoot(cwd, root) && root.length > bestRootLen) {
+      for (const target of targetVariants) {
+        if (isPathWithinRoot(target, root) && root.length > bestRootLen) {
           bestRootLen = root.length;
         }
       }
@@ -154,24 +172,26 @@ function findBestWorkspaceMatch(
     if (bestRootLen < 0) continue;
 
     const preferred =
-      preferredEnvironmentId != null && candidate.environmentId === preferredEnvironmentId;
+      preferredEnvironmentId != null && entry.environmentId === preferredEnvironmentId;
     if (
       !best ||
       bestRootLen > best.rootLength ||
       (bestRootLen === best.rootLength && preferred && !best.preferred)
     ) {
-      best = { candidate, rootLength: bestRootLen, preferred };
+      best = { item: entry.item, rootLength: bestRootLen, preferred };
     }
   }
 
-  return best ? { candidate: best.candidate, score: best.rootLength } : null;
+  return best;
 }
 
 /**
  * Match a launch working directory (`cwd`) to the most specific registered project:
- * 1. Direct `workspaceRoot` containment (longest-prefix wins; ties favor `preferredEnvironmentId`).
- * 2. Live thread `worktreePath` containment (handles managed worktrees outside the repo root).
- * 3. Git common repository root containment (handles manually created worktrees).
+ * - Evaluates direct `workspaceRoot` containment, live thread `worktreePath` containment,
+ *   and linked git worktree common repo root (preserving monorepo subpaths inside the worktree).
+ * - More specific worktree or linked-git-worktree matches override broader ancestor
+ *   `workspaceRoot` projects (e.g. `~/.worktrees/repo/wt` beats a dotfiles project at `~`).
+ * - Longest-prefix wins within each category; ties favor `preferredEnvironmentId`.
  */
 export function matchProjectForDirectory(
   options: MatchProjectForDirectoryOptions,
@@ -180,97 +200,114 @@ export function matchProjectForDirectory(
   if (!rawCwd || options.projects.length === 0) return null;
 
   const realpathFn = options.realpath ?? defaultSafeRealpath;
-  const resolveRepoRoot = options.resolveRepoRoot ?? resolveGitCommonRepoRoot;
+  const resolveRepoRoot =
+    options.resolveRepoRoot ?? ((targetPath: string) => resolveGitCommonRepoRoot(targetPath, realpathFn));
   const cwdVariants = normalizePathVariants(rawCwd, realpathFn);
   if (cwdVariants.length === 0) return null;
 
-  // 1. Direct workspaceRoot match
-  const direct = findBestWorkspaceMatch(
+  const liveProjects = options.projects.filter((p) => p.project.archivedAt == null);
+  if (liveProjects.length === 0) return null;
+
+  const workspaceItems: PathMatchItem<ProjectMatchCandidate>[] = liveProjects.map((p) => ({
+    item: p,
+    environmentId: p.environmentId,
+    rootPath: p.project.workspaceRoot,
+  }));
+
+  // 1. Direct workspaceRoot containment match
+  const direct = findBestPathMatch(
     cwdVariants,
-    options.projects,
+    workspaceItems,
     options.preferredEnvironmentId,
     realpathFn,
   );
-  if (direct) {
-    return {
-      environmentId: direct.candidate.environmentId,
-      projectId: direct.candidate.project.id,
-      matchedBy: "workspace",
-    };
-  }
 
-  // 2. Live thread worktreePath match
+  // 2. Live thread worktreePath containment match
+  let worktreeMatch: ScoredPathMatch<ProjectMatchCandidate> | null = null;
   if (options.threads && options.threads.length > 0) {
     const projectLookup = new Map<string, ProjectMatchCandidate>();
-    for (const proj of options.projects) {
-      if (proj.project.archivedAt != null) continue;
-      projectLookup.set(`${proj.environmentId}:${proj.project.id}`, proj);
+    for (const proj of liveProjects) {
+      projectLookup.set(
+        projectKey({ environmentId: proj.environmentId, projectId: proj.project.id }),
+        proj,
+      );
     }
 
-    let bestWorktree: {
-      readonly project: ProjectMatchCandidate;
-      readonly rootLength: number;
-      readonly preferred: boolean;
-    } | null = null;
-
+    const worktreeItems: PathMatchItem<ProjectMatchCandidate>[] = [];
     for (const entry of options.threads) {
       if (entry.thread.deletedAt != null || entry.thread.archivedAt != null) continue;
       const wt = entry.thread.worktreePath?.trim();
       if (!wt) continue;
-      const owner = projectLookup.get(`${entry.environmentId}:${entry.thread.projectId}`);
+      const owner = projectLookup.get(
+        projectKey({ environmentId: entry.environmentId, projectId: entry.thread.projectId }),
+      );
       if (!owner) continue;
-
-      const wtVariants = normalizePathVariants(wt, realpathFn);
-      let bestLen = -1;
-      for (const root of wtVariants) {
-        for (const cwd of cwdVariants) {
-          if (isPathWithinRoot(cwd, root) && root.length > bestLen) {
-            bestLen = root.length;
-          }
-        }
-      }
-      if (bestLen < 0) continue;
-
-      const preferred =
-        options.preferredEnvironmentId != null &&
-        owner.environmentId === options.preferredEnvironmentId;
-      if (
-        !bestWorktree ||
-        bestLen > bestWorktree.rootLength ||
-        (bestLen === bestWorktree.rootLength && preferred && !bestWorktree.preferred)
-      ) {
-        bestWorktree = { project: owner, rootLength: bestLen, preferred };
-      }
+      worktreeItems.push({
+        item: owner,
+        environmentId: owner.environmentId,
+        rootPath: wt,
+      });
     }
 
-    if (bestWorktree) {
-      return {
-        environmentId: bestWorktree.project.environmentId,
-        projectId: bestWorktree.project.project.id,
-        matchedBy: "worktree",
-      };
+    if (worktreeItems.length > 0) {
+      worktreeMatch = findBestPathMatch(
+        cwdVariants,
+        worktreeItems,
+        options.preferredEnvironmentId,
+        realpathFn,
+      );
     }
   }
 
-  // 3. Git worktree common repo root match
-  const repoRoot = resolveRepoRoot(rawCwd);
-  if (repoRoot) {
-    const repoVariants = normalizePathVariants(repoRoot, realpathFn);
-    if (repoVariants.length > 0) {
-      const viaGit = findBestWorkspaceMatch(
-        repoVariants,
-        options.projects,
+  // If a thread worktreePath is strictly more specific than any outer ancestor workspaceRoot, prefer it.
+  if (worktreeMatch && (!direct || worktreeMatch.rootLength > direct.rootLength)) {
+    return {
+      environmentId: worktreeMatch.item.environmentId,
+      projectId: worktreeMatch.item.project.id,
+      matchedBy: "worktree",
+    };
+  }
+
+  // 3. Linked git worktree common repo root match (preserving monorepo subpaths inside the worktree)
+  const physicalCwd = normalizePathForComparison(realpathFn(rawCwd));
+  const gitInfo = resolveRepoRoot(physicalCwd);
+  if (gitInfo) {
+    const normWorktreeRoot = normalizePathForComparison(realpathFn(gitInfo.worktreeRoot));
+    const normRepoRoot = normalizePathForComparison(realpathFn(gitInfo.repoRoot));
+    const isLinkedWorktree = normWorktreeRoot !== normRepoRoot;
+    const shouldCheckGit =
+      !direct || (isLinkedWorktree && normWorktreeRoot.length > direct.rootLength);
+
+    if (shouldCheckGit) {
+      const relSubpath = isPathWithinRoot(physicalCwd, normWorktreeRoot)
+        ? path.relative(normWorktreeRoot, physicalCwd)
+        : "";
+      const mappedTarget = relSubpath
+        ? path.join(gitInfo.repoRoot, relSubpath)
+        : gitInfo.repoRoot;
+      const mappedVariants = normalizePathVariants(mappedTarget, realpathFn);
+      const viaGit = findBestPathMatch(
+        mappedVariants,
+        workspaceItems,
         options.preferredEnvironmentId,
         realpathFn,
       );
       if (viaGit) {
         return {
-          environmentId: viaGit.candidate.environmentId,
-          projectId: viaGit.candidate.project.id,
+          environmentId: viaGit.item.environmentId,
+          projectId: viaGit.item.project.id,
           matchedBy: "git-common-dir",
         };
       }
     }
+  }
+
+  if (direct) {
+    return {
+      environmentId: direct.item.environmentId,
+      projectId: direct.item.project.id,
+      matchedBy: "workspace",
+    };
   }
 
   return null;
@@ -280,7 +317,7 @@ export interface ProjectSwitchSummary<
   P extends { readonly environmentId: EnvironmentId; readonly project: OrchestrationProjectShell },
   T extends SidebarThreadEntry & { readonly thread: OrchestrationV2ThreadShell },
 > {
-  readonly project: P;
+  readonly scoped: P;
   readonly totalCount: number;
   readonly activeCount: number;
   readonly workingCount: number;
@@ -305,7 +342,7 @@ export function rankProjectsForSwitcher<
   const byKey = new Map<
     string,
     {
-      readonly project: P;
+      readonly scoped: P;
       totalCount: number;
       activeCount: number;
       workingCount: number;
@@ -316,8 +353,8 @@ export function rankProjectsForSwitcher<
   >();
 
   for (const proj of projects) {
-    byKey.set(`${proj.environmentId}:${proj.project.id}`, {
-      project: proj,
+    byKey.set(projectKey({ environmentId: proj.environmentId, projectId: proj.project.id }), {
+      scoped: proj,
       totalCount: 0,
       activeCount: 0,
       workingCount: 0,
@@ -328,7 +365,10 @@ export function rankProjectsForSwitcher<
   }
 
   for (const entry of presentedThreads) {
-    const key = `${entry.item.environmentId}:${entry.item.thread.projectId}`;
+    const key = projectKey({
+      environmentId: entry.item.environmentId,
+      projectId: entry.item.thread.projectId,
+    });
     const bucket = byKey.get(key);
     if (!bucket) continue;
     bucket.totalCount += 1;
@@ -357,16 +397,16 @@ export function rankProjectsForSwitcher<
     if (a.totalCount !== b.totalCount) {
       return b.totalCount - a.totalCount;
     }
-    return a.project.project.title.localeCompare(b.project.project.title);
+    return a.scoped.project.title.localeCompare(b.scoped.project.title);
   });
 }
 
 export type ProjectSwitchAction =
   | { readonly kind: "clear-filter" }
-  | { readonly kind: "update-draft"; readonly environmentId: EnvironmentId; readonly projectId: ProjectId }
+  | ({ readonly kind: "update-draft" } & ScopedProjectRef)
   | { readonly kind: "keep-thread" }
   | { readonly kind: "select-thread"; readonly environmentId: EnvironmentId; readonly threadId: ThreadId }
-  | { readonly kind: "start-draft"; readonly environmentId: EnvironmentId; readonly projectId: ProjectId };
+  | ({ readonly kind: "start-draft" } & ScopedProjectRef);
 
 /**
  * Determine the navigation transition when switching to a target project (or clearing
@@ -378,7 +418,7 @@ export type ProjectSwitchAction =
  *   or starts a new draft in that project if it has no listed threads yet.
  */
 export function resolveProjectSwitchAction(options: {
-  readonly target: { readonly environmentId: EnvironmentId; readonly projectId: ProjectId } | null;
+  readonly target: ScopedProjectRef | null;
   readonly hasActiveDraft: boolean;
   readonly activeThread: {
     readonly environmentId: EnvironmentId;

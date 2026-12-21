@@ -1,9 +1,39 @@
+import os from "node:os";
 import type { ServerProvider } from "@t3tools/contracts";
 
 export const TELESCOPE_SPLIT_MIN_COLS = 90;
 
 export function shouldUseSplitPicker(cols: number): boolean {
   return cols >= TELESCOPE_SPLIT_MIN_COLS;
+}
+
+/**
+ * Format a workspace path for display, optionally shortening the local user's home directory to `~`.
+ */
+export function formatDisplayPath(rawPath: string, shortenHome = true): string {
+  if (shortenHome) {
+    const home = os.homedir();
+    if (home && (rawPath === home || rawPath.startsWith(`${home}/`))) {
+      return `~${rawPath.slice(home.length)}`;
+    }
+  }
+  return rawPath;
+}
+
+/**
+ * Truncate a path to fit within `maxCols` while keeping the leaf directory name visible.
+ */
+export function truncatePathKeepLeaf(rawPath: string, maxCols: number): string {
+  if (maxCols <= 1) return rawPath.slice(0, Math.max(0, maxCols));
+  if (rawPath.length <= maxCols) return rawPath;
+  if (maxCols <= 3) return `${rawPath.slice(0, maxCols - 1)}…`;
+  const sepIdx = rawPath.lastIndexOf("/");
+  if (sepIdx > 0 && rawPath.length - sepIdx < maxCols - 2) {
+    const tail = rawPath.slice(sepIdx);
+    const prefixBudget = Math.max(1, maxCols - tail.length - 1);
+    return `${rawPath.slice(0, prefixBudget)}…${tail}`;
+  }
+  return `…${rawPath.slice(-(maxCols - 1))}`;
 }
 
 export interface FilePreviewSlice {

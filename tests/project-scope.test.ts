@@ -199,7 +199,10 @@ describe("projectScope directory matching", () => {
     fs.writeFileSync(path.join(wtDir, ".git"), `gitdir: ${wtGitDir}\n`, "utf8");
     fs.symlinkSync(mainRepo, symlinkRepo);
 
-    expect(resolveGitCommonRepoRoot(wtSubDir)).toBe(mainRepo);
+    expect(resolveGitCommonRepoRoot(wtSubDir)).toEqual({
+      worktreeRoot: fs.realpathSync(wtDir),
+      repoRoot: fs.realpathSync(mainRepo),
+    });
 
     const repoProjects = [
       {
@@ -230,6 +233,95 @@ describe("projectScope directory matching", () => {
       environmentId: ENV_LOCAL,
       projectId: PROJ_A,
       matchedBy: "workspace",
+    });
+  });
+
+  test("more specific worktree and linked git worktree override outer ancestor workspaceRoot, preserving monorepo subpaths and relative gitdir symlinks", () => {
+    const homeDir = path.join(tmpDir, "home-anc");
+    const mainMono = path.join(homeDir, "src", "mono");
+    const subWeb = path.join(mainMono, "packages", "web");
+    const wtGitDir = path.join(mainMono, ".git", "worktrees", "wt-rel");
+    const wtDir = path.join(homeDir, ".worktrees", "mono", "wt-rel");
+    const wtWebSub = path.join(wtDir, "packages", "web", "src");
+    const symlinkWt = path.join(tmpDir, "wt-link");
+
+    fs.mkdirSync(wtGitDir, { recursive: true });
+    fs.mkdirSync(subWeb, { recursive: true });
+    fs.mkdirSync(wtWebSub, { recursive: true });
+    fs.writeFileSync(path.join(wtGitDir, "commondir"), "../..\n", "utf8");
+    const relGitDir = path.relative(wtDir, wtGitDir);
+    fs.writeFileSync(path.join(wtDir, ".git"), `gitdir: ${relGitDir}\n`, "utf8");
+    fs.symlinkSync(wtDir, symlinkWt);
+
+    const monoProjects = [
+      {
+        environmentId: ENV_LOCAL,
+        project: makeProjectShell({
+          id: PROJ_A,
+          title: "home-dotfiles",
+          workspaceRoot: homeDir,
+        }),
+      },
+      {
+        environmentId: ENV_LOCAL,
+        project: makeProjectShell({
+          id: PROJ_B,
+          title: "mono",
+          workspaceRoot: mainMono,
+        }),
+      },
+      {
+        environmentId: ENV_LOCAL,
+        project: makeProjectShell({
+          id: PROJ_SUB,
+          title: "mono-web",
+          workspaceRoot: subWeb,
+        }),
+      },
+    ];
+
+    // Linked git worktree inside `homeDir` must beat the outer `home-dotfiles` project AND match the monorepo subproject!
+    const linkedMatch = matchProjectForDirectory({
+      cwd: wtWebSub,
+      projects: monoProjects,
+    });
+    expect(linkedMatch).toEqual({
+      environmentId: ENV_LOCAL,
+      projectId: PROJ_SUB,
+      matchedBy: "git-common-dir",
+    });
+
+    // Relative `gitdir:` accessed through a symlinked worktree must still resolve via physical path!
+    const symlinkWtMatch = matchProjectForDirectory({
+      cwd: path.join(symlinkWt, "packages", "web", "src"),
+      projects: monoProjects,
+    });
+    expect(symlinkWtMatch).toEqual({
+      environmentId: ENV_LOCAL,
+      projectId: PROJ_SUB,
+      matchedBy: "git-common-dir",
+    });
+
+    // Managed thread worktree inside `homeDir` must also beat outer `home-dotfiles`!
+    const managedWtMatch = matchProjectForDirectory({
+      cwd: path.join(homeDir, ".t3", "worktrees", "mono-wt", "src"),
+      projects: monoProjects,
+      threads: [
+        {
+          environmentId: ENV_LOCAL,
+          thread: makeThreadShell({
+            id: ThreadId.make("t-managed-wt"),
+            projectId: PROJ_B,
+            worktreePath: path.join(homeDir, ".t3", "worktrees", "mono-wt"),
+          }),
+        },
+      ],
+      resolveRepoRoot: () => null,
+    });
+    expect(managedWtMatch).toEqual({
+      environmentId: ENV_LOCAL,
+      projectId: PROJ_B,
+      matchedBy: "worktree",
     });
   });
 });
@@ -270,7 +362,7 @@ describe("projectScope ranking & switch resolution", () => {
     ]);
 
     const ranked = rankProjectsForSwitcher([pGamma, pAlpha, pBeta], presented, Date.parse("2026-12-20T12:00:00.000Z"));
-    expect(ranked.map((r) => r.project.project.id)).toEqual([PROJ_B, PROJ_A, PROJ_C]);
+    expect(ranked.map((r) => r.scoped.project.id)).toEqual([PROJ_B, PROJ_A, PROJ_C]);
     expect(ranked[0]?.workingCount).toBe(1);
     expect(ranked[0]?.activeCount).toBe(1);
     expect(ranked[1]?.settledCount).toBe(1);
@@ -578,6 +670,106 @@ describe("live TUI project switching & startup cwd auto-filter", () => {
           h.appState.activeThread()?.threadId === ThreadId.make("t-beta"),
         { description: "reattach launchCwd to switch active session to BetaRepo" },
       );
+
+      // Esc in unfocused sidebar clears active sidebarSearch
+      h.appState.setSidebarSearch("nonexistent-query");
+      h.appState.setFocusedRegion("sidebar");
+      await Bun.sleep(10);
+      shell.renderer.keyInput.emit("keypress", makeKeyEvent({ name: "escape" }));
+      await shell.waitFor(
+        () => h.appState.sidebarSearch() === "",
+        { description: "Sidebar Esc to clear active search query when unfocused" },
+      );
+
+      // Same-project switchProject on a local draft preserves workspaceMode: "local"
+      await shell.ui.dispatchCommand("chat.newLocal");
+      expect(h.appState.activeDraft()?.workspaceMode).toBe("local");
+      expect(h.appState.activeDraft()?.projectId).toBe(PROJ_B);
+      shell.ui.switchProject({ environmentId: ENV_LOCAL, projectId: PROJ_B });
+      expect(h.appState.activeDraft()?.workspaceMode).toBe("local");
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  test("multi-env project filter isolates colliding ProjectIds and launchCwd prefers primary/local env on ties", async () => {
+    const sharedProjId = ProjectId.make("proj-shared-id");
+    const pLocal = makeProjectShell({
+      id: sharedProjId,
+      title: "SharedRepo",
+      workspaceRoot: "/workspace/shared",
+    });
+    const pRemote = makeProjectShell({
+      id: sharedProjId,
+      title: "SharedRepo",
+      workspaceRoot: "/workspace/shared",
+    });
+    const tLocal = makeThreadShell({
+      id: ThreadId.make("t-shared-local"),
+      projectId: sharedProjId,
+      title: "Local Shared Thread",
+    });
+    const tRemote = makeThreadShell({
+      id: ThreadId.make("t-shared-remote"),
+      projectId: sharedProjId,
+      title: "Remote Shared Thread",
+    });
+
+    const runtime = createStubRuntime({
+      environments: [
+        {
+          environmentId: ENV_LOCAL,
+          label: "Local",
+          snapshot: makeShellSnapshot({ projects: [pLocal], threads: [tLocal] }),
+        },
+        {
+          environmentId: ENV_REMOTE,
+          label: "Remote",
+          snapshot: makeShellSnapshot({ projects: [pRemote], threads: [tRemote] }),
+        },
+      ],
+    });
+
+    const h = await createVirtualTtyHarness({ runtime });
+    try {
+      const shell = await h.mountWithUi({
+        id: "main",
+        kind: "single-shell",
+        primary: true,
+        cols: 120,
+        rows: 34,
+        renderChild: () => createComponent(SinglePaneShell, {}),
+      });
+
+      await shell.waitFor(
+        () => h.appState.activeThread() !== null,
+        { description: "initial thread selected" },
+      );
+
+      // Switching specifically to ENV_REMOTE's project must NOT include ENV_LOCAL's thread with the same ProjectId
+      shell.ui.switchProject({ environmentId: ENV_REMOTE, projectId: sharedProjId });
+      expect(h.appState.selectedProjectRef()).toEqual({
+        environmentId: ENV_REMOTE,
+        projectId: sharedProjId,
+      });
+      expect(shell.ui.listedThreads().map((t) => `${t.environmentId}:${t.thread.id}`)).toEqual([
+        `${ENV_REMOTE}:t-shared-remote`,
+      ]);
+
+      // Even while active thread is on ENV_REMOTE, reattach launchCwd on a tied path prefers ENV_LOCAL (primary env)
+      h.appState.requestLaunchCwdFilter("/workspace/shared/src");
+      await shell.waitFor(
+        () =>
+          h.appState.selectedProjectRef()?.environmentId === ENV_LOCAL &&
+          h.appState.activeThread()?.threadId === ThreadId.make("t-shared-local"),
+        { description: "reattach launchCwd tie-break to favor primary/local env over active remote env" },
+      );
+
+      // Clearing All Projects with clearEnvFilter also clears selectedEnvFilter
+      h.appState.setSelectedEnvFilter(ENV_REMOTE);
+      shell.ui.switchProject(null, { clearEnvFilter: true });
+      expect(h.appState.selectedProjectRef()).toBeNull();
+      expect(h.appState.selectedEnvFilter()).toBeNull();
     } finally {
       await h.cleanup();
     }

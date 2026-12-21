@@ -5,6 +5,7 @@ import type {
   EnvironmentId,
   ProjectId,
   RuntimeMode,
+  ScopedProjectRef,
   ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
@@ -377,7 +378,19 @@ export function createAppState(options?: CreateAppStateOptions) {
 
   // Sidebar filtering & search
   const [sidebarSearch, setSidebarSearch] = createSignal("");
-  const [selectedProjectId, setSelectedProjectId] = createSignal<ProjectId | null>(null);
+  const [selectedProjectRef, setSelectedProjectRef] = createSignal<ScopedProjectRef | null>(null);
+  const selectedProjectId = () => selectedProjectRef()?.projectId ?? null;
+  const setSelectedProjectId = (projectId: ProjectId | null) => {
+    if (projectId === null) {
+      setSelectedProjectRef(null);
+      return;
+    }
+    const envId =
+      selectedEnvFilter() ?? activeEnvironmentId() ?? selectedProjectRef()?.environmentId ?? null;
+    if (envId) {
+      setSelectedProjectRef({ environmentId: envId, projectId });
+    }
+  };
   const [selectedEnvFilter, setSelectedEnvFilter] = createSignal<EnvironmentId | null>(null);
   const [pendingLaunchCwd, setPendingLaunchCwd] = createSignal<string | null>(
     options?.launchCwd?.trim() ? options.launchCwd.trim() : null,
@@ -478,22 +491,25 @@ export function createAppState(options?: CreateAppStateOptions) {
   ) => {
     const cur = activeDraft();
     if (!cur) return;
-    const changed = cur.environmentId !== environmentId || cur.projectId !== projectId;
+    const envChanged = cur.environmentId !== environmentId;
+    const projectChanged = envChanged || cur.projectId !== projectId;
+    if (!projectChanged) return;
     batch(() => {
       setActiveEnvironmentId(environmentId);
-      if (changed) {
-        setBaseBranchRaw(null);
-        setWorkspaceModeExplicit(false);
+      setBaseBranchRaw(null);
+      if (envChanged) {
         clearComposerModelSelection();
       }
       if (options?.workspaceMode !== undefined) {
         setWorkspaceModeRaw(options.workspaceMode);
+        setWorkspaceModeExplicit(false);
       }
       patchActiveDraft({
         environmentId,
         projectId,
         ...(options?.workspaceMode !== undefined ? { workspaceMode: options.workspaceMode } : {}),
-        ...(changed ? { baseBranch: null, worktreePath: null } : {}),
+        baseBranch: null,
+        worktreePath: null,
       });
     });
   };
@@ -877,6 +893,8 @@ export function createAppState(options?: CreateAppStateOptions) {
     closeDetailsPopover,
     sidebarSearch,
     setSidebarSearch,
+    selectedProjectRef,
+    setSelectedProjectRef,
     selectedProjectId,
     setSelectedProjectId,
     selectedEnvFilter,

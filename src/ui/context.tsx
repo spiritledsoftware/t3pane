@@ -26,6 +26,7 @@ import {
   type ProjectId,
   type ProviderInteractionMode,
   type RuntimeMode,
+  type ScopedProjectRef,
   type ScopedThreadRef,
   type ServerConfig,
 } from "@t3tools/contracts";
@@ -33,6 +34,7 @@ import type { ThemeDefinition } from "@t3tools/shared/themePalettes";
 import * as DateTime from "effect/DateTime";
 import { AsyncResult } from "effect/reactivity";
 import {
+  batch,
   createContext,
   createEffect,
   createMemo,
@@ -246,6 +248,7 @@ export interface T3UiContextValue extends SurfaceManagerContext {
   readonly environmentIds: Accessor<ReadonlyArray<EnvironmentId>>;
   readonly environmentLabels: Accessor<ReadonlyMap<EnvironmentId, string>>;
   readonly primaryEnvId: Accessor<EnvironmentId | null>;
+  readonly localEnvironmentId: Accessor<EnvironmentId | null>;
   readonly activeServerConfig: Accessor<ServerConfig | null>;
   readonly serverConfigsByEnv: Accessor<ReadonlyMap<EnvironmentId, ServerConfig>>;
   readonly connectionStatesByEnv: Accessor<ReadonlyMap<EnvironmentId, SupervisorConnectionState>>;
@@ -267,6 +270,7 @@ export interface T3UiContextValue extends SurfaceManagerContext {
   readonly unsnoozeThread: (presented: EnvironmentThreadShell) => void;
   readonly archiveThread: (presented: EnvironmentThreadShell) => boolean;
   readonly activeThreadShell: Accessor<ScopedThread | null>;
+  readonly selectedProject: Accessor<ScopedProject | null>;
   readonly activeProject: Accessor<ScopedProject | null>;
   readonly resolvedModelSelection: Accessor<ModelSelection>;
   readonly startNewDraftForProject: (
@@ -294,8 +298,12 @@ export interface T3UiContextValue extends SurfaceManagerContext {
   readonly openFileInEditor: (filePath: string, line?: number) => Promise<void>;
   readonly switchEnvironment: (envId: EnvironmentId) => void;
   readonly switchProject: (
-    target: { readonly environmentId: EnvironmentId; readonly projectId: ProjectId } | null,
-    options?: { readonly silent?: boolean; readonly startNewThread?: boolean },
+    target: ScopedProjectRef | null,
+    options?: {
+      readonly silent?: boolean;
+      readonly startNewThread?: boolean;
+      readonly clearEnvFilter?: boolean;
+    },
   ) => void;
   readonly editDraftInExternalEditor: (
     initialText: string,
@@ -348,6 +356,14 @@ export const T3UiProvider: ParentComponent<{
     }
     return map;
   });
+
+  const launchPreferredEnvId = createMemo<EnvironmentId | null>(
+    () => environmentIds()[0] ?? null,
+  );
+
+  const localEnvironmentId = createMemo<EnvironmentId | null>(() =>
+    runtime.discovered?.source === "local-runtime" ? (environmentIds()[0] ?? null) : null,
+  );
 
   const primaryEnvId = createMemo<EnvironmentId | null>(() => {
     const activeThreadEnv = appState.activeThread()?.environmentId;
@@ -454,15 +470,17 @@ export const T3UiProvider: ParentComponent<{
     presentSidebarThreads(filterListedThreads(allThreads()), threadStatusContext()),
   );
 
-  const scopedPresentedListedThreads = createMemo(() =>
-    presentSidebarThreads(
+  const scopedPresentedListedThreads = createMemo(() => {
+    const projectRef = appState.selectedProjectRef();
+    const envFilter = appState.selectedEnvFilter();
+    return presentSidebarThreads(
       filterListedThreads(allThreads(), {
-        environmentId: appState.selectedEnvFilter(),
-        projectId: appState.selectedProjectId(),
+        environmentId: projectRef?.environmentId ?? envFilter ?? null,
+        projectId: projectRef?.projectId ?? null,
       }),
       threadStatusContext(),
-    ),
-  );
+    );
+  });
 
   const nextSnoozeWakeAt = createMemo(() =>
     resolveNextSnoozeWakeAtFromPresented(allPresentedListedThreads(), snoozeWakeClock()),
@@ -537,64 +555,90 @@ export const T3UiProvider: ParentComponent<{
     return true;
   };
 
-  // Auto-filter to the launch working directory when started inside a project,
-  // and auto-select the first environment and first active listed thread.
+  const selectedProject = createMemo<ScopedProject | null>(() => {
+    const ref = appState.selectedProjectRef();
+    if (!ref) return null;
+    return (
+      allProjects().find(
+        (p) => p.environmentId === ref.environmentId && p.project.id === ref.projectId,
+      ) ?? null
+    );
+  });
+
+  // 1. Keep activeEnvironmentId continuously synced with primaryEnvId
   createEffect(() => {
     const id = primaryEnvId();
     if (id && appState.activeEnvironmentId() !== id) {
       appState.setActiveEnvironmentId(id);
     }
+  });
 
+  // 2. One-time launch/reattach working-directory project auto-filter
+  createEffect(() => {
     const pendingCwd = appState.pendingLaunchCwd();
-    if (pendingCwd) {
-      const projects = allProjects();
-      const snaps = shellSnapshotsByEnv();
-      const primaryLoaded = id !== null && snaps.has(id);
-      if (projects.length > 0) {
-        const match = matchProjectForDirectory({
-          cwd: pendingCwd,
-          projects,
-          threads: allThreads(),
-          preferredEnvironmentId: id,
-        });
-        if (match) {
-          const hadSelection = Boolean(appState.activeThread() || appState.activeDraft());
-          appState.clearPendingLaunchCwd();
-          if (hadSelection) {
-            untrack(() =>
-              switchProject(
-                { environmentId: match.environmentId, projectId: match.projectId },
-                { silent: false },
-              ),
-            );
-          } else {
-            appState.setSelectedProjectId(match.projectId);
-            appState.setActiveEnvironmentId(match.environmentId);
-          }
-        } else if (primaryLoaded) {
-          appState.clearPendingLaunchCwd();
-        }
-      } else if (primaryLoaded) {
+    if (!pendingCwd) return;
+
+    const preferredEnv = launchPreferredEnvId();
+    const snaps = shellSnapshotsByEnv();
+    const envIds = environmentIds();
+    const primaryLoaded = preferredEnv !== null && snaps.has(preferredEnv);
+    if (!primaryLoaded) return;
+
+    const allEnvsLoaded = envIds.length > 0 && envIds.every((eid) => snaps.has(eid));
+    const projects = allProjects();
+    if (projects.length > 0) {
+      const match = matchProjectForDirectory({
+        cwd: pendingCwd,
+        projects,
+        threads: allThreads(),
+        preferredEnvironmentId: preferredEnv,
+      });
+      if (match) {
+        const hadSelection = Boolean(appState.activeThread() || appState.activeDraft());
         appState.clearPendingLaunchCwd();
+        if (hadSelection) {
+          untrack(() =>
+            switchProject(
+              { environmentId: match.environmentId, projectId: match.projectId },
+              { silent: false },
+            ),
+          );
+        } else {
+          batch(() => {
+            appState.setSelectedProjectRef({
+              environmentId: match.environmentId,
+              projectId: match.projectId,
+            });
+            const envFilter = appState.selectedEnvFilter();
+            if (envFilter && envFilter !== match.environmentId) {
+              appState.setSelectedEnvFilter(null);
+            }
+            appState.setActiveEnvironmentId(match.environmentId);
+          });
+        }
+        return;
       }
     }
 
-    if (!appState.activeThread() && !appState.activeDraft()) {
-      const candidates = listedThreads();
-      const firstActive = candidates.find((t) => !isThreadSettled(t.thread)) ?? candidates[0];
-      if (firstActive) {
-        appState.selectThread(firstActive.environmentId, firstActive.thread.id, false);
-      } else {
-        const filteredProjectId = appState.selectedProjectId();
-        if (filteredProjectId) {
-          const filteredProj = allProjects().find((p) => p.project.id === filteredProjectId);
-          if (filteredProj) {
-            untrack(() =>
-              startNewDraftForProject(filteredProj.environmentId, filteredProj.project.id),
-            );
-          }
-        }
-      }
+    if (allEnvsLoaded) {
+      appState.clearPendingLaunchCwd();
+    }
+  });
+
+  // 3. Initial thread / empty filtered-project draft auto-selection
+  createEffect(() => {
+    if (appState.activeThread() || appState.activeDraft()) return;
+    const candidates = listedThreads();
+    const firstActive = candidates.find((t) => !isThreadSettled(t.thread)) ?? candidates[0];
+    if (firstActive) {
+      appState.selectThread(firstActive.environmentId, firstActive.thread.id, false);
+      return;
+    }
+    const filteredProj = selectedProject();
+    if (filteredProj) {
+      untrack(() =>
+        startNewDraftForProject(filteredProj.environmentId, filteredProj.project.id),
+      );
     }
   });
 
@@ -627,10 +671,8 @@ export const T3UiProvider: ParentComponent<{
         null
       );
     }
-    const filterProj = appState.selectedProjectId();
-    if (filterProj) {
-      return allProjects().find((p) => p.project.id === filterProj) ?? null;
-    }
+    const filtered = selectedProject();
+    if (filtered) return filtered;
     return allProjects()[0] ?? null;
   });
 
@@ -1664,101 +1706,113 @@ export const T3UiProvider: ParentComponent<{
   };
 
   const switchProject = (
-    target: { readonly environmentId: EnvironmentId; readonly projectId: ProjectId } | null,
-    options?: { readonly silent?: boolean; readonly startNewThread?: boolean },
+    target: ScopedProjectRef | null,
+    options?: {
+      readonly silent?: boolean;
+      readonly startNewThread?: boolean;
+      readonly clearEnvFilter?: boolean;
+    },
   ) => {
-    appState.clearPendingLaunchCwd();
-    if (!target) {
-      appState.setSelectedProjectId(null);
-      if (!options?.silent) {
-        appState.pushToast("Project: All projects", "info");
+    batch(() => {
+      appState.clearPendingLaunchCwd();
+      if (!target) {
+        appState.setSelectedProjectRef(null);
+        if (options?.clearEnvFilter) {
+          appState.setSelectedEnvFilter(null);
+        }
+        if (!options?.silent) {
+          appState.pushToast("Project: All projects", "info");
+        }
+        return;
       }
-      return;
-    }
 
-    const projEntry =
-      allProjects().find(
-        (p) => p.environmentId === target.environmentId && p.project.id === target.projectId,
-      ) ?? allProjects().find((p) => p.project.id === target.projectId);
-    const envId = projEntry?.environmentId ?? target.environmentId;
-    const projectId = projEntry?.project.id ?? target.projectId;
-    const projectTitle = projEntry?.project.title ?? String(projectId);
+      const projEntry =
+        allProjects().find(
+          (p) => p.environmentId === target.environmentId && p.project.id === target.projectId,
+        ) ?? allProjects().find((p) => p.project.id === target.projectId);
+      const envId = projEntry?.environmentId ?? target.environmentId;
+      const projectId = projEntry?.project.id ?? target.projectId;
+      const projectTitle = projEntry?.project.title ?? String(projectId);
 
-    appState.setSelectedProjectId(projectId);
-    const currentEnvFilter = appState.selectedEnvFilter();
-    if (currentEnvFilter && currentEnvFilter !== envId) {
-      appState.setSelectedEnvFilter(envId);
-    }
-    appState.setActiveEnvironmentId(envId);
-
-    if (options?.startNewThread) {
-      startNewDraftForProject(envId, projectId);
-      if (!options?.silent) {
-        appState.pushToast(`New thread in ${projectTitle}`, "info");
+      appState.setSelectedProjectRef({ environmentId: envId, projectId });
+      const currentEnvFilter = appState.selectedEnvFilter();
+      if (currentEnvFilter && currentEnvFilter !== envId) {
+        appState.setSelectedEnvFilter(null);
       }
-      return;
-    }
+      appState.setActiveEnvironmentId(envId);
 
-    const orderedAll = partitionPresentedSidebarThreads(allPresentedListedThreads(), {
-      nowMs: snoozeWakeClock(),
-      boringSidebar: appState.preferences().boringSidebar,
-    }).ordered.map((entry) => entry.item);
+      if (options?.startNewThread) {
+        startNewDraftForProject(envId, projectId);
+        if (!options?.silent) {
+          appState.pushToast(`New thread in ${projectTitle}`, "info");
+        }
+        return;
+      }
 
-    const active = activeThreadShell();
-    const action = resolveProjectSwitchAction({
-      target: { environmentId: envId, projectId },
-      hasActiveDraft: appState.activeDraft() !== null,
-      activeThread: active
-        ? { environmentId: active.environmentId, projectId: active.thread.projectId }
-        : null,
-      orderedProjectThreads: orderedAll,
+      const targetScopedPresented = presentSidebarThreads(
+        filterListedThreads(allThreads(), { environmentId: envId, projectId }),
+        threadStatusContext(),
+      );
+      const orderedProjectThreads = partitionPresentedSidebarThreads(targetScopedPresented, {
+        nowMs: snoozeWakeClock(),
+        boringSidebar: appState.preferences().boringSidebar,
+      }).ordered.map((entry) => entry.item);
+
+      const curDraft = appState.activeDraft();
+      const active = activeThreadShell();
+      const action = resolveProjectSwitchAction({
+        target: { environmentId: envId, projectId },
+        hasActiveDraft: curDraft !== null,
+        activeThread: active
+          ? { environmentId: active.environmentId, projectId: active.thread.projectId }
+          : null,
+        orderedProjectThreads,
+      });
+
+      switch (action.kind) {
+        case "update-draft": {
+          const draftChanged =
+            curDraft === null ||
+            curDraft.environmentId !== action.environmentId ||
+            curDraft.projectId !== action.projectId;
+          if (draftChanged) {
+            const cfg = resolveConfigForEnv(action.environmentId);
+            const mode = appState.workspaceModeExplicit()
+              ? undefined
+              : resolveEffectiveWorkspaceMode({
+                  workspaceModeExplicit: false,
+                  workspaceMode: appState.workspaceMode(),
+                  config: cfg,
+                  project: projEntry?.project ?? null,
+                  localFallback: appState.preferences().defaultWorkspaceMode,
+                });
+            appState.retargetActiveDraft(
+              action.environmentId,
+              action.projectId,
+              mode !== undefined ? { workspaceMode: mode } : undefined,
+            );
+          }
+          break;
+        }
+        case "select-thread":
+          appState.selectThread(action.environmentId, action.threadId);
+          break;
+        case "start-draft":
+          startNewDraftForProject(action.environmentId, action.projectId);
+          break;
+        case "keep-thread":
+        case "clear-filter":
+          break;
+      }
+
+      if (!options?.silent) {
+        appState.pushToast(`Project: ${projectTitle}`, "info");
+      }
     });
-
-    switch (action.kind) {
-      case "update-draft": {
-        const cfg = resolveConfigForEnv(action.environmentId);
-        const mode = resolveEffectiveWorkspaceMode({
-          workspaceModeExplicit: false,
-          workspaceMode: appState.workspaceMode(),
-          config: cfg,
-          project: projEntry?.project ?? null,
-          localFallback: appState.preferences().defaultWorkspaceMode,
-        });
-        appState.retargetActiveDraft(action.environmentId, action.projectId, {
-          workspaceMode: mode,
-        });
-        break;
-      }
-      case "select-thread":
-        appState.selectThread(action.environmentId, action.threadId);
-        break;
-      case "start-draft":
-        startNewDraftForProject(action.environmentId, action.projectId);
-        break;
-      case "keep-thread":
-      case "clear-filter":
-        break;
-    }
-
-    if (!options?.silent) {
-      appState.pushToast(`Project: ${projectTitle}`, "info");
-    }
   };
 
-  const resolveNewThreadTargetProject = (): ScopedProject | null => {
-    const filteredPid = appState.selectedProjectId();
-    if (filteredPid) {
-      const envFilter = appState.selectedEnvFilter();
-      const filtered =
-        (envFilter
-          ? allProjects().find(
-              (p) => p.environmentId === envFilter && p.project.id === filteredPid,
-            )
-          : null) ?? allProjects().find((p) => p.project.id === filteredPid);
-      if (filtered) return filtered;
-    }
-    return activeProject();
-  };
+  const resolveNewThreadTargetProject = (): ScopedProject | null =>
+    selectedProject() ?? activeProject();
 
   const currentFocusedSurfaceKind = (): SurfaceKind => {
     if (surfaceManager.isNativeSplitMode) return props.surface.kind;
@@ -2741,6 +2795,7 @@ export const T3UiProvider: ParentComponent<{
     environmentIds,
     environmentLabels,
     primaryEnvId,
+    localEnvironmentId,
     activeServerConfig,
     serverConfigsByEnv,
     connectionStatesByEnv,
@@ -2756,6 +2811,7 @@ export const T3UiProvider: ParentComponent<{
     unsnoozeThread,
     archiveThread,
     activeThreadShell,
+    selectedProject,
     activeProject,
     resolvedModelSelection,
     startNewDraftForProject,

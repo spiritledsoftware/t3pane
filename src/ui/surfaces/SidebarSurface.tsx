@@ -79,15 +79,19 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     setCursorIndex(0);
   });
 
+  const effectiveScope = createMemo(() => {
+    const projectRef = ui.appState.selectedProjectRef();
+    const envFilter = ui.appState.selectedEnvFilter();
+    return {
+      environmentId: projectRef?.environmentId ?? envFilter ?? null,
+      projectId: projectRef?.projectId ?? null,
+    };
+  });
+
   const activeListedRef = createMemo(
     () => {
       const sel = ui.appState.activeThread();
-      return sel
-        ? resolveListedAncestorRef(sel, ui.allThreads(), {
-            environmentId: ui.appState.selectedEnvFilter(),
-            projectId: ui.appState.selectedProjectId(),
-          })
-        : null;
+      return sel ? resolveListedAncestorRef(sel, ui.allThreads(), effectiveScope()) : null;
     },
     null,
     {
@@ -96,10 +100,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
   );
 
   const scopedListedThreads = createMemo<ReadonlyArray<ScopedThread>>(() =>
-    filterListedThreads(ui.allThreads(), {
-      environmentId: ui.appState.selectedEnvFilter(),
-      projectId: ui.appState.selectedProjectId(),
-    }),
+    filterListedThreads(ui.allThreads(), effectiveScope()),
   );
 
   // Present scoped listed threads once so filters, shelves, timers, and rows reuse the same shells.
@@ -242,10 +243,18 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
         }
       >();
       const envFilter = ui.appState.selectedEnvFilter();
-      const projectFilter = ui.appState.selectedProjectId();
+      const projectRef = ui.appState.selectedProjectRef();
       for (const proj of ui.allProjects()) {
-        if (envFilter && proj.environmentId !== envFilter) continue;
-        if (projectFilter && proj.project.id !== projectFilter) continue;
+        if (projectRef) {
+          if (
+            proj.environmentId !== projectRef.environmentId ||
+            proj.project.id !== projectRef.projectId
+          ) {
+            continue;
+          }
+        } else if (envFilter && proj.environmentId !== envFilter) {
+          continue;
+        }
         const key = `${proj.environmentId}:${proj.project.id}`;
         byProj.set(key, {
           key,
@@ -554,7 +563,12 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
       void ui.surfaceManager.openOverlay({ kind: "project-picker" });
       return;
     }
-    if (noModifiers && key.name === "backspace" && ui.appState.selectedProjectId() !== null) {
+    if (noModifiers && key.name === "escape" && ui.appState.sidebarSearch().length > 0) {
+      key.preventDefault();
+      ui.appState.setSidebarSearch("");
+      return;
+    }
+    if (noModifiers && key.name === "backspace" && ui.appState.selectedProjectRef() !== null) {
       key.preventDefault();
       ui.switchProject(null);
       return;
@@ -565,19 +579,16 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
       const envs = ui.environmentIds();
       if (envs.length <= 1) return;
       const cur = ui.appState.selectedEnvFilter();
-      if (!cur) {
-        const next = envs[0]!;
-        ui.appState.setSelectedEnvFilter(next);
-        ui.appState.pushToast(`Environment: ${ui.environmentLabels().get(next) ?? next}`, "info");
-      } else {
-        const idx = envs.indexOf(cur);
-        const next = envs[idx + 1] ?? null;
-        ui.appState.setSelectedEnvFilter(next);
-        ui.appState.pushToast(
-          next ? `Environment: ${ui.environmentLabels().get(next) ?? next}` : "Environment: All",
-          "info",
-        );
+      const next = !cur ? envs[0]! : (envs[envs.indexOf(cur) + 1] ?? null);
+      ui.appState.setSelectedEnvFilter(next);
+      const curProj = ui.appState.selectedProjectRef();
+      if (next && curProj && curProj.environmentId !== next) {
+        ui.appState.setSelectedProjectRef(null);
       }
+      ui.appState.pushToast(
+        next ? `Environment: ${ui.environmentLabels().get(next) ?? next}` : "Environment: All",
+        "info",
+      );
       return;
     }
     if (noModifiers && key.name === "tab" && !props.standalone) {
@@ -701,10 +712,9 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     }
   });
 
-  const activeFilterProject = createMemo(() => {
-    const pid = ui.appState.selectedProjectId();
-    return pid ? ui.allProjects().find((p) => p.project.id === pid)?.project.title ?? "Project" : "All projects";
-  });
+  const activeFilterProject = createMemo(
+    () => ui.selectedProject()?.project.title ?? "All projects",
+  );
   const activeFilterEnvLabel = createMemo(() => {
     const eid = ui.appState.selectedEnvFilter();
     return eid ? ui.environmentLabels().get(eid) ?? eid : `All (${ui.environmentIds().length})`;
@@ -871,7 +881,12 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
               const envs = ui.environmentIds();
               const cur = ui.appState.selectedEnvFilter();
               const idx = cur ? envs.indexOf(cur) : -1;
-              ui.appState.setSelectedEnvFilter(envs[idx + 1] ?? null);
+              const next = envs[idx + 1] ?? null;
+              ui.appState.setSelectedEnvFilter(next);
+              const curProj = ui.appState.selectedProjectRef();
+              if (next && curProj && curProj.environmentId !== next) {
+                ui.appState.setSelectedProjectRef(null);
+              }
             }}
           >
             {truncateText(`${ui.icons().server} ${activeFilterEnvLabel()}`, Math.max(8, width() - 6))}
