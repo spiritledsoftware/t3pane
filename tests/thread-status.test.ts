@@ -1,27 +1,19 @@
 import { describe, expect, test } from "bun:test";
 import {
   AVAILABLE_CONNECTION_STATE,
-  type SupervisorConnectionState,
+  ConnectionBlockedError,
 } from "@t3tools/client-runtime/connection";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import {
   EnvironmentId,
   ProjectId,
-  ProviderInstanceId,
   RunId,
   RuntimeRequestId,
   ThreadId,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-import { Atom, AtomRegistry } from "effect/reactivity";
-import type net from "node:net";
-import { createSocketRenderer } from "../src/daemon/virtualTty.ts";
-import { SurfaceManager, type SurfaceRecord } from "../src/daemon/surfaceManager.ts";
-import { NoneMuxProvider } from "../src/mux/providers/none.ts";
-import type { T3ClientRuntime } from "../src/runtime/clientRuntime.ts";
-import { createAppState } from "../src/state/appState.ts";
 import {
   buildThreadStatusContext,
   isThreadActivelySpinning,
@@ -32,8 +24,15 @@ import {
   resolveThreadStatusBadge,
   shouldShowSidebarStatusLabel,
 } from "../src/state/threadStatus.ts";
-import { mountSurface } from "../src/ui/mountSurface.tsx";
 import { getIcons, UNICODE_ICONS } from "../src/ui/theme/icons.ts";
+import { createVirtualTtyHarness } from "./helpers/liveTuiHarness.ts";
+import {
+  createStubRuntime,
+  makeConnectionState,
+  makeProjectShell,
+  makeShellSnapshot,
+  makeThreadShell as makeSharedThreadShell,
+} from "./helpers/mockRuntime.ts";
 
 const ENV_LOCAL = EnvironmentId.make("env-local");
 const ENV_REMOTE = EnvironmentId.make("env-remote");
@@ -43,71 +42,23 @@ const NOW_MS = Date.parse(NOW_ISO);
 function makeThreadShell(
   overrides: Partial<OrchestrationV2ThreadShell> = {},
 ): OrchestrationV2ThreadShell {
-  const id = overrides.id ?? ThreadId.make("thread-1");
   const createdAt = DateTime.makeUnsafe("2026-12-20T11:00:00.000Z");
   const visitedAt = DateTime.makeUnsafe("2026-12-20T11:30:00.000Z");
   const completedAt = DateTime.makeUnsafe("2026-12-20T11:45:00.000Z");
-  return {
-    createdBy: "user",
-    creationSource: "web",
-    id,
-    projectId: ProjectId.make("proj-1"),
+  return makeSharedThreadShell({
     title: "Coordinate subagents",
-    providerInstanceId: ProviderInstanceId.make("antigravity"),
-    modelSelection: {
-      instanceId: ProviderInstanceId.make("antigravity"),
-      model: "gemini-4-neon",
-    },
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: null,
-    worktreePath: null,
-    pullRequests: [],
-    lineage: {
-      parentThreadId: null,
-      relationshipToParent: null,
-      rootThreadId: id,
-    },
-    forkedFrom: null,
-    activeProviderThreadId: null,
     latestRunId: RunId.make("run-1"),
     latestRunRequestedAt: createdAt,
     latestRunStartedAt: createdAt,
     latestRunCompletedAt: completedAt,
-    activeRunId: null,
-    activityRunStartedAt: null,
-    activityRunStatus: null,
-    blockedOnThreadWait: false,
     status: "completed",
-    lastError: null,
-    pendingRuntimeRequest: null,
-    pendingGuestMessageCount: 0,
-    latestVisibleMessage: null,
-    latestUserMessageAt: createdAt,
-    hasActionableProposedPlan: false,
-    pendingBackgroundTasks: [],
-    providerInstanceHistory: [],
-    goal: null,
     itemCount: 2,
     visibleItemCount: 2,
     createdAt,
     updatedAt: completedAt,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
     lastVisitedAt: visitedAt,
-    deletedAt: null,
     ...overrides,
-  };
-}
-
-function dumpRenderer(renderer: {
-  currentRenderBuffer: { getSpanLines(): Array<{ spans: Array<{ text: string }> }> };
-}): string {
-  return renderer.currentRenderBuffer
-    .getSpanLines()
-    .map((line) => line.spans.map((s) => s.text).join(""))
-    .join("\n");
+  });
 }
 
 describe("resolveThreadStatusBadge", () => {
@@ -552,50 +503,56 @@ describe("resolveThreadStatusBadge", () => {
       },
       {
         name: "connecting attempt 1 -> Connecting",
-        state: { phase: "connecting", attempt: 1, lastFailure: null } as unknown as SupervisorConnectionState,
+        state: makeConnectionState({ phase: "connecting", attempt: 1 }),
         expectedKind: "connecting" as const,
         expectedLabel: "Connecting",
         expectedIcon: UNICODE_ICONS.connecting,
       },
       {
         name: "connecting attempt > 1 -> Reconnecting",
-        state: { phase: "connecting", attempt: 2, lastFailure: null } as unknown as SupervisorConnectionState,
+        state: makeConnectionState({ phase: "connecting", attempt: 2 }),
         expectedKind: "reconnecting" as const,
         expectedLabel: "Reconnecting",
         expectedIcon: UNICODE_ICONS.reconnecting,
       },
       {
         name: "backoff -> Reconnecting",
-        state: { phase: "backoff", attempt: 2, lastFailure: null } as unknown as SupervisorConnectionState,
+        state: makeConnectionState({ phase: "backoff", attempt: 2 }),
         expectedKind: "reconnecting" as const,
         expectedLabel: "Reconnecting",
         expectedIcon: UNICODE_ICONS.reconnecting,
       },
       {
         name: "offline -> Offline",
-        state: { phase: "offline", attempt: 0, lastFailure: null } as unknown as SupervisorConnectionState,
+        state: makeConnectionState({ phase: "offline", attempt: 0 }),
         expectedKind: "offline" as const,
         expectedLabel: "Offline",
         expectedIcon: UNICODE_ICONS.offline,
       },
       {
         name: "blocked error -> Offline",
-        state: {
+        state: makeConnectionState({
           phase: "blocked",
           attempt: 1,
-          lastFailure: { reason: "authentication", message: "Denied", traceId: null },
-        } as unknown as SupervisorConnectionState,
+          lastFailure: new ConnectionBlockedError({
+            reason: "authentication",
+            detail: "Denied",
+          }),
+        }),
         expectedKind: "offline" as const,
         expectedLabel: "Offline",
         expectedIcon: UNICODE_ICONS.offline,
       },
       {
         name: "blocked unsupported -> Offline",
-        state: {
+        state: makeConnectionState({
           phase: "blocked",
           attempt: 1,
-          lastFailure: { reason: "unsupported", message: "Too old", traceId: null },
-        } as unknown as SupervisorConnectionState,
+          lastFailure: new ConnectionBlockedError({
+            reason: "unsupported",
+            detail: "Too old",
+          }),
+        }),
         expectedKind: "offline" as const,
         expectedLabel: "Offline",
         expectedIcon: UNICODE_ICONS.offline,
@@ -664,8 +621,8 @@ describe("resolveThreadStatusBadge", () => {
         createdAt: DateTime.makeUnsafe(NOW_ISO),
       },
     });
-    const offlineState = { phase: "offline", attempt: 0, lastFailure: null } as unknown as SupervisorConnectionState;
-    const connectedState = { phase: "connected", attempt: 0, lastFailure: null } as unknown as SupervisorConnectionState;
+    const offlineState = makeConnectionState({ phase: "offline", attempt: 0 });
+    const connectedState = makeConnectionState({ phase: "connected", attempt: 0 });
     const offlineContext = buildThreadStatusContext(
       [{ environmentId: ENV_LOCAL, thread: approvalWhileOffline }],
       { connectionStatesByEnv: new Map([[ENV_LOCAL, offlineState]]) },
@@ -754,18 +711,11 @@ describe("resolveThreadStatusBadge", () => {
 
 describe("SidebarSurface rendering for threads waiting on subagents", () => {
   test("renders Waiting label and icon (not Done) in the Working shelf, and rolls up child approval to Active", async () => {
-    const registry = AtomRegistry.make();
     const projectId = ProjectId.make("proj-1");
     const waitingId = ThreadId.make("thread-waiting");
     const doneId = ThreadId.make("thread-done");
     const approvalParentId = ThreadId.make("thread-subagent-approval");
     const approvalChildId = ThreadId.make("child-approval");
-
-    const catalogAtom = Atom.make({
-      entries: new Map([
-        [ENV_LOCAL, { enabled: true, target: { label: "Local" }, unsupportedReason: undefined }],
-      ]),
-    });
 
     const waitingThread = makeThreadShell({
       id: waitingId,
@@ -817,93 +767,42 @@ describe("SidebarSurface rendering for threads waiting on subagents", () => {
       },
     });
 
-    const snapshotsAtom = Atom.make(
-      new Map([
-        [
-          ENV_LOCAL,
-          {
-            projects: [{ id: projectId, title: "t3pane", workspaceRoot: "/t3pane", scripts: [] }],
+    const runtime = createStubRuntime({
+      environments: [
+        {
+          environmentId: ENV_LOCAL,
+          label: "Local",
+          snapshot: makeShellSnapshot({
+            projects: [makeProjectShell({ id: projectId, title: "t3pane", workspaceRoot: "/t3pane" })],
             threads: [waitingThread, doneThread, approvalParent, approvalChild],
-          },
-        ],
-      ]),
-    );
-
-    const stubRuntime = {
-      discovered: null,
-      hasAuth: false,
-      registry,
-      atoms: {
-        catalog: { catalogValueAtom: catalogAtom },
-        allShellSnapshotsAtom: snapshotsAtom,
-        allServerConfigsAtom: Atom.make(new Map()),
-        server: { configValueAtom: () => Atom.make(null) },
-        shell: { stateValueAtom: () => Atom.make(null) },
-        threadDetails: {
-          threadAtom: () => Atom.make(null),
-          isolatedTimelineVisibleTurnItemsAtom: () => Atom.make([]),
-          pendingRequestsAtom: () => Atom.make(null),
-          queueWorkflowAtom: () => Atom.make(null),
-          checkpointSummariesAtom: () => Atom.make([]),
+          }),
         },
-      },
-      notifyWakeup() {},
-      async dispose() {
-        await registry.dispose();
-      },
-    } as unknown as T3ClientRuntime;
-
-    const appState = createAppState();
-    const mux = new NoneMuxProvider();
-    const surfaceManager = new SurfaceManager({
-      runtime: stubRuntime,
-      appState,
-      mux,
-      socketPath: "/tmp/unused.sock",
-      cliEntryPath: "/unused",
-      mountFn: mountSurface,
-      onQuit: async () => {},
+      ],
     });
 
-    const fakeSocket = {
-      destroyed: false,
-      writable: true,
-      write: () => true,
-    } as unknown as net.Socket;
-    const tty = await createSocketRenderer(fakeSocket, {
-      surfaceId: "sidebar",
-      cols: 44,
-      rows: 26,
-      pid: process.pid,
-      env: {},
-    });
-
-    const surface: SurfaceRecord = {
-      id: "sidebar",
-      kind: "sidebar",
-      primary: true,
-      floating: false,
-      params: {},
-      paneId: null,
-      socket: null,
-      tty,
-      title: "Sidebar",
-    };
+    const h = await createVirtualTtyHarness({ runtime });
 
     try {
-      await mountSurface(tty.renderer, surface, {
-        runtime: stubRuntime,
-        appState,
-        mux,
-        surfaceManager,
+      const sidebar = await h.mountSurface({
+        id: "sidebar",
+        kind: "sidebar",
+        primary: true,
+        cols: 44,
+        rows: 26,
+        title: "Sidebar",
       });
-      await Bun.sleep(150);
-      tty.renderer.requestRender();
-      await Bun.sleep(50);
 
-      const rendered = dumpRenderer(tty.renderer);
+      await sidebar.waitFor(
+        () =>
+          sidebar.getScreen().includes("Finished task") &&
+          sidebar.getScreen().includes("Deploy with helper") &&
+          sidebar.getScreen().includes("Orchestrate workers"),
+        { description: "sidebar threads with subagent statuses to render" },
+      );
+
+      const rendered = sidebar.getScreen();
       const lines = rendered.split("\n");
-      const icons = getIcons(appState.tuiSettings().nerdFontIcons);
+      const icons = getIcons(h.appState.tuiSettings().nerdFontIcons);
 
       // Finished thread keeps its checkmark (Done)
       const doneLine = lines.find((line) => line.includes("Finished task"));
@@ -926,23 +825,14 @@ describe("SidebarSurface rendering for threads waiting on subagents", () => {
       expect(lines[waitingTitleIdx]).not.toContain(icons.done);
       expect(lines[waitingTitleIdx + 1]).toContain("Waiting");
     } finally {
-      await tty.destroy();
-      await stubRuntime.dispose();
+      await h.cleanup();
     }
   });
 
   test("renders Reconnecting and Offline labels (non-spinning) for active/waiting threads when environment disconnects", async () => {
-    const registry = AtomRegistry.make();
     const projectId = ProjectId.make("proj-1");
     const runningId = ThreadId.make("thread-live-disconn");
     const waitingId = ThreadId.make("thread-wait-disconn");
-
-    const catalogAtom = Atom.make({
-      entries: new Map([
-        [ENV_LOCAL, { enabled: true, target: { label: "Local" }, unsupportedReason: undefined }],
-        [ENV_REMOTE, { enabled: true, target: { label: "Remote" }, unsupportedReason: undefined }],
-      ]),
-    });
 
     const runningThread = makeThreadShell({
       id: runningId,
@@ -962,113 +852,50 @@ describe("SidebarSurface rendering for threads waiting on subagents", () => {
       runningSubagentCount: 1,
     });
 
-    const snapshotsAtom = Atom.make(
-      new Map([
-        [
-          ENV_LOCAL,
-          {
-            projects: [{ id: projectId, title: "t3pane", workspaceRoot: "/t3pane", scripts: [] }],
+    const runtime = createStubRuntime({
+      environments: [
+        {
+          environmentId: ENV_LOCAL,
+          label: "Local",
+          snapshot: makeShellSnapshot({
+            projects: [makeProjectShell({ id: projectId, title: "t3pane", workspaceRoot: "/t3pane" })],
             threads: [runningThread],
-          },
-        ],
-        [
-          ENV_REMOTE,
-          {
-            projects: [{ id: projectId, title: "remote", workspaceRoot: "/remote", scripts: [] }],
-            threads: [waitingThread],
-          },
-        ],
-      ]),
-    );
-
-    const connectionStatesAtom = Atom.make(
-      new Map<EnvironmentId, SupervisorConnectionState>([
-        [
-          ENV_LOCAL,
-          { phase: "backoff", attempt: 2, lastFailure: null } as unknown as SupervisorConnectionState,
-        ],
-        [
-          ENV_REMOTE,
-          { phase: "offline", attempt: 0, lastFailure: null } as unknown as SupervisorConnectionState,
-        ],
-      ]),
-    );
-
-    const stubRuntime = {
-      discovered: null,
-      hasAuth: false,
-      registry,
-      atoms: {
-        catalog: { catalogValueAtom: catalogAtom },
-        allShellSnapshotsAtom: snapshotsAtom,
-        allServerConfigsAtom: Atom.make(new Map()),
-        allConnectionStatesAtom: connectionStatesAtom,
-        server: { configValueAtom: () => Atom.make(null) },
-        shell: { stateValueAtom: () => Atom.make(null) },
-        threadDetails: {
-          threadAtom: () => Atom.make(null),
-          isolatedTimelineVisibleTurnItemsAtom: () => Atom.make([]),
-          pendingRequestsAtom: () => Atom.make(null),
-          queueWorkflowAtom: () => Atom.make(null),
-          checkpointSummariesAtom: () => Atom.make([]),
+          }),
+          connectionState: makeConnectionState({ phase: "backoff", attempt: 2 }),
         },
-      },
-      notifyWakeup() {},
-      async dispose() {
-        await registry.dispose();
-      },
-    } as unknown as T3ClientRuntime;
-
-    const appState = createAppState();
-    const mux = new NoneMuxProvider();
-    const surfaceManager = new SurfaceManager({
-      runtime: stubRuntime,
-      appState,
-      mux,
-      socketPath: "/tmp/unused.sock",
-      cliEntryPath: "/unused",
-      mountFn: mountSurface,
-      onQuit: async () => {},
+        {
+          environmentId: ENV_REMOTE,
+          label: "Remote",
+          snapshot: makeShellSnapshot({
+            projects: [makeProjectShell({ id: projectId, title: "remote", workspaceRoot: "/remote" })],
+            threads: [waitingThread],
+          }),
+          connectionState: makeConnectionState({ phase: "offline", attempt: 0 }),
+        },
+      ],
     });
 
-    const fakeSocket = {
-      destroyed: false,
-      writable: true,
-      write: () => true,
-    } as unknown as net.Socket;
-    const tty = await createSocketRenderer(fakeSocket, {
-      surfaceId: "sidebar",
-      cols: 44,
-      rows: 26,
-      pid: process.pid,
-      env: {},
-    });
-
-    const surface: SurfaceRecord = {
-      id: "sidebar",
-      kind: "sidebar",
-      primary: true,
-      floating: false,
-      params: {},
-      paneId: null,
-      socket: null,
-      tty,
-      title: "Sidebar",
-    };
+    const h = await createVirtualTtyHarness({ runtime });
 
     try {
-      await mountSurface(tty.renderer, surface, {
-        runtime: stubRuntime,
-        appState,
-        mux,
-        surfaceManager,
+      const sidebar = await h.mountSurface({
+        id: "sidebar",
+        kind: "sidebar",
+        primary: true,
+        cols: 44,
+        rows: 26,
+        title: "Sidebar",
       });
-      await Bun.sleep(150);
-      tty.renderer.requestRender();
-      await Bun.sleep(50);
 
-      const lines = dumpRenderer(tty.renderer).split("\n");
-      const icons = getIcons(appState.tuiSettings().nerdFontIcons);
+      await sidebar.waitFor(
+        () =>
+          sidebar.getScreen().includes("Build release") &&
+          sidebar.getScreen().includes("Remote workers"),
+        { description: "disconnected sidebar threads to render" },
+      );
+
+      const lines = sidebar.getScreen().split("\n");
+      const icons = getIcons(h.appState.tuiSettings().nerdFontIcons);
 
       const runningIdx = lines.findIndex((line) => line.includes("Build release"));
       expect(runningIdx).toBeGreaterThan(-1);
@@ -1080,8 +907,7 @@ describe("SidebarSurface rendering for threads waiting on subagents", () => {
       expect(lines[waitingIdx]).toContain(icons.offline);
       expect(lines[waitingIdx + 1]).toContain("Offline");
     } finally {
-      await tty.destroy();
-      await stubRuntime.dispose();
+      await h.cleanup();
     }
   });
 });

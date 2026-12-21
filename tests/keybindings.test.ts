@@ -1,26 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
-import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import type { KeyEvent } from "@opentui/core";
 import { STATIC_KEYBINDING_COMMANDS } from "@t3tools/contracts";
-import { Atom, AtomRegistry } from "effect/reactivity";
-import {
-  FrameDecoder,
-  FrameType,
-  encodeFrame,
-  encodeJsonFrame,
-} from "../src/attach/protocol.ts";
-import { startDaemonServer } from "../src/daemon/server.ts";
-import { NoneMuxProvider } from "../src/mux/providers/none.ts";
-import type { T3ClientRuntime } from "../src/runtime/clientRuntime.ts";
 import {
   getLegacyUserKeybindingsPath,
   getTuiKeybindingsPath,
 } from "../src/runtime/paths.ts";
 import { createAppState } from "../src/state/appState.ts";
-import { mountSurface } from "../src/ui/mountSurface.tsx";
 import {
   ensureKeybindingsStarterFile,
   loadTuiKeybindingsFile,
@@ -58,23 +46,9 @@ import {
   type RawUserKeybindingRule,
   type TuiKeyContextInput,
 } from "../src/state/keybindings.ts";
+import { makeKeyEvent, startLiveTuiSurface, waitFor } from "./helpers/liveTuiHarness.ts";
 
-function fakeKey(partial: Partial<KeyEvent> & { name: string }): KeyEvent {
-  const ev = {
-    name: partial.name,
-    ctrl: partial.ctrl ?? false,
-    meta: partial.meta ?? false,
-    option: partial.option ?? false,
-    shift: partial.shift ?? false,
-    super: partial.super ?? false,
-    sequence: partial.sequence ?? "",
-    defaultPrevented: false,
-    preventDefault() {
-      ev.defaultPrevented = true;
-    },
-  };
-  return ev as unknown as KeyEvent;
-}
+const fakeKey = makeKeyEvent;
 
 function ctx(overrides: Partial<TuiKeyContextInput> = {}, leaderKey = "space") {
   return createTuiKeyContext(
@@ -93,19 +67,11 @@ async function waitForCondition(
   describeState: () => string,
   options: { readonly timeoutMs?: number; readonly intervalMs?: number } = {},
 ): Promise<void> {
-  const timeoutMs = options.timeoutMs ?? 2000;
-  const intervalMs = options.intervalMs ?? 20;
-  const deadline = Date.now() + timeoutMs;
-
-  while (!predicate()) {
-    const remainingMs = deadline - Date.now();
-    if (remainingMs <= 0) {
-      throw new Error(
-        `Timed out after ${timeoutMs}ms waiting for condition (${describeState()})`,
-      );
-    }
-    await Bun.sleep(Math.min(intervalMs, remainingMs));
-  }
+  await waitFor(predicate, {
+    timeoutMs: options.timeoutMs ?? 2000,
+    intervalMs: options.intervalMs ?? 20,
+    description: describeState,
+  });
 }
 
 describe("Command ID taxonomy & metadata", () => {
@@ -1108,122 +1074,43 @@ describe("Keymap Cheatsheet prefix shadowing alignment", () => {
 });
 
 describe("Live OpenTUI prependListener dispatch, combo leaderKey WhichKeyBar, & Keymap Cheatsheet", () => {
-  const ESC = String.fromCharCode(0x1b);
-  const BEL = String.fromCharCode(0x07);
-  const stripAnsi = (text: string) =>
-    text
-      .replace(new RegExp(`${ESC}\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\)`, "g"), "")
-      .replace(new RegExp(`${ESC}\\[[0-?]*[ -/]*[@-~]`, "g"), "")
-      .replace(new RegExp(`${ESC}[P_^][^${ESC}]*${ESC}\\\\`, "g"), "")
-      .replace(new RegExp(`${ESC}[@-Z\\\\-_]`, "g"), "");
-
   test("triggers Ctrl+X combo leader WhichKeyBar inside INSERT mode and renders dynamic Keymap & Settings", async () => {
-    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-kb-live-"));
-    const prevT3Home = process.env.T3_HOME;
-    process.env.T3_HOME = tmpHome;
-
-    const registry = AtomRegistry.make();
-    const runtime = {
-      discovered: null,
-      hasAuth: false,
-      registry,
-      atoms: {
-        catalog: { catalogValueAtom: Atom.make({ isReady: true, entries: new Map() }) },
-        allShellSnapshotsAtom: Atom.make(new Map()),
-        allServerConfigsAtom: Atom.make(new Map()),
-        server: { configValueAtom: () => Atom.make(null) },
-        shell: { stateValueAtom: () => Atom.make(null) },
-        threadDetails: {
-          threadAtom: () => Atom.make(null),
-          isolatedTimelineVisibleTurnItemsAtom: () => Atom.make([]),
-          pendingRequestsAtom: () => Atom.make(null),
-          queueWorkflowAtom: () => Atom.make(null),
-          checkpointSummariesAtom: () => Atom.make([]),
-        },
+    const h = await startLiveTuiSurface({
+      isolateHome: true,
+      surfaceId: "main",
+      cols: 120,
+      rows: 36,
+      beforeStart: () => {
+        saveTuiSettings({ leaderKey: "ctrl+x" });
       },
-      notifyWakeup() {},
-      async dispose() {
-        await registry.dispose();
-      },
-    } as unknown as T3ClientRuntime;
-
-    const appState = createAppState();
-    appState.updateTuiSettings({ leaderKey: "ctrl+x" });
-    const sockPath = path.join(tmpHome, `kb-live-${process.pid}.sock`);
-
-    const daemon = await startDaemonServer({
-      sessionName: `kb-live-${process.pid}`,
-      socketPath: sockPath,
-      runtime,
-      appState,
-      mux: new NoneMuxProvider(),
-      cliEntryPath: "/unused",
-      mountFn: mountSurface,
     });
 
     try {
-      let out = "";
-      const sock = net.createConnection(sockPath);
-      const decoder = new FrameDecoder();
-      await new Promise<void>((resolve, reject) => {
-        sock.on("connect", () => {
-          sock.write(
-            encodeJsonFrame(FrameType.HELLO, {
-              surfaceId: "main",
-              cols: 120,
-              rows: 36,
-              pid: process.pid,
-              env: { TERM: "xterm-256color" },
-            }),
-          );
-          resolve();
-        });
-        sock.on("error", reject);
-      });
-      sock.on("data", (chunk: Buffer) => {
-        for (const f of decoder.push(chunk)) {
-          if (f.type === FrameType.OUTPUT) out += f.payload.toString("utf8");
-        }
-      });
-
-      const waitForText = async (needle: string, timeoutMs = 4000) => {
-        const deadline = Date.now() + timeoutMs;
-        while (Date.now() < deadline) {
-          if (stripAnsi(out).includes(needle)) return true;
-          await Bun.sleep(25);
-        }
-        return false;
-      };
-
-      expect(await waitForText("Ctrl+X leader")).toBe(true);
+      await h.waitForText("Ctrl+X leader");
 
       // Send Ctrl+X (0x18) while in INSERT mode -> opens WhichKeyBar with "Ctrl+X · Leader"
-      out = "";
-      sock.write(encodeFrame(FrameType.INPUT, Buffer.from([0x18])));
-      expect(await waitForText("Ctrl+X · Leader")).toBe(true);
+      h.clearOutput();
+      h.sendKeys(Buffer.from([0x18]));
+      await h.waitForText("Ctrl+X · Leader");
 
       // Press `?` continuation -> opens dynamic "Keymap & Key Sequences" overlay!
-      out = "";
-      sock.write(encodeFrame(FrameType.INPUT, Buffer.from("?", "utf8")));
-      expect(await waitForText("Keymap & Key Sequences")).toBe(true);
-      expect(await waitForText("Ctrl+X · Leader (<leader>)")).toBe(true);
+      h.clearOutput();
+      h.sendKeys("?");
+      await h.waitForText("Keymap & Key Sequences");
+      await h.waitForText("Ctrl+X · Leader (<leader>)");
 
       // Dismiss overlay with Esc, then open Settings -> Keybindings and verify Leader Key row renders
-      out = "";
-      sock.write(encodeFrame(FrameType.INPUT, Buffer.from([0x1b])));
-      await Bun.sleep(60);
-      appState.setSettingsSection("keybindings");
-      appState.setSingleMainView("settings");
-      expect(await waitForText("Leader Key (<leader>)")).toBe(true);
-      expect(await waitForText("Leader: [ctrl+x]")).toBe(true);
-
-      sock.end();
+      h.clearOutput();
+      h.sendKeys(Buffer.from([0x1b]));
+      await h.waitFor(() => h.appState.overlay().kind === "none", {
+        description: "keymap overlay to dismiss on Esc",
+      });
+      h.appState.setSettingsSection("keybindings");
+      h.appState.setSingleMainView("settings");
+      await h.waitForText("Leader Key (<leader>)");
+      await h.waitForText("Leader: [ctrl+x]");
     } finally {
-      await daemon.close();
-      await runtime.dispose();
-      if (prevT3Home === undefined) delete process.env.T3_HOME;
-      else process.env.T3_HOME = prevT3Home;
-      fs.rmSync(tmpHome, { recursive: true, force: true });
+      await h.cleanup();
     }
   });
 });

@@ -3,20 +3,12 @@ import { threadKey } from "@t3tools/client-runtime/state/entities";
 import {
   EnvironmentId,
   ProjectId,
-  ProviderInstanceId,
   RunId,
   RuntimeRequestId,
   ThreadId,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-import { Atom, AtomRegistry } from "effect/reactivity";
-import type net from "node:net";
-import { createSocketRenderer } from "../src/daemon/virtualTty.ts";
-import { SurfaceManager, type SurfaceRecord } from "../src/daemon/surfaceManager.ts";
-import { NoneMuxProvider } from "../src/mux/providers/none.ts";
-import type { T3ClientRuntime } from "../src/runtime/clientRuntime.ts";
-import { createAppState } from "../src/state/appState.ts";
 import {
   createOscTrackerState,
   deriveThreadOscStatus,
@@ -28,8 +20,14 @@ import {
   presentThreadForStatus,
   resolveThreadStatusBadge,
 } from "../src/state/threadStatus.ts";
-import { mountSurface } from "../src/ui/mountSurface.tsx";
 import { UNICODE_ICONS } from "../src/ui/theme/icons.ts";
+import { createVirtualTtyHarness } from "./helpers/liveTuiHarness.ts";
+import {
+  createStubRuntime,
+  makeProjectShell,
+  makeShellSnapshot,
+  makeThreadShell as makeSharedThreadShell,
+} from "./helpers/mockRuntime.ts";
 
 const ENV_LOCAL = EnvironmentId.make("env-local");
 const ENV_REMOTE = EnvironmentId.make("env-remote");
@@ -39,62 +37,23 @@ const NOW_MS = Date.parse(NOW_ISO);
 function makeThreadShell(
   overrides: Partial<OrchestrationV2ThreadShell> = {},
 ): OrchestrationV2ThreadShell {
-  const id = overrides.id ?? ThreadId.make("thread-1");
   const createdAt = DateTime.makeUnsafe("2026-12-20T11:00:00.000Z");
   const visitedAt = DateTime.makeUnsafe("2026-12-20T11:30:00.000Z");
   const completedAt = DateTime.makeUnsafe("2026-12-20T11:45:00.000Z");
-  return {
-    createdBy: "user",
-    creationSource: "web",
-    id,
-    projectId: ProjectId.make("proj-1"),
+  return makeSharedThreadShell({
     title: "Fix auth",
-    providerInstanceId: ProviderInstanceId.make("antigravity"),
-    modelSelection: {
-      instanceId: ProviderInstanceId.make("antigravity"),
-      model: "gemini-4-neon",
-    },
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: null,
-    worktreePath: null,
-    pullRequests: [],
-    lineage: {
-      parentThreadId: null,
-      relationshipToParent: null,
-      rootThreadId: id,
-    },
-    forkedFrom: null,
-    activeProviderThreadId: null,
     latestRunId: RunId.make("run-1"),
     latestRunRequestedAt: createdAt,
     latestRunStartedAt: createdAt,
     latestRunCompletedAt: completedAt,
-    activeRunId: null,
-    activityRunStartedAt: null,
-    activityRunStatus: null,
-    blockedOnThreadWait: false,
     status: "completed",
-    lastError: null,
-    pendingRuntimeRequest: null,
-    pendingGuestMessageCount: 0,
-    latestVisibleMessage: null,
-    latestUserMessageAt: createdAt,
-    hasActionableProposedPlan: false,
-    pendingBackgroundTasks: [],
-    providerInstanceHistory: [],
-    goal: null,
     itemCount: 2,
     visibleItemCount: 2,
     createdAt,
     updatedAt: completedAt,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
     lastVisitedAt: visitedAt,
-    deletedAt: null,
     ...overrides,
-  };
+  });
 }
 
 describe("deriveThreadOscStatus, formatThreadOscTitle & stepOscTrackerBatch", () => {
@@ -740,16 +699,9 @@ describe("deriveThreadOscStatus, formatThreadOscTitle & stepOscTrackerBatch", ()
 
 describe("T3UiProvider OSC emission integration", () => {
   test("notifies once from primary pane across all listed threads, suppresses thread-switch false positives, and emits zero duplicate notifications on secondary/pinned panes", async () => {
-    const registry = AtomRegistry.make();
     const projectId = ProjectId.make("proj-1");
     const runningId = ThreadId.make("thread-running-osc");
     const idleId = ThreadId.make("thread-idle-osc");
-
-    const catalogAtom = Atom.make({
-      entries: new Map([
-        [ENV_LOCAL, { enabled: true, target: { label: "Local" }, unsupportedReason: undefined }],
-      ]),
-    });
 
     const runningThread = makeThreadShell({
       id: runningId,
@@ -767,144 +719,60 @@ describe("T3UiProvider OSC emission integration", () => {
       lastVisitedAt: DateTime.makeUnsafe("2026-12-20T11:50:00.000Z"),
     });
 
-    const snapshotsAtom = Atom.make(
-      new Map([
-        [
-          ENV_LOCAL,
-          {
-            projects: [{ id: projectId, title: "t3pane", workspaceRoot: "/t3pane", scripts: [] }],
-            threads: [runningThread, idleThread],
-          },
-        ],
-      ]),
-    );
-    const snapshotStatusesAtom = Atom.make(new Map([[ENV_LOCAL, "live" as const]]));
-
-    const stubRuntime = {
-      discovered: null,
-      hasAuth: false,
-      registry,
-      atoms: {
-        catalog: { catalogValueAtom: catalogAtom },
-        allShellSnapshotsAtom: snapshotsAtom,
-        allShellSnapshotStatusesAtom: snapshotStatusesAtom,
-        allServerConfigsAtom: Atom.make(new Map()),
-        allConnectionStatesAtom: Atom.make(new Map()),
-        server: { configValueAtom: () => Atom.make(null) },
-        shell: { stateValueAtom: () => Atom.make(null) },
-        threadDetails: {
-          threadAtom: () => Atom.make(null),
-          isolatedTimelineVisibleTurnItemsAtom: () => Atom.make([]),
-          pendingRequestsAtom: () => Atom.make(null),
-          queueWorkflowAtom: () => Atom.make(null),
-          checkpointSummariesAtom: () => Atom.make([]),
+    const project = makeProjectShell({ id: projectId, title: "t3pane", workspaceRoot: "/t3pane" });
+    const runtime = createStubRuntime({
+      environments: [
+        {
+          environmentId: ENV_LOCAL,
+          label: "Local",
+          snapshot: makeShellSnapshot({ projects: [project], threads: [runningThread, idleThread] }),
+          snapshotStatus: "live",
         },
-      },
-      notifyWakeup() {},
-      async dispose() {
-        await registry.dispose();
-      },
-    } as unknown as T3ClientRuntime;
-
-    const appState = createAppState();
-    appState.selectThread(ENV_LOCAL, runningId, false);
-    const mux = new NoneMuxProvider();
-    const surfaceManager = new SurfaceManager({
-      runtime: stubRuntime,
-      appState,
-      mux,
-      socketPath: "/tmp/unused.sock",
-      cliEntryPath: "/unused",
-      mountFn: mountSurface,
-      onQuit: async () => {},
+      ],
     });
 
-    const primaryWrites: string[] = [];
-    const secondaryWrites: string[] = [];
-    const fakeSocket = {
-      destroyed: false,
-      writable: true,
-      write: () => true,
-    } as unknown as net.Socket;
-
-    const primaryTty = await createSocketRenderer(fakeSocket, {
-      surfaceId: "thread-primary",
-      cols: 60,
-      rows: 20,
-      pid: process.pid,
-      env: {},
-    });
-    const secondaryTty = await createSocketRenderer(fakeSocket, {
-      surfaceId: "thread-pinned",
-      cols: 60,
-      rows: 20,
-      pid: process.pid,
-      env: {},
-    });
-
-    const trackedPrimaryTty = {
-      ...primaryTty,
-      writeRaw(data: string | Buffer) {
-        primaryWrites.push(typeof data === "string" ? data : data.toString("utf8"));
-        primaryTty.writeRaw(data);
+    const h = await createVirtualTtyHarness({
+      runtime,
+      configureAppState: (appState) => {
+        appState.selectThread(ENV_LOCAL, runningId, false);
       },
-    };
-    const trackedSecondaryTty = {
-      ...secondaryTty,
-      writeRaw(data: string | Buffer) {
-        secondaryWrites.push(typeof data === "string" ? data : data.toString("utf8"));
-        secondaryTty.writeRaw(data);
-      },
-    };
-
-    const primarySurface: SurfaceRecord = {
-      id: "thread-primary",
-      kind: "thread",
-      primary: true,
-      floating: false,
-      params: {},
-      paneId: null,
-      socket: null,
-      tty: trackedPrimaryTty,
-      title: "Thread",
-    };
-    const secondaryPinnedSurface: SurfaceRecord = {
-      id: "thread-pinned",
-      kind: "thread",
-      primary: false,
-      floating: false,
-      params: { environmentId: ENV_LOCAL, threadId: runningId },
-      paneId: null,
-      socket: null,
-      tty: trackedSecondaryTty,
-      title: "Pinned Thread",
-    };
+    });
 
     try {
-      await mountSurface(primaryTty.renderer, primarySurface, {
-        runtime: stubRuntime,
-        appState,
-        mux,
-        surfaceManager,
+      const primary = await h.mountSurface({
+        id: "thread-primary",
+        kind: "thread",
+        primary: true,
+        cols: 60,
+        rows: 20,
+        title: "Thread",
       });
-      await mountSurface(secondaryTty.renderer, secondaryPinnedSurface, {
-        runtime: stubRuntime,
-        appState,
-        mux,
-        surfaceManager,
+      const secondary = await h.mountSurface({
+        id: "thread-pinned",
+        kind: "thread",
+        primary: false,
+        cols: 60,
+        rows: 20,
+        params: { environmentId: ENV_LOCAL, threadId: runningId },
+        title: "Pinned Thread",
       });
-      await Bun.sleep(100);
 
-      expect(primaryWrites.some((w) => w.includes("⠋ Active build — t3pane"))).toBe(true);
-      expect(secondaryWrites.some((w) => w.includes("⠋ Active build — t3pane"))).toBe(true);
+      await primary.waitFor(
+        () =>
+          primary.rawWrites.some((w) => w.includes("⠋ Active build — t3pane")) &&
+          secondary.rawWrites.some((w) => w.includes("⠋ Active build — t3pane")),
+        { description: "initial OSC 2 titles on both panes" },
+      );
 
       // Switch primary pane from running thread to idle thread: updates title, zero Turn completed
-      appState.selectThread(ENV_LOCAL, idleId, false);
-      await Bun.sleep(100);
+      h.appState.selectThread(ENV_LOCAL, idleId, false);
+      await primary.waitFor(
+        () => primary.rawWrites.some((w) => w.includes("Idle notes — t3pane")),
+        { description: "primary pane OSC 2 title to update to Idle notes" },
+      );
 
-      expect(primaryWrites.some((w) => w.includes("Idle notes — t3pane"))).toBe(true);
-      expect(primaryWrites.some((w) => w.includes("Turn completed"))).toBe(false);
-      expect(secondaryWrites.some((w) => w.includes("Turn completed"))).toBe(false);
+      expect(primary.rawWrites.some((w) => w.includes("Turn completed"))).toBe(false);
+      expect(secondary.rawWrites.some((w) => w.includes("Turn completed"))).toBe(false);
 
       // Now the unselected background thread completes: primary pane notifies ONCE, secondary emits ZERO notifications
       const completedRunningThread = makeThreadShell({
@@ -915,34 +783,30 @@ describe("T3UiProvider OSC emission integration", () => {
         activeRunId: null,
         activityRunStatus: null,
       });
-      registry.set(
-        snapshotsAtom,
-        new Map([
-          [
-            ENV_LOCAL,
-            {
-              projects: [{ id: projectId, title: "t3pane", workspaceRoot: "/t3pane", scripts: [] }],
-              threads: [completedRunningThread, idleThread],
-            },
-          ],
-        ]),
+      runtime.stub.setSnapshot(
+        ENV_LOCAL,
+        makeShellSnapshot({ projects: [project], threads: [completedRunningThread, idleThread] }),
       );
-      await Bun.sleep(120);
 
-      const primaryCompletionNotifs = primaryWrites.filter((w) =>
+      await primary.waitFor(
+        () =>
+          primary.rawWrites.some((w) => w.includes("Turn completed: Active build")) &&
+          secondary.rawWrites.some((w) => w.includes("✓ Active build — t3pane")),
+        { description: "completion OSC notification and secondary ✓ title" },
+      );
+
+      const primaryCompletionNotifs = primary.rawWrites.filter((w) =>
         w.includes("Turn completed: Active build"),
       );
-      const secondaryCompletionNotifs = secondaryWrites.filter((w) =>
+      const secondaryCompletionNotifs = secondary.rawWrites.filter((w) =>
         w.includes("Turn completed"),
       );
       expect(primaryCompletionNotifs).toHaveLength(1);
       expect(secondaryCompletionNotifs).toHaveLength(0);
       // Secondary pinned pane still updated its own OSC 2 title to ✓
-      expect(secondaryWrites.some((w) => w.includes("✓ Active build — t3pane"))).toBe(true);
+      expect(secondary.rawWrites.some((w) => w.includes("✓ Active build — t3pane"))).toBe(true);
     } finally {
-      await primaryTty.destroy();
-      await secondaryTty.destroy();
-      await stubRuntime.dispose();
+      await h.cleanup();
     }
   });
 });

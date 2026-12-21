@@ -2,4 +2,4 @@
 # The daemon path calls `await import("@opentui/solid/preload")` dynamically before loading TSX.
 [test]
 root = "tests"
-preload = ["@opentui/solid/preload"]
+preload = ["@opentui/solid/preload", "./tests/helpers/preload.ts"]
