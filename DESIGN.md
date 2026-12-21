@@ -284,7 +284,7 @@ An auto-growing (1–8 line) prompt editor anchored cleanly beneath the transcri
 
 ### WhichKeyBar
 A non-blocking bottom floating leader-key cheat-sheet triggered by `Space` or `g`.
-- **Shape & Padding:** Absolute bottom bar (`left: 1, right: 1, bottom: 1`, `zIndex: 85`), rounded full border (`borderStyle="rounded"`), `padding: 0 1ch`, wrapped `columnGap: 2` key/label grid.
+- **Shape & Padding:** Absolute bottom bar (`bottom: 1`, `right: 2` clear of the Thread scrollbar, and `left: sidebarWidth + 1` in `SinglePaneShell` or `left: 1` standalone, `zIndex: 85`), rounded full border (`borderStyle="rounded"`), `padding: 0 1ch`, wrapped `columnGap: 2` key/label grid.
 - **Color Roles:** `terminal-accent` rounded border and bold keys on `terminal-surface` (`surfaceOverlay`); descriptions and `Esc cancel · ? keymap` in `terminal-muted`.
 - **States:** Hidden when idle; appears instantaneously on leader prefix and dismisses on completion or `Esc`.
 

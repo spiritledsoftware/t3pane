@@ -379,3 +379,564 @@ export function fitKeyHints(
   }
   return out;
 }
+
+/**
+ * Measures terminal cell width of a string (accounting for 2-cell Unicode glyphs
+ * such as `⚡` or `☰`), falling back to UTF-16 length if `Bun.stringWidth` is unavailable.
+ */
+export function displayWidth(text: string): number {
+  if (typeof Bun !== "undefined" && typeof Bun.stringWidth === "function") {
+    return Bun.stringWidth(text);
+  }
+  return text.length;
+}
+
+/**
+ * Truncates `text` so its rendered terminal cell width is at most `maxCells`,
+ * appending a single-cell ellipsis (`…`) when truncated.
+ */
+export function truncateToDisplayWidth(text: string, maxCells: number): string {
+  const limit = Math.max(0, Math.floor(maxCells));
+  if (limit === 0) return "";
+  if (displayWidth(text) <= limit) return text;
+  if (limit === 1) return "…";
+
+  const target = limit - 1;
+  let out = "";
+  let used = 0;
+  for (const ch of text) {
+    const chWidth = displayWidth(ch);
+    if (used + chWidth > target) break;
+    out += ch;
+    used += chWidth;
+  }
+  return `${out}…`;
+}
+
+export const TOAST_STACK_BOTTOM = 2;
+export const TOAST_CARD_HEIGHT = 3;
+
+/**
+ * Normalizes a toast message to a single line (eliminating embedded newlines)
+ * and truncates by terminal display width so every toast card is strictly
+ * `TOAST_CARD_HEIGHT` (3) rows tall and fits within `maxCardWidth`.
+ */
+export function formatToastMessage(message: string, maxCardWidth: number): string {
+  const singleLine = message.replace(/\s+/g, " ").trim();
+  // Border (2) + paddingLeft/Right (2) + icon (up to 2) + space (1) = 7 cells
+  const maxTextCells = Math.max(8, Math.floor(maxCardWidth) - 7);
+  return truncateToDisplayWidth(singleLine, maxTextCells);
+}
+
+/**
+ * Computes the maximum outer width of a `ToastStack` card so toasts never
+ * bleed across the right-panel divider in `SinglePaneShell` or off-screen.
+ */
+export function computeToastMaxCardWidth(
+  containerWidth: number,
+  rightSplitWidth?: number | null,
+): number {
+  const w = Math.max(16, Math.floor(containerWidth));
+  if (rightSplitWidth !== undefined && rightSplitWidth !== null && rightSplitWidth > 0) {
+    // Keep strictly inside the right split panel (1-col left border + 1-col right margin + 1-col gap)
+    return Math.max(16, Math.floor(rightSplitWidth) - 3);
+  }
+  return Math.max(16, w - 2);
+}
+
+export interface ThreadHeaderLayoutInput {
+  readonly paneWidth: number;
+  readonly projectTitle: string;
+  readonly threadTitle: string;
+  readonly statusIcon?: string | null;
+  readonly diffLabel: string;
+  readonly filesLabel: string;
+  readonly termLabel: string;
+  readonly infoLabel: string;
+}
+
+export interface ThreadHeaderLayout {
+  readonly showProject: boolean;
+  readonly projectText: string;
+  readonly showActions: boolean;
+  readonly actionsGap: number;
+  readonly diffLabel: string;
+  readonly filesLabel: string;
+  readonly termLabel: string;
+  readonly infoLabel: string;
+  readonly titleMaxWidth: number;
+  readonly titleText: string;
+  readonly leftWidth: number;
+  readonly rightWidth: number;
+  readonly totalUsedWidth: number;
+}
+
+/**
+ * Computes exact cell-width budgets for the Thread Surface header so long truncated
+ * thread titles always keep at least a 1-cell gap before right-side actions, and
+ * `Info` remains visible and reachable at standard 80-column Native Pane widths.
+ */
+export function computeThreadHeaderLayout(input: ThreadHeaderLayoutInput): ThreadHeaderLayout {
+  const w = Math.max(1, Math.floor(input.paneWidth));
+  const outerPadding = 2; // paddingLeft={1} + paddingRight={1}
+  const innerWidth = Math.max(1, w - outerPadding);
+
+  const showActions = w >= 76;
+  const actionsGap = w >= 96 ? 2 : 1;
+
+  const rightWidth = showActions
+    ? displayWidth(input.diffLabel) +
+      actionsGap +
+      displayWidth(input.filesLabel) +
+      actionsGap +
+      displayWidth(input.termLabel) +
+      actionsGap +
+      displayWidth(input.infoLabel)
+    : 0;
+
+  const minCenterGap = showActions ? 1 : 0;
+
+  const showProject = w >= 68 && input.projectTitle.length > 0;
+  const projectCap = w >= 96 ? 14 : 12;
+  const projectText = showProject ? truncateToDisplayWidth(input.projectTitle, projectCap) : "";
+
+  let leftPrefixWidth = 0;
+  if (showProject) {
+    // projectText + gap(1) + "/" + gap(1)
+    leftPrefixWidth += displayWidth(projectText) + 3;
+  }
+  if (input.statusIcon) {
+    // statusIcon + gap(1)
+    leftPrefixWidth += displayWidth(input.statusIcon) + 1;
+  }
+
+  const titleMaxWidth = Math.max(1, innerWidth - rightWidth - minCenterGap - leftPrefixWidth);
+  const titleText = truncateToDisplayWidth(input.threadTitle, titleMaxWidth);
+  const leftWidth = leftPrefixWidth + displayWidth(titleText);
+  const totalUsedWidth = outerPadding + leftWidth + minCenterGap + rightWidth;
+
+  return {
+    showProject,
+    projectText,
+    showActions,
+    actionsGap,
+    diffLabel: input.diffLabel,
+    filesLabel: input.filesLabel,
+    termLabel: input.termLabel,
+    infoLabel: input.infoLabel,
+    titleMaxWidth,
+    titleText,
+    leftWidth,
+    rightWidth,
+    totalUsedWidth,
+  };
+}
+
+export interface ThreadStatuslineLayoutInput {
+  readonly paneWidth: number;
+  readonly modeLabel: string;
+  readonly branchPrefix?: string | null;
+  readonly branchName?: string | null;
+  readonly branchMaxCells?: number;
+  readonly branchFallback?: string | null;
+  readonly envIcon?: string | null;
+  readonly envLabel?: string | null;
+  readonly modelIcon: string;
+  readonly modelLabel: string;
+  readonly effortText?: string | null;
+  readonly permissionText?: string | null;
+  readonly diffDeltaText?: string | null;
+  readonly contextMeterFullText?: string | null;
+  readonly contextMeterCompactText?: string | null;
+  readonly blockPositionText?: string | null;
+  readonly stashText?: string | null;
+  readonly queueText?: string | null;
+  readonly checkpointText?: string | null;
+  readonly stopIndicatorText?: string | null;
+  readonly stopIndicatorCompactText?: string | null;
+  readonly fullHelpHintText: string;
+  readonly compactHelpHintText?: string;
+}
+
+export interface ThreadStatuslineLayout {
+  readonly showBranch: boolean;
+  readonly branchText: string;
+  readonly showEnv: boolean;
+  readonly envText: string;
+  readonly showModel: boolean;
+  readonly modelText: string;
+  readonly showEffort: boolean;
+  readonly effortText: string;
+  readonly showPermission: boolean;
+  readonly permissionText: string;
+  readonly showDiffDelta: boolean;
+  readonly contextMeterMode: "full" | "compact" | "hidden";
+  readonly contextMeterText: string;
+  readonly showBlockPosition: boolean;
+  readonly blockPositionText: string;
+  readonly showStash: boolean;
+  readonly stashText: string;
+  readonly showQueue: boolean;
+  readonly queueText: string;
+  readonly showCheckpoints: boolean;
+  readonly checkpointText: string;
+  readonly showStopIndicator: boolean;
+  readonly stopIndicatorCompact: boolean;
+  readonly stopIndicatorText: string;
+  readonly helpHintMode: "full" | "compact" | "minimal" | "hidden";
+  readonly helpHintText: string;
+  readonly leftWidth: number;
+  readonly rightWidth: number;
+  readonly totalUsedWidth: number;
+}
+
+/**
+ * Greedily budgets left and right segments of the Thread Surface powerline statusline
+ * against the actual rendered pane width so segments never clip mid-word or collide.
+ */
+export function computeThreadStatuslineLayout(
+  input: ThreadStatuslineLayoutInput,
+): ThreadStatuslineLayout {
+  const w = Math.max(1, Math.floor(input.paneWidth));
+  const rightOuterPadding = 1; // paddingRight={1} on right segment group
+  const innerBudget = Math.max(1, w - rightOuterPadding);
+
+  let leftWidth = displayWidth(input.modeLabel);
+  let rightWidth = 0;
+
+  const canFitLeft = (segWidth: number): boolean => {
+    const centerGap = rightWidth > 0 ? 1 : 0;
+    const budget = rightWidth > 0 ? innerBudget : w;
+    return leftWidth + 1 + segWidth + centerGap + rightWidth <= budget;
+  };
+
+  const canFitRight = (segWidth: number): boolean => {
+    const rightGap = rightWidth > 0 ? 1 : 0;
+    return leftWidth + 1 + rightWidth + rightGap + segWidth <= innerBudget;
+  };
+
+  const addRight = (segWidth: number): boolean => {
+    if (!canFitRight(segWidth)) return false;
+    rightWidth += (rightWidth > 0 ? 1 : 0) + segWidth;
+    return true;
+  };
+
+  const addLeft = (segWidth: number): boolean => {
+    if (!canFitLeft(segWidth)) return false;
+    leftWidth += 1 + segWidth;
+    return true;
+  };
+
+  // 1. Reserve rightmost indicator: active stop indicator OR compact idle help hint
+  let showStopIndicator = false;
+  let stopIndicatorCompact = false;
+  let stopIndicatorText = "";
+  let helpHintMode: ThreadStatuslineLayout["helpHintMode"] = "hidden";
+  let helpHintText = "";
+  const compactHelp = input.compactHelpHintText ?? "? help";
+
+  if (input.stopIndicatorText) {
+    if (addRight(displayWidth(input.stopIndicatorText))) {
+      showStopIndicator = true;
+      stopIndicatorText = input.stopIndicatorText;
+    } else if (
+      input.stopIndicatorCompactText &&
+      addRight(displayWidth(input.stopIndicatorCompactText))
+    ) {
+      showStopIndicator = true;
+      stopIndicatorCompact = true;
+      stopIndicatorText = input.stopIndicatorCompactText;
+    }
+  } else if (canFitRight(displayWidth(compactHelp))) {
+    addRight(displayWidth(compactHelp));
+    helpHintMode = "compact";
+    helpHintText = compactHelp;
+  } else if (canFitRight(1)) {
+    addRight(1);
+    helpHintMode = "minimal";
+    helpHintText = "?";
+  }
+
+  // 2. High-signal operational micro-badges (Queue, Stash)
+  const showQueue = Boolean(input.queueText && addRight(displayWidth(input.queueText)));
+  const queueText = showQueue ? input.queueText! : "";
+  const showStash = Boolean(input.stashText && addRight(displayWidth(input.stashText)));
+  const stashText = showStash ? input.stashText! : "";
+
+  // 3. NORMAL-mode block position ([22/22])
+  const showBlockPosition = Boolean(
+    w >= 56 && input.blockPositionText && addRight(displayWidth(input.blockPositionText)),
+  );
+  const blockPositionText = showBlockPosition ? input.blockPositionText! : "";
+
+  // 4. Model label (Left, dynamically truncated to available space)
+  let showModel = false;
+  let modelText = "";
+  if (input.modelLabel.length > 0) {
+    const modelPrefix = `${input.modelIcon} `;
+    const prefixW = displayWidth(modelPrefix);
+    const preferredMax = w < 70 ? 14 : 22;
+    const centerGap = rightWidth > 0 ? 1 : 0;
+    const budget = rightWidth > 0 ? innerBudget : w;
+    const availForModel = budget - leftWidth - centerGap - rightWidth - 1;
+    const minModelW = prefixW + 6;
+    if (availForModel >= minModelW) {
+      const labelBudget = Math.min(preferredMax, availForModel - prefixW);
+      modelText = `${modelPrefix}${truncateToDisplayWidth(input.modelLabel, labelBudget)}`;
+      leftWidth += 1 + displayWidth(modelText);
+      showModel = true;
+    }
+  }
+
+  // 5. Branch / Worktree badge (Left, >= 58 cols)
+  let showBranch = false;
+  let branchText = "";
+  if (w >= 58) {
+    const centerGap = rightWidth > 0 ? 1 : 0;
+    const budget = rightWidth > 0 ? innerBudget : w;
+    const availForBranch = budget - leftWidth - centerGap - rightWidth - 1;
+    if (input.branchName && input.branchPrefix) {
+      const prefixW = displayWidth(input.branchPrefix);
+      const preferredMax = input.branchMaxCells ?? 16;
+      const minBranchW = prefixW + 5;
+      if (availForBranch >= minBranchW) {
+        const nameBudget = Math.min(preferredMax, availForBranch - prefixW);
+        branchText = `${input.branchPrefix}${truncateToDisplayWidth(input.branchName, nameBudget)}`;
+        leftWidth += 1 + displayWidth(branchText);
+        showBranch = true;
+      }
+    } else if (input.branchFallback) {
+      const fbW = displayWidth(input.branchFallback);
+      if (availForBranch >= fbW) {
+        branchText = input.branchFallback;
+        leftWidth += 1 + fbW;
+        showBranch = true;
+      }
+    }
+  }
+
+  // 6. Context meter (Right, >= 68 cols; falls back to compact percentage before hiding)
+  let contextMeterMode: ThreadStatuslineLayout["contextMeterMode"] = "hidden";
+  let contextMeterText = "";
+  if (w >= 68) {
+    if (input.contextMeterFullText && addRight(displayWidth(input.contextMeterFullText))) {
+      contextMeterMode = "full";
+      contextMeterText = input.contextMeterFullText;
+    } else if (
+      input.contextMeterCompactText &&
+      addRight(displayWidth(input.contextMeterCompactText))
+    ) {
+      contextMeterMode = "compact";
+      contextMeterText = input.contextMeterCompactText;
+    }
+  }
+
+  // 7. Reasoning effort badge (Left, >= 66 cols)
+  const showEffort = Boolean(
+    w >= 66 && input.effortText && addLeft(displayWidth(input.effortText)),
+  );
+  const effortText = showEffort ? input.effortText! : "";
+
+  // 8. Permission / interaction mode badge (Left, >= 84 cols; never clipped mid-word)
+  const showPermission = Boolean(
+    w >= 84 && input.permissionText && addLeft(displayWidth(input.permissionText)),
+  );
+  const permissionText = showPermission ? input.permissionText! : "";
+
+  // 9. Working-tree diff delta (Right, >= 78 cols)
+  const showDiffDelta = Boolean(
+    w >= 78 && input.diffDeltaText && addRight(displayWidth(input.diffDeltaText)),
+  );
+
+  // 10. Checkpoint count (Right, >= 96 cols)
+  const showCheckpoints = Boolean(
+    w >= 96 && input.checkpointText && addRight(displayWidth(input.checkpointText)),
+  );
+  const checkpointText = showCheckpoints ? input.checkpointText! : "";
+
+  // 11. Multi-environment badge (Left, >= 96 cols)
+  let showEnv = false;
+  let envText = "";
+  if (w >= 96 && input.envIcon && input.envLabel) {
+    const candidate = `${input.envIcon} ${truncateToDisplayWidth(input.envLabel, 12)}`;
+    if (addLeft(displayWidth(candidate))) {
+      showEnv = true;
+      envText = candidate;
+    }
+  }
+
+  // 12. Upgrade compact help hint to full leader hint when remaining space allows (>= 84 cols)
+  if (!input.stopIndicatorText && helpHintMode === "compact" && w >= 84) {
+    const fullW = displayWidth(input.fullHelpHintText);
+    const extraCost = fullW - displayWidth(helpHintText);
+    if (extraCost <= 0 || leftWidth + 1 + rightWidth + extraCost <= innerBudget) {
+      rightWidth += Math.max(0, extraCost);
+      helpHintMode = "full";
+      helpHintText = input.fullHelpHintText;
+    }
+  }
+
+  const totalUsedWidth = rightWidth > 0 ? leftWidth + 1 + rightWidth + rightOuterPadding : leftWidth;
+
+  return {
+    showBranch,
+    branchText,
+    showEnv,
+    envText,
+    showModel,
+    modelText,
+    showEffort,
+    effortText,
+    showPermission,
+    permissionText,
+    showDiffDelta,
+    contextMeterMode,
+    contextMeterText,
+    showBlockPosition,
+    blockPositionText,
+    showStash,
+    stashText,
+    showQueue,
+    queueText,
+    showCheckpoints,
+    checkpointText,
+    showStopIndicator,
+    stopIndicatorCompact,
+    stopIndicatorText,
+    helpHintMode,
+    helpHintText,
+    leftWidth,
+    rightWidth,
+    totalUsedWidth,
+  };
+}
+
+export interface JumpToLatestOffsetInput {
+  readonly toastCount: number;
+  readonly composerLines: number;
+  readonly isLinkedReadOnly: boolean;
+  readonly viewportHeight: number;
+  /** Actual measured transcript scrollbox viewport height when available. */
+  readonly transcriptViewportHeight?: number | null;
+  /** Rows above the transcript (e.g. header + Find-in-Thread bar). Defaults to 1. */
+  readonly topChromeRows?: number;
+  /** Extra dock rows below transcript beyond composer + statusline when unmeasured. */
+  readonly extraDockRows?: number;
+  readonly toastBottom?: number;
+  readonly toastCardHeight?: number;
+  readonly toastOverlapsThread?: boolean;
+}
+
+/**
+ * Computes the `bottom` offset (in rows inside the transcript container) for the
+ * floating `↓ Latest` pill so it clears active bottom-right toasts without overlap
+ * and never over-lifts into the Find bar or Thread header.
+ */
+export function computeJumpToLatestBottomOffset(input: JumpToLatestOffsetInput): number {
+  const baseBottom = 1;
+  if (input.toastCount <= 0 || input.toastOverlapsThread === false) {
+    return baseBottom;
+  }
+
+  const toastBottom = input.toastBottom ?? TOAST_STACK_BOTTOM;
+  const toastCardHeight = input.toastCardHeight ?? TOAST_CARD_HEIGHT;
+  const viewportH = Math.max(4, Math.floor(input.viewportHeight));
+  const topChromeRows = Math.max(0, Math.floor(input.topChromeRows ?? 1));
+
+  // Derive exact rows below the transcript from the live scrollbox viewport height when available;
+  // otherwise fall back to composer + statusline + any extra dock rows.
+  let dockRowsBelowTranscript: number;
+  let transcriptHeight: number;
+
+  if (
+    input.transcriptViewportHeight !== undefined &&
+    input.transcriptViewportHeight !== null &&
+    input.transcriptViewportHeight > 0
+  ) {
+    transcriptHeight = Math.floor(input.transcriptViewportHeight);
+    dockRowsBelowTranscript = Math.max(1, viewportH - topChromeRows - transcriptHeight);
+  } else {
+    const extraDockRows = Math.max(0, Math.floor(input.extraDockRows ?? 0));
+    dockRowsBelowTranscript =
+      1 +
+      (input.isLinkedReadOnly ? 2 : 1 + Math.max(1, Math.floor(input.composerLines))) +
+      extraDockRows;
+    transcriptHeight = Math.max(4, viewportH - topChromeRows - dockRowsBelowTranscript);
+  }
+
+  // Leave a 1-row visual gap above the top border of the highest toast card
+  const requiredViewportBottom = toastBottom + input.toastCount * toastCardHeight + 1;
+  const neededInTranscript = requiredViewportBottom - dockRowsBelowTranscript;
+  // Clamp so the 3-row pill never gets pushed past the top of the transcript viewport
+  const maxSafeBottom = Math.max(baseBottom, transcriptHeight - 3);
+  return Math.min(maxSafeBottom, Math.max(baseBottom, neededInTranscript));
+}
+
+export interface WhichKeyAnchorInput {
+  readonly containerWidth: number;
+  readonly layout?: SinglePaneLayout | null;
+  readonly focusedRegion?: SinglePaneFocusRegion | null;
+}
+
+export interface WhichKeyAnchor {
+  readonly left: number;
+  readonly right: number;
+  readonly bottom: number;
+  readonly width: number;
+}
+
+/**
+ * Anchors `WhichKeyBar` cleanly inside a single pane region so its rounded frame
+ * never collides with the Sidebar horizontal/vertical dividers, Thread scrollbar,
+ * or right-panel divider across all terminal widths.
+ */
+export function computeWhichKeyAnchor(input: WhichKeyAnchorInput): WhichKeyAnchor {
+  const w = Math.max(1, Math.floor(input.containerWidth));
+  const bottom = 1;
+  const layout = input.layout;
+
+  if (!layout || (layout.showRight && !layout.showMain)) {
+    const left = 1;
+    const right = w >= 31 ? 2 : 1;
+    return { left, right, bottom, width: Math.max(1, w - left - right) };
+  }
+
+  if (layout.showRight && layout.showMain) {
+    const mainLeft = layout.showSidebar ? layout.sidebarWidth + 1 : 1;
+    const mainRight = layout.rightWidth + 2;
+    const mainWidth = w - mainLeft - mainRight;
+
+    const rightLeft = layout.sidebarWidth + layout.mainWidth + 2;
+    const rightRight = 2;
+    const rightWidth = w - rightLeft - rightRight;
+
+    const preferRight = input.focusedRegion === "right";
+    const primary = preferRight
+      ? { left: rightLeft, right: rightRight, width: rightWidth }
+      : { left: mainLeft, right: mainRight, width: mainWidth };
+    const alternate = preferRight
+      ? { left: mainLeft, right: mainRight, width: mainWidth }
+      : { left: rightLeft, right: rightRight, width: rightWidth };
+
+    // Keep strictly inside the focused pane down to 24 cols; if narrower, prefer the wider split
+    // region rather than ever crossing the Sidebar or right-panel divider.
+    const chosen =
+      primary.width >= 24 || primary.width >= alternate.width ? primary : alternate;
+    return {
+      left: chosen.left,
+      right: chosen.right,
+      bottom,
+      width: Math.max(1, chosen.width),
+    };
+  }
+
+  // Standard single-pane (Sidebar + Main, or Main only)
+  const left = layout.showSidebar ? layout.sidebarWidth + 1 : 1;
+  const right = w - left >= 26 ? 2 : 1;
+  return {
+    left,
+    right,
+    bottom,
+    width: Math.max(1, w - left - right),
+  };
+}

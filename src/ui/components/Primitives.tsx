@@ -13,7 +13,13 @@ import {
 } from "solid-js";
 import { toneColor, useT3Ui, type ThreadStatusBadge } from "../context.tsx";
 import { splitHighlightSegments } from "../fuzzy.ts";
-import { fitKeyHints } from "../paneLayout.ts";
+import {
+  TOAST_STACK_BOTTOM,
+  computeToastMaxCardWidth,
+  fitKeyHints,
+  formatToastMessage,
+  type WhichKeyAnchor,
+} from "../paneLayout.ts";
 import { usePaneWidth } from "../paneWidth.tsx";
 import { computeDiffStatPips, computeShimmerCenter } from "../visuals.ts";
 import { WhichKeyBar } from "./WhichKeyBar.tsx";
@@ -331,10 +337,18 @@ export function KeyHintsBar(props: {
   );
 }
 
-export function ToastStack() {
+export function ToastStack(
+  props: {
+    readonly whichKeyAnchor?: WhichKeyAnchor;
+    readonly maxToastWidth?: number;
+  } = {},
+) {
   const ui = useT3Ui();
+  const dims = useTerminalDimensions();
   const c = () => ui.theme().colors;
   const toasts = () => ui.appState.toasts();
+  const maxCardWidth = () =>
+    props.maxToastWidth ?? computeToastMaxCardWidth(dims().width);
 
   const styleFor = (level: "info" | "success" | "warning" | "error") => {
     switch (level) {
@@ -351,13 +365,14 @@ export function ToastStack() {
 
   return (
     <>
-      <WhichKeyBar />
+      <WhichKeyBar anchor={props.whichKeyAnchor} />
       <Show when={toasts().length > 0}>
         <box
           position="absolute"
           right={1}
-          bottom={2}
+          bottom={TOAST_STACK_BOTTOM}
           flexDirection="column"
+          alignItems="flex-end"
           gap={0}
           zIndex={90}
         >
@@ -377,7 +392,9 @@ export function ToastStack() {
                     <text fg={st().color} flexShrink={0} wrapMode="none">
                       <strong>{st().icon}</strong>
                     </text>
-                    <text fg={c().text} wrapMode="none">{` ${toast.message}`}</text>
+                    <text fg={c().text} wrapMode="none">
+                      {` ${formatToastMessage(toast.message, maxCardWidth())}`}
+                    </text>
                   </box>
                 </box>
               );
