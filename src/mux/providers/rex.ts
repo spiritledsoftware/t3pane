@@ -155,18 +155,25 @@ export class RexMuxProvider implements MuxProvider {
   };
 
   private readonly serverArg: readonly string[];
+  private readonly exec: typeof execCommand;
   private cachedSessionId: string | null = process.env.REX_SESSION || null;
   private cachedOriginBlock: string | null = process.env.REX_BLOCK || null;
 
-  constructor(options?: { readonly server?: string; readonly session?: string; readonly block?: string }) {
+  constructor(options?: {
+    readonly server?: string;
+    readonly session?: string;
+    readonly block?: string;
+    readonly exec?: typeof execCommand;
+  }) {
     const srv = options?.server ?? process.env.REX_SERVER;
     this.serverArg = srv ? ["-S", srv] : [];
+    this.exec = options?.exec ?? execCommand;
     if (options?.session) this.cachedSessionId = options.session;
     if (options?.block) this.cachedOriginBlock = options.block;
   }
 
   private async runRex(args: readonly string[], timeoutMs = 5000): Promise<string> {
-    const res = await execCommand(["rex", ...this.serverArg, ...args], { timeoutMs });
+    const res = await this.exec(["rex", ...this.serverArg, ...args], { timeoutMs });
     if (res.exitCode !== 0) {
       throw new Error(`rex ${args.slice(0, 2).join(" ")} failed (${res.exitCode}): ${res.stderr.trim() || res.stdout.trim()}`);
     }
@@ -272,7 +279,6 @@ export class RexMuxProvider implements MuxProvider {
       `--split=${rexDirection(opts.direction)}`,
       "-c",
       cwd,
-      "--interactive",
       "--json",
     ];
     const origin = opts.originPaneId ?? this.cachedOriginBlock;
