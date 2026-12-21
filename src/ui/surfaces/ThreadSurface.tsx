@@ -115,7 +115,9 @@ import {
   filterVisibleTimelineItems,
   findNextBlockIndex,
   groupTimelineItems,
+  isTranscriptScrolledAboveBottom,
   isWorkGroupActive,
+  resolveBlockCursorOnTimelineChange,
   resolveSubagentEffectiveStatus,
   resolveSubagentPresentation,
   summarizeNotificationItem,
@@ -447,8 +449,17 @@ export function ThreadSurface(props: {
   const syncScrolledAboveBottom = () => {
     const sb = scrollboxRef;
     if (!sb || sb.isDestroyed) return;
-    const maxTop = Math.max(0, sb.scrollHeight - sb.viewport.height);
-    setScrolledAboveBottom(maxTop > 1 && sb.scrollTop < maxTop - 1);
+    setScrolledAboveBottom(
+      isTranscriptScrolledAboveBottom(sb.scrollTop, sb.scrollHeight, sb.viewport.height),
+    );
+  };
+
+  const scrollTranscriptToBottom = () => {
+    const sb = scrollboxRef;
+    if (sb && !sb.isDestroyed) {
+      sb.scrollTo(Infinity);
+    }
+    setScrolledAboveBottom(false);
   };
 
   const scrollTranscriptBy = (delta: number) => {
@@ -697,14 +708,13 @@ export function ThreadSurface(props: {
   const draftKey = createMemo(
     () => threadRef()?.threadId ?? ui.appState.activeDraft()?.draftId ?? "global",
   );
-  // Reset prompt history browsing and scroll state ONLY when switching threads/drafts
+  // Reset prompt history browsing and trigger menu ONLY when switching threads/drafts
   createEffect(
     on(draftKey, () => {
       setHistoryCursor(null);
       setHistoryDraftBackup("");
       setTriggerMenuArmed(false);
       setDismissedTriggerKey(null);
-      setScrolledAboveBottom(false);
     }),
   );
   createEffect(() => {
@@ -843,26 +853,35 @@ export function ThreadSurface(props: {
     return groupTimelineItems(filtered, { prefiltered: true });
   });
 
-  // Clamp block cursor cleanly when timeline grows/changes
+  const scrollResetKey = createMemo(() => {
+    const ref = threadRef();
+    return ref ? threadKey(ref) : draftKey();
+  });
+  let prevTimelineLen = 0;
+
+  // Re-anchor transcript scroll and block cursor to bottom ONLY when switching threads/drafts
+  createEffect(
+    on(scrollResetKey, () => {
+      prevTimelineLen = 0;
+      setBlockCursor(Math.max(0, untrack(timelineBlocks).length - 1));
+      scrollTranscriptToBottom();
+    }),
+  );
+
+  // Clamp or follow tail block cursor cleanly when timeline grows/changes
   createEffect(() => {
     const len = timelineBlocks().length;
-    if (len === 0) {
-      setBlockCursor(0);
-    } else if (blockCursor() >= len) {
-      setBlockCursor(len - 1);
-    }
+    const prev = prevTimelineLen;
+    prevTimelineLen = len;
+    setBlockCursor((cur) =>
+      resolveBlockCursorOnTimelineChange({
+        currentCursor: cur,
+        prevLength: prev,
+        nextLength: len,
+        scrolledAboveBottom: untrack(scrolledAboveBottom),
+      }),
+    );
   });
-
-  // Jump cursor to latest block when entering NORMAL mode or switching threads
-  createEffect(
-    on(
-      () => threadRef()?.threadId,
-      () => {
-        const len = timelineBlocks().length;
-        setBlockCursor(Math.max(0, len - 1));
-      },
-    ),
-  );
 
   const openFocusedBlockFile = (): boolean => {
     const block = timelineBlocks()[blockCursor()];
@@ -1207,6 +1226,8 @@ export function ThreadSurface(props: {
         }
         if (redirectRes.outcome === "feedback_sent") {
           clearComposerAfterSend(key);
+          setBlockCursor(Math.max(0, timelineBlocks().length - 1));
+          scrollTranscriptToBottom();
           ui.appState.pushToast("Sent approval feedback", "info");
           return true;
         }
@@ -1223,6 +1244,8 @@ export function ThreadSurface(props: {
       });
       if (ok) {
         clearComposerAfterSend(key);
+        setBlockCursor(Math.max(0, timelineBlocks().length - 1));
+        scrollTranscriptToBottom();
       }
       return ok;
     } finally {
@@ -1816,8 +1839,7 @@ export function ThreadSurface(props: {
       if (!key.ctrl && !key.option && key.name === "g" && key.shift) {
         key.preventDefault();
         if (total > 0) setBlockCursor(total - 1);
-        scrollboxRef?.scrollTo(1_000_000);
-        setScrolledAboveBottom(false);
+        scrollTranscriptToBottom();
         return;
       }
 
@@ -2101,22 +2123,22 @@ export function ThreadSurface(props: {
         <scrollbox
           ref={(el) => {
             scrollboxRef = el;
+            syncScrolledAboveBottom();
           }}
           flexGrow={1}
           width="100%"
           height="100%"
-          stickyScroll={composerFocused()}
+          stickyScroll={true}
           stickyStart="bottom"
           scrollX={false}
           horizontalScrollbarOptions={{ visible: false }}
-          verticalScrollbarOptions={{ visible: true }}
+          verticalScrollbarOptions={{ visible: true, onChange: syncScrolledAboveBottom }}
+          contentOptions={{ onSizeChange: syncScrolledAboveBottom }}
+          viewportOptions={{ onSizeChange: syncScrolledAboveBottom }}
           onMouseDown={() => {
             ui.appState.closeDetailsPopover();
             setComposerFocused(false);
             syncScrolledAboveBottom();
-          }}
-          onMouseScroll={() => {
-            setTimeout(syncScrolledAboveBottom, 0);
           }}
         >
         <box
@@ -3009,10 +3031,11 @@ export function ThreadSurface(props: {
         {/* Floating "Jump to Latest" Pill anchored inside transcript viewport (never overlaps docks) */}
         <Show
           when={
-            !composerFocused() &&
             timelineBlocks().length > 0 &&
             (scrolledAboveBottom() ||
-              (timelineBlocks().length > 1 && blockCursor() < timelineBlocks().length - 1))
+              (!composerFocused() &&
+                timelineBlocks().length > 1 &&
+                blockCursor() < timelineBlocks().length - 1))
           }
         >
           <box
@@ -3022,21 +3045,29 @@ export function ThreadSurface(props: {
             zIndex={40}
             border={true}
             borderStyle="rounded"
-            borderColor={isLiveRunning() ? ui.theme().semantic.info : c().accent}
+            borderColor={
+              isLiveRunning() || hasActiveTimelineWork() ? ui.theme().semantic.info : c().accent
+            }
             backgroundColor={c().surfaceOverlay}
             paddingLeft={1}
             paddingRight={1}
             onMouseDown={() => {
               setBlockCursor(Math.max(0, timelineBlocks().length - 1));
-              scrollboxRef?.scrollTo(1_000_000);
-              setScrolledAboveBottom(false);
+              scrollTranscriptToBottom();
             }}
           >
-            <text fg={isLiveRunning() ? ui.theme().semantic.info : c().accent} wrapMode="none">
+            <text
+              fg={
+                isLiveRunning() || hasActiveTimelineWork() ? ui.theme().semantic.info : c().accent
+              }
+              wrapMode="none"
+            >
               <strong>
-                {isLiveRunning()
-                  ? `${spinner()} Streaming below · G`
-                  : `↓ Latest (${blockCursor() + 1}/${timelineBlocks().length}) · G`}
+                {isLiveRunning() || hasActiveTimelineWork()
+                  ? `${spinner()} Streaming below${composerFocused() ? "" : " · G"}`
+                  : composerFocused()
+                    ? "↓ Latest"
+                    : `↓ Latest (${blockCursor() + 1}/${timelineBlocks().length}) · G`}
               </strong>
             </text>
           </box>

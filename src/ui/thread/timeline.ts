@@ -728,3 +728,41 @@ export function findNextBlockIndex(
   }
   return Math.max(0, Math.min(blocks.length - 1, currentIndex));
 }
+
+/**
+ * Returns true when a transcript scrollbox has overflow above the bottom edge.
+ * Uses a 0.5-cell epsilon for floating-point scrollbar math while still detecting
+ * a 1-row upward scroll (which detaches OpenTUI's native sticky-bottom follow).
+ */
+export function isTranscriptScrolledAboveBottom(
+  scrollTop: number,
+  scrollHeight: number,
+  viewportHeight: number,
+): boolean {
+  const maxTop = Math.max(0, scrollHeight - viewportHeight);
+  return maxTop > 0 && scrollTop < maxTop - 0.5;
+}
+
+/**
+ * Clamp or advance the NORMAL-mode block cursor when the timeline length changes.
+ * When the cursor was already at the tail (or the transcript just populated) and
+ * the viewport is not scrolled above the bottom, follow newly appended blocks.
+ */
+export function resolveBlockCursorOnTimelineChange(params: {
+  readonly currentCursor: number;
+  readonly prevLength: number;
+  readonly nextLength: number;
+  readonly scrolledAboveBottom: boolean;
+}): number {
+  const { currentCursor, prevLength, nextLength, scrolledAboveBottom } = params;
+  if (nextLength <= 0) return 0;
+  if (currentCursor >= nextLength) return nextLength - 1;
+  if (
+    nextLength > prevLength &&
+    !scrolledAboveBottom &&
+    (prevLength <= 0 || currentCursor >= prevLength - 1)
+  ) {
+    return nextLength - 1;
+  }
+  return Math.max(0, currentCursor);
+}
