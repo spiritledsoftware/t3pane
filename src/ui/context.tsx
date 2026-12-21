@@ -284,6 +284,7 @@ export interface T3UiContextValue extends SurfaceManagerContext {
   readonly selectedProject: Accessor<ScopedProject | null>;
   readonly activeProject: Accessor<ScopedProject | null>;
   readonly resolvedModelSelection: Accessor<ModelSelection>;
+  readonly setReasoningEffort: (effortId: string, displayLabel?: string) => void;
   readonly startNewDraftForProject: (
     envId: EnvironmentId,
     projectId: ProjectId | null,
@@ -1928,6 +1929,28 @@ export const T3UiProvider: ParentComponent<{
       }),
     ).current;
 
+  const setReasoningEffort = (effortId: string, displayLabel?: string) => {
+    const active = activeThreadShell();
+    const targetEnvId =
+      active?.environmentId ??
+      appState.activeDraft()?.environmentId ??
+      activeProject()?.environmentId ??
+      primaryEnvId();
+    const cfg = resolveConfigForEnv(targetEnvId);
+    const effective = resolvedModelSelection();
+    appState.setSelectedEffort(effortId);
+    if (active) {
+      void runAtomCommand(runtime.registry, runtime.atoms.threadCommands.setModelSelection, {
+        environmentId: active.environmentId,
+        input: {
+          threadId: active.thread.id,
+          modelSelection: applyReasoningEffortOption(effective, effortId, cfg),
+        },
+      });
+    }
+    appState.pushToast(`Effort: ${displayLabel ?? effortId}`, displayLabel ? "success" : "info");
+  };
+
   const stepEffort = (delta: 1 | -1) => {
     const active = activeThreadShell();
     const targetEnvId =
@@ -1950,17 +1973,7 @@ export const T3UiProvider: ParentComponent<{
           : 0
         : Math.max(0, Math.min(levels.length - 1, curIdx + delta));
     const next = levels[nextIdx]!;
-    appState.setSelectedEffort(next);
-    if (active) {
-      void runAtomCommand(runtime.registry, runtime.atoms.threadCommands.setModelSelection, {
-        environmentId: active.environmentId,
-        input: {
-          threadId: active.thread.id,
-          modelSelection: applyReasoningEffortOption(effective, next, cfg),
-        },
-      });
-    }
-    appState.pushToast(`Effort: ${next}`, "info");
+    setReasoningEffort(next);
   };
 
   const dispatchCommand = async (
@@ -2252,7 +2265,7 @@ export const T3UiProvider: ParentComponent<{
         return;
       case "rightPanel.close":
         appState.setRightPanelMaximized(false);
-        await surfaceManager.closeSurface(props.surface.id);
+        await surfaceManager.closeActiveSecondarySurface(props.surface.id);
         return;
       case "view.reopenClosed": {
         const last = appState.popClosedView();
@@ -2915,6 +2928,7 @@ export const T3UiProvider: ParentComponent<{
     selectedProject,
     activeProject,
     resolvedModelSelection,
+    setReasoningEffort,
     startNewDraftForProject,
     dispatchCommand,
     presentThread,

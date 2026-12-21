@@ -2,10 +2,14 @@ import { describe, expect, test } from "bun:test";
 import {
   chunkKeymapGridRows,
   computeKeymapGridLayout,
+  formatKeymapGridCell,
+} from "../src/ui/overlays/keymapGrid.ts";
+import {
   computePickerDetailMaxCols,
+  computePickerGroupMaxCols,
+  computeProjectDetailMaxCols,
   formatBranchPickerRowMeta,
   formatEffortRowLabel,
-  formatKeymapGridCell,
   formatPickerGroupLabel,
   formatProjectCount,
   formatProjectPickerDetail,
@@ -14,6 +18,7 @@ import {
   shouldShowGroupInLeftList,
   truncatePathKeepLeafWithHighlights,
 } from "../src/ui/overlays/pickerRowFormat.ts";
+import { truncatePathKeepLeaf } from "../src/ui/overlays/telescopePreview.ts";
 
 describe("Telescope left-list disambiguator visibility", () => {
   test("keeps group visible in 2-column mode for content-search, model-picker, and pr-picker", () => {
@@ -28,11 +33,13 @@ describe("Telescope left-list disambiguator visibility", () => {
     expect(shouldShowGroupInLeftList("thread-switcher", true)).toBe(false);
   });
 
-  test("shows group in 1-column mode for all pickers", () => {
-    expect(shouldShowGroupInLeftList("file-picker", false)).toBe(true);
-    expect(shouldShowGroupInLeftList("content-search", false)).toBe(true);
-    expect(shouldShowGroupInLeftList("model-picker", false)).toBe(true);
-    expect(shouldShowGroupInLeftList("pr-picker", false)).toBe(true);
+  test("shows group in 1-column mode for all pickers and hides redundant project group on narrow rows", () => {
+    expect(shouldShowGroupInLeftList("file-picker", false, 80)).toBe(true);
+    expect(shouldShowGroupInLeftList("content-search", false, 80)).toBe(true);
+    expect(shouldShowGroupInLeftList("model-picker", false, 80)).toBe(true);
+    expect(shouldShowGroupInLeftList("pr-picker", false, 80)).toBe(true);
+    expect(shouldShowGroupInLeftList("project-picker", false, 60)).toBe(true);
+    expect(shouldShowGroupInLeftList("project-picker", false, 40)).toBe(false);
   });
 
   test("middle-truncates file paths and repository names so basenames and repo names stay readable", () => {
@@ -40,15 +47,16 @@ describe("Telescope left-list disambiguator visibility", () => {
       "content-search",
       "src/ui/surfaces/OverlaySurface.tsx",
       true,
+      60,
     );
     expect(grepPath.endsWith("OverlaySurface.tsx")).toBe(true);
     expect(grepPath.length).toBeLessThanOrEqual(20);
 
-    const repoLabel = formatPickerGroupLabel("pr-picker", "spiritledsoftware/t3pane", true);
+    const repoLabel = formatPickerGroupLabel("pr-picker", "spiritledsoftware/t3pane", true, 60);
     expect(repoLabel.endsWith("/t3pane")).toBe(true);
     expect(repoLabel.length).toBeLessThanOrEqual(16);
 
-    const providerLabel = formatPickerGroupLabel("model-picker", "Antigravity", true);
+    const providerLabel = formatPickerGroupLabel("model-picker", "Antigravity", true, 60);
     expect(providerLabel).toBe("Antigravity");
   });
 });
@@ -60,6 +68,7 @@ describe("Go to File path middle-truncation and empty states", () => {
     const result = truncatePathKeepLeafWithHighlights(raw, 24, matchIndices);
     expect(result.text.length).toBeLessThanOrEqual(24);
     expect(result.text.endsWith("/OverlaySurface.tsx")).toBe(true);
+    expect(result.text).toBe(truncatePathKeepLeaf(raw, 24));
     expect(result.indices).toBeDefined();
     for (const idx of result.indices!) {
       expect(idx).toBeGreaterThanOrEqual(0);
@@ -75,7 +84,7 @@ describe("Go to File path middle-truncation and empty states", () => {
     expect(result.indices).toEqual([4, 5, 6]);
   });
 
-  test("returns explicit loading and search prompts instead of 'No matching items.' for Go to File", () => {
+  test("returns explicit loading, search, and missing-workspace/environment prompts instead of hanging", () => {
     expect(
       resolvePickerEmptyMessage({
         modeKind: "file-picker",
@@ -111,6 +120,34 @@ describe("Go to File path middle-truncation and empty states", () => {
         resultTag: "Initial",
       }),
     ).toBe("No active workspace — select a project or thread first.");
+
+    expect(
+      resolvePickerEmptyMessage({
+        modeKind: "content-search",
+        query: "OverlaySurface",
+        hasWorkspace: false,
+        resultTag: "Initial",
+      }),
+    ).toBe("No active workspace — select a project or thread first.");
+
+    expect(
+      resolvePickerEmptyMessage({
+        modeKind: "branch-picker",
+        query: "",
+        hasWorkspace: false,
+        resultTag: "Initial",
+      }),
+    ).toBe("No active workspace — select a project or thread first.");
+
+    expect(
+      resolvePickerEmptyMessage({
+        modeKind: "pr-picker",
+        query: "",
+        hasWorkspace: false,
+        hasEnv: false,
+        resultTag: "Initial",
+      }),
+    ).toBe("No active environment — connect to a server to load pull requests.");
   });
 });
 
@@ -161,6 +198,69 @@ describe("Switch Project thread count formatting and pluralization", () => {
   });
 });
 
+describe("Narrow-width row budgets across 40–120 cols", () => {
+  test("bounds project-picker detail budget to rowInnerCols and preserves thread counts", () => {
+    for (const rowCols of [40, 60, 70, 80, 120]) {
+      const showGroup = shouldShowGroupInLeftList("project-picker", false, rowCols);
+      const groupCols = showGroup ? 8 : 0;
+      const detailMax = computeProjectDetailMaxCols(rowCols, false, showGroup);
+      expect(detailMax).toBeGreaterThanOrEqual(10);
+      // Cursor (2) + group + min 10-col project title + detail must never overflow rowCols
+      expect(2 + groupCols + 10 + detailMax).toBeLessThanOrEqual(rowCols);
+
+      const formatted = formatProjectPickerDetail({
+        environmentLabel: "Ian's MacBook Pro",
+        multiEnv: true,
+        totalCount: 1,
+        activeCount: 1,
+        workingCount: 0,
+        runningGlyph: "●",
+        maxCols: detailMax,
+      });
+      expect(formatted).toContain("1 thread");
+      expect(formatted.length).toBeLessThanOrEqual(detailMax);
+    }
+  });
+
+  test("does not force an unbounded detail floor that starves labels on narrow overlays", () => {
+    // On a 40-col row, "✓ Extra High (xhigh)" (20) + "Effort" (6) leaves only 8 cols for detail
+    const narrowEffort = computePickerDetailMaxCols({
+      modeKind: "effort-picker",
+      rowInnerCols: 40,
+      splitPreview: false,
+      labelLength: 20,
+      groupLength: 6,
+      keyHintLength: 0,
+    });
+    expect(narrowEffort).toBeLessThanOrEqual(10);
+    expect(2 + 7 + 20 + 3 + narrowEffort).toBeLessThanOrEqual(40);
+
+    // On 1-column model-picker, pr-picker, and content-search at 40/60/70 cols, group + detail stay bounded
+    for (const rowCols of [40, 60, 70, 80, 120]) {
+      for (const modeKind of ["model-picker", "pr-picker", "content-search"] as const) {
+        const groupCols = computePickerGroupMaxCols(modeKind, false, rowCols);
+        const labelLen = 16;
+        const detailCols = computePickerDetailMaxCols({
+          modeKind,
+          rowInnerCols: rowCols,
+          splitPreview: false,
+          labelLength: labelLen,
+          groupLength: groupCols,
+          keyHintLength: modeKind === "model-picker" ? 5 : 0,
+        });
+        expect(groupCols).toBeLessThanOrEqual(Math.floor(rowCols * 0.42));
+        expect(detailCols).toBeGreaterThanOrEqual(0);
+        if (detailCols > 0) {
+          const keyCols = modeKind === "model-picker" ? 6 : 0;
+          expect(2 + groupCols + 1 + labelLen + keyCols + 3 + detailCols).toBeLessThanOrEqual(
+            rowCols,
+          );
+        }
+      }
+    }
+  });
+});
+
 describe("Select Reasoning Effort active indicator and description budget", () => {
   test("prefixes active effort level with done glyph and tracks prefix length", () => {
     expect(formatEffortRowLabel("Medium", true, "✓")).toEqual({
@@ -180,7 +280,7 @@ describe("Select Reasoning Effort active indicator and description budget", () =
       splitPreview: false,
       labelLength: 18,
       groupLength: 6,
-      shortcutLength: 0,
+      keyHintLength: 0,
     });
     expect(cols).toBeGreaterThanOrEqual(50);
   });
@@ -230,7 +330,10 @@ describe("Keymap Cheat-Sheet fixed-width column alignment", () => {
     const layout = computeKeymapGridLayout(100);
     expect(layout.columns).toBe(3);
 
-    const shortCell = formatKeymapGridCell({ key: "Ctrl+K", label: "Palette", custom: false }, layout);
+    const shortCell = formatKeymapGridCell(
+      { key: "Ctrl+K", label: "Palette", custom: false },
+      layout,
+    );
     const longCell = formatKeymapGridCell(
       { key: "Alt+Shift+A", label: "Appearance", custom: true },
       layout,

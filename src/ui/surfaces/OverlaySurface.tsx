@@ -20,10 +20,7 @@ import {
   getCheatsheetKeybindingRows,
   validateLeaderKeyChord,
 } from "../../state/keybindings.ts";
-import {
-  applyReasoningEffortOption,
-  extractSelectionEffortLabel,
-} from "../../state/newThreadDefaults.ts";
+import { extractSelectionEffortLabel } from "../../state/newThreadDefaults.ts";
 import {
   rankProjectsForSwitcher,
   type ProjectSwitchSummary,
@@ -49,10 +46,13 @@ import { fuzzyFilterRank, fuzzyMatch } from "../fuzzy.ts";
 import {
   chunkKeymapGridRows,
   computeKeymapGridLayout,
+  formatKeymapGridCell,
+} from "../overlays/keymapGrid.ts";
+import {
   computePickerDetailMaxCols,
+  computeProjectDetailMaxCols,
   formatBranchPickerRowMeta,
   formatEffortRowLabel,
-  formatKeymapGridCell,
   formatPickerGroupLabel,
   formatProjectCount,
   formatProjectPickerDetail,
@@ -837,7 +837,10 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
       const donePrefix = `${ui.icons().done} `;
       const runningGlyph = ui.icons().running;
 
-      const detailMaxCols = canSplitTelescope() ? 24 : 32;
+      const split = canSplitTelescope();
+      const listCols = leftListInnerColsForSplit(split);
+      const showGroup = shouldShowGroupInLeftList("project-picker", split, listCols);
+      const detailMaxCols = computeProjectDetailMaxCols(listCols, split, showGroup);
       const allProjectsEntry: PickerEntry = {
         id: "proj:__all__",
         group: "Scope",
@@ -872,7 +875,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
           prefixLen: prefix.length,
           entry: {
             id: `proj:${proj.environmentId}:${proj.project.id}`,
-            group: multiEnv ? proj.environmentLabel : "Project",
+            group: "Project",
             label: `${prefix}${rawLabel}`,
             detail,
             preview: { kind: "project" as const, summary },
@@ -1203,7 +1206,10 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
     }
 
     if (m.kind === "effort-picker") {
-      const cfg = ui.activeServerConfig();
+      const targetEnvId = activeEnvId();
+      const cfg =
+        (targetEnvId ? ui.serverConfigsByEnv().get(targetEnvId) : undefined) ??
+        ui.activeServerConfig();
       const effective = ui.resolvedModelSelection();
       const currentEffort =
         extractSelectionEffortLabel(effective, ui.appState.selectedEffort(), cfg) || "medium";
@@ -1223,22 +1229,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
           detail: e.detail,
           matchIndices: indices.map((i) => i + formatted.prefixLen),
           onSelect: () => {
-            ui.appState.setSelectedEffort(e.id);
-            const t = ui.activeThreadShell();
-            if (t) {
-              void runAtomCommand(
-                ui.runtime.registry,
-                ui.runtime.atoms.threadCommands.setModelSelection,
-                {
-                  environmentId: t.environmentId,
-                  input: {
-                    threadId: t.thread.id,
-                    modelSelection: applyReasoningEffortOption(effective, e.id, cfg),
-                  },
-                },
-              );
-            }
-            ui.appState.pushToast(`Effort: ${e.label}`, "success");
+            ui.setReasoningEffort(e.id, e.label);
           },
         };
       });
@@ -2166,6 +2157,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
                         modeKind: mode().kind,
                         query: query(),
                         hasWorkspace: Boolean(activeEnvId() && activeCwd()),
+                        hasEnv: Boolean(activeEnvId()),
                         resultTag: activeResultTag(),
                         selectedProjectTitle: ui.selectedProject()?.project.title ?? null,
                       })}
@@ -2176,20 +2168,26 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
                 <For each={entries()}>
                   {(entry, idx) => {
                     const active = () => selectedIdx() === idx();
+                    const rowCols = () => leftListInnerCols();
                     const showGroup = () =>
-                      shouldShowGroupInLeftList(mode().kind, showSplitPreview());
+                      shouldShowGroupInLeftList(mode().kind, showSplitPreview(), rowCols());
                     const groupText = () =>
                       showGroup()
-                        ? formatPickerGroupLabel(mode().kind, entry.group, showSplitPreview())
+                        ? formatPickerGroupLabel(
+                            mode().kind,
+                            entry.group,
+                            showSplitPreview(),
+                            rowCols(),
+                          )
                         : "";
                     const detailMaxCols = () =>
                       computePickerDetailMaxCols({
                         modeKind: mode().kind,
-                        rowInnerCols: leftListInnerCols(),
+                        rowInnerCols: rowCols(),
                         splitPreview: showSplitPreview(),
                         labelLength: entry.label.length,
                         groupLength: groupText().length,
-                        shortcutLength: entry.shortcut?.length ?? 0,
+                        keyHintLength: entry.shortcut?.length ?? 0,
                       });
                     return (
                       <box
@@ -2230,6 +2228,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
                           <Show
                             when={
                               entry.detail &&
+                              detailMaxCols() >= 4 &&
                               (!showSplitPreview() || mode().kind === "project-picker")
                             }
                           >

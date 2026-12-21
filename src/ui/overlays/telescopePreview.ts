@@ -20,20 +20,73 @@ export function formatDisplayPath(rawPath: string, shortenHome = true): string {
   return rawPath;
 }
 
+export interface TruncatedPathWithHighlights {
+  readonly text: string;
+  readonly indices?: ReadonlyArray<number>;
+}
+
 /**
- * Truncate a path to fit within `maxCols` while keeping the leaf directory name visible.
+ * Middle-truncates a path to fit within `maxCols` while keeping the leaf directory or filename
+ * readable, remapping fuzzy highlight indices so matched characters remain accurately aligned.
  */
-export function truncatePathKeepLeaf(rawPath: string, maxCols: number): string {
-  if (maxCols <= 1) return rawPath.slice(0, Math.max(0, maxCols));
-  if (rawPath.length <= maxCols) return rawPath;
-  if (maxCols <= 3) return `${rawPath.slice(0, maxCols - 1)}…`;
+export function truncatePathKeepLeafWithHighlights(
+  rawPath: string,
+  maxCols: number,
+  matchIndices?: ReadonlyArray<number>,
+): TruncatedPathWithHighlights {
+  if (maxCols <= 1) {
+    const text = rawPath.slice(0, Math.max(0, maxCols));
+    return {
+      text,
+      indices: matchIndices?.filter((i) => i >= 0 && i < text.length),
+    };
+  }
+  if (rawPath.length <= maxCols) {
+    return { text: rawPath, indices: matchIndices };
+  }
+  if (maxCols <= 3) {
+    const keep = maxCols - 1;
+    return {
+      text: `${rawPath.slice(0, keep)}…`,
+      indices: matchIndices?.filter((i) => i >= 0 && i < keep),
+    };
+  }
+
   const sepIdx = rawPath.lastIndexOf("/");
   if (sepIdx > 0 && rawPath.length - sepIdx < maxCols - 2) {
     const tail = rawPath.slice(sepIdx);
     const prefixBudget = Math.max(1, maxCols - tail.length - 1);
-    return `${rawPath.slice(0, prefixBudget)}…${tail}`;
+    const text = `${rawPath.slice(0, prefixBudget)}…${tail}`;
+    if (!matchIndices) return { text };
+    const mapped: number[] = [];
+    for (const idx of matchIndices) {
+      if (idx >= 0 && idx < prefixBudget) {
+        mapped.push(idx);
+      } else if (idx >= sepIdx && idx < rawPath.length) {
+        mapped.push(prefixBudget + 1 + (idx - sepIdx));
+      }
+    }
+    return { text, indices: mapped };
   }
-  return `…${rawPath.slice(-(maxCols - 1))}`;
+
+  const tailLen = maxCols - 1;
+  const tailStart = rawPath.length - tailLen;
+  const text = `…${rawPath.slice(tailStart)}`;
+  if (!matchIndices) return { text };
+  const mapped: number[] = [];
+  for (const idx of matchIndices) {
+    if (idx >= tailStart && idx < rawPath.length) {
+      mapped.push(1 + (idx - tailStart));
+    }
+  }
+  return { text, indices: mapped };
+}
+
+/**
+ * Truncate a path to fit within `maxCols` while keeping the leaf directory name visible.
+ */
+export function truncatePathKeepLeaf(rawPath: string, maxCols: number): string {
+  return truncatePathKeepLeafWithHighlights(rawPath, maxCols).text;
 }
 
 export interface FilePreviewSlice {

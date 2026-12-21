@@ -75,6 +75,7 @@ export class SurfaceManager {
   private seq = 1;
   private lifecycleQueue: Promise<void> = Promise.resolve();
   private isQuit = false;
+  private lastNonOverlayFocusedSurfaceId: string | null = null;
 
   private enqueueLifecycle<T>(fn: () => Promise<T>): Promise<T> {
     const prev = this.lifecycleQueue;
@@ -634,9 +635,16 @@ export class SurfaceManager {
 
   private async openOverlayUnlocked(mode: OverlayMode): Promise<void> {
     if (this.isQuit) return;
+    if (mode.kind !== "none") {
+      const curFocused = this.appState.focusedSurfaceId();
+      if (curFocused && curFocused !== "overlay") {
+        this.lastNonOverlayFocusedSurfaceId = curFocused;
+      }
+    }
     this.appState.setOverlay(mode);
     if (mode.kind === "none") {
       await this.closeSurfaceUnlocked("overlay");
+      this.lastNonOverlayFocusedSurfaceId = null;
       return;
     }
     if (this.isNativeSplitMode && this.isNativeFloatMode) {
@@ -676,11 +684,13 @@ export class SurfaceManager {
   private async closeOverlayUnlocked(): Promise<void> {
     if (this.isQuit) return;
     this.appState.setOverlay({ kind: "none" });
+    const restoreTarget = this.lastNonOverlayFocusedSurfaceId;
+    this.lastNonOverlayFocusedSurfaceId = null;
     if (this.surfaces.has("overlay")) {
       const wasOverlayFocused = this.appState.focusedSurfaceId() === "overlay";
       await this.closeSurfaceUnlocked("overlay");
       if (wasOverlayFocused) {
-        await this.focusSurfaceOrMainUnlocked("main-thread");
+        await this.focusSurfaceOrMainUnlocked(restoreTarget ?? "main-thread");
       }
     }
   }
@@ -1131,6 +1141,103 @@ export class SurfaceManager {
       this.surfaces.delete(surface.id);
     } else {
       surface.paneId = null;
+    }
+  }
+
+  /**
+   * Close the active secondary Surface (called by `rightPanel.close` / `Close Active Secondary Pane`).
+   * Works cleanly both when invoked directly from a Surface and when triggered from the Command
+   * Palette overlay in either single-pane or native split mode.
+   */
+  async closeActiveSecondarySurface(originSurfaceId?: string): Promise<void> {
+    return this.enqueueLifecycle(() => this.closeActiveSecondarySurfaceUnlocked(originSurfaceId));
+  }
+
+  private async closeActiveSecondarySurfaceUnlocked(originSurfaceId?: string): Promise<void> {
+    if (this.isQuit) return;
+    if (!this.isNativeSplitMode) {
+      if (this.appState.overlay().kind !== "none") {
+        this.appState.setOverlay({ kind: "none" });
+      }
+      const hasDetailsPopover = this.appState.detailsPanel().kind === "popover";
+      if (hasDetailsPopover && this.appState.focusedRegion() !== "right") {
+        this.appState.closeDetailsPopover();
+        return;
+      }
+      const right = this.appState.singleRightSurface();
+      if (right) {
+        this.appState.recordClosedView(right);
+        this.appState.setSingleRightSurface(null);
+        this.appState.setRightPanelMaximized(false);
+        this.appState.setFocusedRegion("main");
+        return;
+      }
+      if (hasDetailsPopover) {
+        this.appState.closeDetailsPopover();
+        return;
+      }
+      if (this.appState.singleMainView() !== "thread") {
+        this.appState.recordClosedView(this.appState.singleMainView());
+        this.appState.setSingleMainView("thread");
+      }
+      return;
+    }
+
+    const hadOverlay =
+      originSurfaceId === "overlay" ||
+      this.surfaces.has("overlay") ||
+      this.appState.overlay().kind !== "none";
+    const prevFocused = this.lastNonOverlayFocusedSurfaceId;
+    this.lastNonOverlayFocusedSurfaceId = null;
+
+    if (hadOverlay) {
+      this.appState.setOverlay({ kind: "none" });
+      if (this.surfaces.has("overlay")) {
+        await this.closeSurfaceUnlocked("overlay");
+      }
+    }
+
+    const isSecondary = (id: string | null | undefined): SurfaceRecord | null => {
+      if (!id || id === "overlay") return null;
+      const surface = this.surfaces.get(id);
+      if (!surface || surface.primary || surface.kind === "overlay") return null;
+      return surface;
+    };
+
+    const target =
+      isSecondary(originSurfaceId) ??
+      isSecondary(prevFocused) ??
+      isSecondary(this.appState.focusedSurfaceId());
+
+    if (target) {
+      const wasFloatingDetails = target.kind === "details" && target.floating;
+      await this.closeSurfaceUnlocked(target.id);
+      if (!wasFloatingDetails) {
+        await this.focusSurfaceOrMainUnlocked("main-thread");
+      }
+      return;
+    }
+
+    if (this.appState.detailsPanel().kind === "popover") {
+      this.appState.setDetailsPanel({ kind: "closed" });
+      await this.focusSurfaceOrMainUnlocked(prevFocused ?? "main-thread");
+      return;
+    }
+
+    const fallbackSecondary = [...this.surfaces.values()]
+      .filter((s) => !s.primary && s.kind !== "overlay")
+      .at(-1);
+    if (fallbackSecondary) {
+      const wasFloatingDetails = fallbackSecondary.kind === "details" && fallbackSecondary.floating;
+      await this.closeSurfaceUnlocked(fallbackSecondary.id);
+      if (!wasFloatingDetails) {
+        await this.focusSurfaceOrMainUnlocked("main-thread");
+      }
+      return;
+    }
+
+    if (hadOverlay) {
+      await this.focusSurfaceOrMainUnlocked(prevFocused ?? "main-thread");
     }
   }
 
