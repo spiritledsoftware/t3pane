@@ -9,6 +9,7 @@ import { HerdrMuxProvider } from "../src/mux/providers/herdr.ts";
 import { HerdrAppMuxProvider } from "../src/mux/providers/herdrApp.ts";
 import { TernMuxProvider } from "../src/mux/providers/tern.ts";
 import {
+  RexMuxProvider,
   buildRexFloatPayload,
   computeRexTopRightBounds,
   findRexBlockLocation,
@@ -503,6 +504,55 @@ describe("HerdrMuxProvider.listPanes", () => {
     expect(panes).toEqual([
       { id: "pane-1", focused: true },
       { id: "pane-2", focused: false },
+    ]);
+  });
+});
+
+describe("RexMuxProvider.openShell", () => {
+  test("omits --interactive when opening a default shell split without a command", async () => {
+    const calls: Array<readonly string[]> = [];
+    const mux = new RexMuxProvider({
+      server: "",
+      block: "block:origin",
+      exec: async (argv) => {
+        calls.push(argv);
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            anchor_id: "block:origin",
+            block_ids: ["block:new-shell"],
+          }),
+          stderr: "",
+        };
+      },
+    });
+
+    const paneId = await mux.openShell("/tmp/worktree", {
+      direction: "down",
+      originPaneId: "block:origin",
+      ratio: 0.32,
+      title: "Shell",
+      focus: true,
+    });
+
+    expect(paneId).toBe("block:new-shell");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).not.toContain("--interactive");
+    expect(calls[0]).toEqual([
+      "rex",
+      "split",
+      "--split=below",
+      "-c",
+      "/tmp/worktree",
+      "--json",
+      "-s",
+      "block:origin",
+      "-b",
+      "block:origin",
+      "--ratio=32",
+      "--label",
+      "Shell",
+      "--focus=true",
     ]);
   });
 });
