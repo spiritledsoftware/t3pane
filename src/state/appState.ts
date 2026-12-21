@@ -511,6 +511,29 @@ export function createAppState() {
   const getSurfaceReferenceHint = (surface: SurfaceKind): ActiveReferenceHint | null =>
     referenceHintsBySurface().get(surface) ?? null;
 
+  const [pinnedThreadBySurfaceId, setPinnedThreadBySurfaceId] = createSignal<
+    ReadonlyMap<string, string>
+  >(new Map());
+  const pinnedThreadKeys = createMemo<ReadonlySet<string>>(
+    () => new Set(pinnedThreadBySurfaceId().values()),
+  );
+  const registerPinnedThreadSurface = (surfaceId: string, key: string): (() => void) => {
+    setPinnedThreadBySurfaceId((prev) => {
+      if (prev.get(surfaceId) === key) return prev;
+      const next = new Map(prev);
+      next.set(surfaceId, key);
+      return next;
+    });
+    return () => {
+      setPinnedThreadBySurfaceId((prev) => {
+        if (prev.get(surfaceId) !== key) return prev;
+        const next = new Map(prev);
+        next.delete(surfaceId);
+        return next;
+      });
+    };
+  };
+
   // Overlays & surface-targeted command channels (scoped by targetSurfaceId to prevent cross-renderer bleed)
   const [overlay, setOverlay] = createSignal<OverlayMode>({ kind: "none" });
   const [threadMode, setThreadMode] = createSignal<"normal" | "insert">("insert");
@@ -880,6 +903,8 @@ export function createAppState() {
     setDiffScope,
     setSurfaceReferenceHint,
     getSurfaceReferenceHint,
+    pinnedThreadKeys,
+    registerPinnedThreadSurface,
     overlay,
     setOverlay,
     threadMode,

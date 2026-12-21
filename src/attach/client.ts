@@ -48,6 +48,8 @@ const PRESERVE_EMPTY_TERMINAL_ENV = new Set<string>(["TERN_WINDOW_KEY"]);
 // Safety reset sequence emitted if the daemon dies unexpectedly so the terminal is never left wedged
 const TERMINAL_EMERGENCY_RESET =
   "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l\x1b[?2004l\x1b[<u\x1b[?25h\x1b[?1049l\x1b[0m";
+// OSC 7501 clear emitted on abnormal/signal exit so stale done/error records do not linger in the shell
+const PROGRAM_STATUS_CLEAR = "\x1b]7501;state=clear\x1b\\";
 
 export function collectTerminalEnv(
   sourceEnv: Readonly<Record<string, string | undefined>> = process.env,
@@ -102,7 +104,7 @@ export async function runAttach(options: AttachOptions): Promise<number> {
 
       if (!receivedGracefulEnd && process.stdout.isTTY) {
         try {
-          process.stdout.write(TERMINAL_EMERGENCY_RESET);
+          process.stdout.write(TERMINAL_EMERGENCY_RESET + PROGRAM_STATUS_CLEAR);
         } catch {}
       }
 

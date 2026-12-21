@@ -31,7 +31,7 @@ Unlike lightweight wrappers or partial CLI clients that reimplement wire protoco
 - **Single daemon, multi-renderer topology:** One daemon process owns the single `AtomRegistry` and mounts isolated `@opentui/solid` `CliRenderer` instances per active surface; each native pane runs a thin `t3pane attach --surface <id>` raw TTY socket client with a fast (~60–70ms) cold-start hot path free of heavy preload imports (see `docs/adr/0001-runtime-and-renderer-topology.md`).
 - **Full workspace parity:** Maintain parity across Sidebar, Thread & Composer, Floating Thread Info, Diffs & Git Worktrees, Files, Pull Requests, Issues, Terminal, Preview & Media, Command Palette, Workflows, Usage & Quotas, Scheduled Tasks, Connections/Peer Links/Handoff, and server-persisted Settings (tracked in `docs/parity-spec.md`).
 - **Keyboard-first dual bindings:** Preserve modal (`NORMAL`/`INSERT`) and leader-key (`Space`, `g`, `?`) ergonomics alongside global shortcuts that support both Kitty keyboard protocol modifiers and terminal-safe `Ctrl`/`Alt` fallbacks across standard terminals.
-- **Terminal protocol resilience:** Support OSC 52 clipboard, OSC 8 hyperlinks, OSC 2 pane titles, OSC 9/777 notifications, and Kitty graphics where supported, with graceful fallbacks when absent.
+- **Terminal protocol resilience:** Support OSC 7501 Program Status Protocol, OSC 52 clipboard, OSC 8 hyperlinks, OSC 2 pane titles, OSC 9/777 notifications, and Kitty graphics where supported, with graceful fallbacks when absent.
 - **Session lifecycle semantics:** Closing a secondary pane detaches only that surface; detaching keeps the daemon warm for instant reattach; quitting closes all session panes and shuts down the daemon cleanly.
 
 ## Brand Commitments
