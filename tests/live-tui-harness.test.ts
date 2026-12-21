@@ -4,6 +4,15 @@ import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { mSource } from "gt-i18n";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { getTuiSettingsPath } from "../src/runtime/paths.ts";
+import {
+  DEFAULT_TUI_SETTINGS,
+  loadTuiSettings,
+  saveTuiSettings,
+} from "../src/runtime/tuiSettings.ts";
+import { createAppState } from "../src/state/appState.ts";
 import {
   MAX_MACOS_SUN_PATH_BYTES,
   allocateShortSocketPath,
@@ -233,5 +242,166 @@ describe("shared live TUI harness & typed mock factories", () => {
     expect(caughtError?.message).toBe("boom in beforeStart");
     expect(disposed).toBe(true);
     expect(process.env.T3_HOME).toBe(prevT3Home);
+  });
+
+  async function withSeededHostTuiSettings(
+    prefix: string,
+    fn: (settingsPath: string) => void | Promise<void>,
+  ): Promise<void> {
+    const prevT3Home = process.env.T3_HOME;
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    try {
+      process.env.T3_HOME = tmpHome;
+      const settingsPath = getTuiSettingsPath();
+      saveTuiSettings({ nerdFontIcons: true, transparentBackground: true }, settingsPath);
+      await fn(settingsPath);
+    } finally {
+      if (prevT3Home === undefined) delete process.env.T3_HOME;
+      else process.env.T3_HOME = prevT3Home;
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  }
+
+  test("createAppState({ persistTuiSettings: false }) ignores disk tui-settings.json, skips watchTuiSettings, merges initialTuiSettings, and updates in memory only", async () => {
+    await withSeededHostTuiSettings("t3p-inmem-settings-", async (settingsPath) => {
+      const defaultInMem = createAppState({ persistTuiSettings: false });
+      expect(defaultInMem.tuiSettings()).toEqual(DEFAULT_TUI_SETTINGS);
+
+      const seededInMem = createAppState({
+        persistTuiSettings: false,
+        initialTuiSettings: { compactChrome: "always", ansiColors: true },
+      });
+      expect(seededInMem.tuiSettings()).toEqual({
+        ...DEFAULT_TUI_SETTINGS,
+        compactChrome: "always",
+        ansiColors: true,
+      });
+
+      seededInMem.updateTuiSettings({ nerdFontIcons: true, leaderKey: "ctrl+b" });
+      expect(seededInMem.tuiSettings()).toEqual({
+        ...DEFAULT_TUI_SETTINGS,
+        nerdFontIcons: true,
+        compactChrome: "always",
+        ansiColors: true,
+        leaderKey: "ctrl+b",
+      });
+
+      // Invalid leaderKey preserves current in-memory leaderKey just like saveTuiSettings
+      seededInMem.updateTuiSettings({ leaderKey: "escape" });
+      expect(seededInMem.tuiSettings().leaderKey).toBe("ctrl+b");
+
+      // Disk file remains untouched by in-memory updates
+      expect(loadTuiSettings(settingsPath)).toEqual({
+        ...DEFAULT_TUI_SETTINGS,
+        nerdFontIcons: true,
+        transparentBackground: true,
+      });
+
+      // External disk edits must not live-reload when persistTuiSettings is false
+      saveTuiSettings({ nerdFontIcons: false, compactChrome: "never" }, settingsPath);
+      await Bun.sleep(60);
+      expect(defaultInMem.tuiSettings()).toEqual(DEFAULT_TUI_SETTINGS);
+      expect(seededInMem.tuiSettings()).toEqual({
+        ...DEFAULT_TUI_SETTINGS,
+        nerdFontIcons: true,
+        compactChrome: "always",
+        ansiColors: true,
+        leaderKey: "ctrl+b",
+      });
+    });
+  });
+
+  test("createVirtualTtyHarness ignores host T3_HOME tui-settings.json, avoids disk writes, honors explicit tuiSettings overrides, and preserves beforeStart disk seeding", async () => {
+    await withSeededHostTuiSettings("t3p-vtty-settings-", async (settingsPath) => {
+      const defaultHarness = await createVirtualTtyHarness();
+      try {
+        expect(defaultHarness.appState.tuiSettings()).toEqual(DEFAULT_TUI_SETTINGS);
+        defaultHarness.appState.updateTuiSettings({ compactChrome: "never" });
+        expect(defaultHarness.appState.tuiSettings().compactChrome).toBe("never");
+        // In-memory mode must not write tui-settings.json into the isolated temp dir
+        expect(fs.existsSync(getTuiSettingsPath())).toBe(false);
+      } finally {
+        await defaultHarness.cleanup();
+      }
+
+      const overrideHarness = await createVirtualTtyHarness({
+        tuiSettings: { nerdFontIcons: true, compactChrome: "always" },
+      });
+      try {
+        expect(overrideHarness.appState.tuiSettings()).toEqual({
+          ...DEFAULT_TUI_SETTINGS,
+          nerdFontIcons: true,
+          compactChrome: "always",
+        });
+      } finally {
+        await overrideHarness.cleanup();
+      }
+
+      // Compatibility: beforeStart disk-seeded tui-settings.json is still loaded when tuiSettings is omitted
+      const beforeStartHarness = await createVirtualTtyHarness({
+        beforeStart: () => {
+          saveTuiSettings({ nerdFontIcons: true, compactChrome: "always" }, getTuiSettingsPath());
+        },
+      });
+      try {
+        expect(beforeStartHarness.appState.tuiSettings()).toEqual({
+          ...DEFAULT_TUI_SETTINGS,
+          nerdFontIcons: true,
+          compactChrome: "always",
+        });
+      } finally {
+        await beforeStartHarness.cleanup();
+      }
+
+      // Host file remains unchanged
+      expect(loadTuiSettings(settingsPath)).toEqual({
+        ...DEFAULT_TUI_SETTINGS,
+        nerdFontIcons: true,
+        transparentBackground: true,
+      });
+    });
+  });
+
+  test("overlapping createVirtualTtyHarness instances with different tuiSettings do not interfere and restore env cleanly on FIFO cleanup", async () => {
+    const prevT3Home = process.env.T3_HOME;
+    const prevXdgConfig = process.env.XDG_CONFIG_HOME;
+    const prevXdgState = process.env.XDG_STATE_HOME;
+
+    const hNerd = await createVirtualTtyHarness({
+      tuiSettings: { nerdFontIcons: true, compactChrome: "always" },
+    });
+    const hPlain = await createVirtualTtyHarness({
+      tuiSettings: { nerdFontIcons: false, compactChrome: "never" },
+    });
+
+    try {
+      const hPlainT3Home = process.env.T3_HOME;
+      expect(hNerd.appState.tuiSettings().nerdFontIcons).toBe(true);
+      expect(hNerd.appState.tuiSettings().compactChrome).toBe("always");
+      expect(hPlain.appState.tuiSettings().nerdFontIcons).toBe(false);
+      expect(hPlain.appState.tuiSettings().compactChrome).toBe("never");
+
+      hNerd.appState.updateTuiSettings({ ansiColors: true });
+      hPlain.appState.updateTuiSettings({ transparentBackground: true });
+
+      expect(hNerd.appState.tuiSettings().ansiColors).toBe(true);
+      expect(hNerd.appState.tuiSettings().transparentBackground).toBe(false);
+      expect(hPlain.appState.tuiSettings().ansiColors).toBe(false);
+      expect(hPlain.appState.tuiSettings().transparentBackground).toBe(true);
+
+      // FIFO cleanup: cleaning up hNerd first keeps hPlain's isolated env active
+      await hNerd.cleanup();
+      expect(process.env.T3_HOME).toBe(hPlainT3Home);
+      expect(fs.existsSync(hPlainT3Home!)).toBe(true);
+
+      await hPlain.cleanup();
+    } finally {
+      await hNerd.cleanup();
+      await hPlain.cleanup();
+    }
+
+    expect(process.env.T3_HOME).toBe(prevT3Home);
+    expect(process.env.XDG_CONFIG_HOME).toBe(prevXdgConfig);
+    expect(process.env.XDG_STATE_HOME).toBe(prevXdgState);
   });
 });
