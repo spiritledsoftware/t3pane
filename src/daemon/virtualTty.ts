@@ -1,4 +1,5 @@
 import { createCliRenderer, type CliRenderer } from "@opentui/core";
+import { spawnSync } from "node:child_process";
 import type net from "node:net";
 import { PassThrough } from "node:stream";
 import {
@@ -9,6 +10,7 @@ import {
   type ExecResultPayload,
   type HelloPayload,
 } from "../attach/protocol.ts";
+import { buildOscProgramStatusClear } from "../runtime/osc.ts";
 
 export interface VirtualTtyConnection {
   readonly renderer: CliRenderer;
@@ -16,6 +18,7 @@ export interface VirtualTtyConnection {
   readonly feedInput: (data: Buffer) => void;
   readonly resize: (cols: number, rows: number) => void;
   readonly writeRaw: (data: string | Buffer) => void;
+  readonly onResume?: (listener: () => void) => () => void;
   readonly runExternalCommand: (
     argv: ReadonlyArray<string>,
     cwd?: string,
@@ -98,6 +101,15 @@ export async function createSocketRenderer(
   let destroyed = false;
   let execQueue: Promise<void> = Promise.resolve();
   const pendingExecs = new Map<string, (res: ExecResultPayload) => void>();
+  const resumeListeners = new Set<() => void>();
+
+  const notifyResumed = () => {
+    for (const listener of resumeListeners) {
+      try {
+        listener();
+      } catch {}
+    }
+  };
 
   const formatError = (error: unknown): string =>
     error instanceof Error ? error.message : String(error);
@@ -172,6 +184,7 @@ export async function createSocketRenderer(
     if (!unavailableError(id)) {
       try {
         await renderer.resume();
+        notifyResumed();
       } catch (error) {
         if (destroyed) {
           return { id, exitCode: 1, error: "Surface destroyed" };
@@ -209,6 +222,12 @@ export async function createSocketRenderer(
       if (destroyed || socket.destroyed || !socket.writable) return;
       socket.write(encodeFrame(FrameType.OUTPUT, data));
     },
+    onResume(listener: () => void) {
+      resumeListeners.add(listener);
+      return () => {
+        resumeListeners.delete(listener);
+      };
+    },
     runExternalCommand(
       argv: ReadonlyArray<string>,
       cwd?: string,
@@ -230,6 +249,7 @@ export async function createSocketRenderer(
     async destroy() {
       if (destroyed) return;
       destroyed = true;
+      resumeListeners.clear();
       socket.off?.("close", onSocketClose);
       settlePendingExecs("Surface destroyed");
       try {
@@ -239,6 +259,170 @@ export async function createSocketRenderer(
       try {
         input.end();
         output.end();
+      } catch {}
+    },
+  };
+}
+
+export interface DirectTtyOptions {
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly writeStdout?: (data: string | Buffer) => void;
+  readonly isStdoutTty?: () => boolean;
+  readonly spawnExternal?: (
+    cmd: string,
+    args: ReadonlyArray<string>,
+    cwd?: string,
+  ) => { readonly exitCode: number; readonly error?: string };
+}
+
+/**
+ * Wraps a direct single-pane `CliRenderer` (`--single`, plain terminal, or mux fallback)
+ * as a `VirtualTtyConnection` so OSC 2 titles, OSC 9/777 notifications, OSC 52 clipboard,
+ * OSC 7501 Program Status, and inline `$EDITOR` suspend/resume work identically to attached mode.
+ */
+export function createDirectTtyConnection(
+  renderer: CliRenderer,
+  options: DirectTtyOptions = {},
+): VirtualTtyConnection {
+  const sourceEnv = options.env ?? process.env;
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(sourceEnv)) {
+    if (v !== undefined) env[k] = v;
+  }
+
+  const isStdoutTty = options.isStdoutTty ?? (() => Boolean(process.stdout.isTTY));
+  const writeStdout =
+    options.writeStdout ??
+    ((data: string | Buffer) => {
+      if (!isStdoutTty()) return;
+      try {
+        process.stdout.write(data);
+      } catch {}
+    });
+  const spawnExternal =
+    options.spawnExternal ??
+    ((cmd: string, args: ReadonlyArray<string>, cwd?: string) => {
+      const res = spawnSync(cmd, [...args], {
+        cwd,
+        stdio: "inherit",
+        env: process.env,
+      });
+      return {
+        exitCode: res.status ?? 1,
+        ...(res.error ? { error: res.error.message } : {}),
+      };
+    });
+
+  let destroyed = false;
+  let clearedOnExit = false;
+  let execQueue: Promise<void> = Promise.resolve();
+  const resumeListeners = new Set<() => void>();
+
+  const notifyResumed = () => {
+    for (const listener of resumeListeners) {
+      try {
+        listener();
+      } catch {}
+    }
+  };
+
+  const clearOnce = () => {
+    if (clearedOnExit) return;
+    clearedOnExit = true;
+    writeStdout(buildOscProgramStatusClear());
+  };
+
+  const runExternalCommandUnlocked = async (
+    argv: ReadonlyArray<string>,
+    cwd?: string,
+  ): Promise<ExecResultPayload> => {
+    const id = `direct-exec-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    if (destroyed) {
+      return { id, exitCode: 1, error: "Surface destroyed" };
+    }
+    const [cmd, ...args] = argv;
+    if (!cmd) {
+      return { id, exitCode: 1, error: "Empty command" };
+    }
+    try {
+      await renderer.suspend();
+    } catch (error) {
+      return {
+        id,
+        exitCode: 1,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+
+    let exitCode = 1;
+    let errMsg: string | undefined;
+    try {
+      const res = spawnExternal(cmd, args, cwd);
+      exitCode = res.exitCode;
+      errMsg = res.error;
+    } catch (error) {
+      errMsg = error instanceof Error ? error.message : String(error);
+    }
+
+    if (!destroyed) {
+      try {
+        await renderer.resume();
+        notifyResumed();
+      } catch (error) {
+        if (!errMsg) {
+          exitCode = exitCode || 1;
+          errMsg = error instanceof Error ? error.message : String(error);
+        }
+      }
+    }
+
+    return {
+      id,
+      exitCode,
+      ...(errMsg ? { error: errMsg } : {}),
+    };
+  };
+
+  return {
+    renderer,
+    env,
+    feedInput() {},
+    resize(nextCols: number, nextRows: number) {
+      if (destroyed) return;
+      renderer.requestResize(Math.max(20, nextCols), Math.max(6, nextRows));
+    },
+    writeRaw(data: string | Buffer) {
+      if (destroyed) return;
+      writeStdout(data);
+    },
+    onResume(listener: () => void) {
+      resumeListeners.add(listener);
+      return () => {
+        resumeListeners.delete(listener);
+      };
+    },
+    runExternalCommand(
+      argv: ReadonlyArray<string>,
+      cwd?: string,
+    ): Promise<ExecResultPayload> {
+      const run = execQueue.then(() => runExternalCommandUnlocked(argv, cwd));
+      execQueue = run.then(
+        () => undefined,
+        () => undefined,
+      );
+      return run;
+    },
+    handleExecResult() {},
+    async destroy() {
+      if (destroyed) return;
+      destroyed = true;
+      resumeListeners.clear();
+      clearOnce();
+      try {
+        if (!renderer.isDestroyed) {
+          renderer.destroy();
+          await renderer.closed;
+        }
       } catch {}
     },
   };

@@ -15,9 +15,9 @@ import type {
 import type { EnvironmentShellState } from "@t3tools/client-runtime/state/shell";
 import {
   CommandId,
+  EnvironmentId,
   MessageId,
   ThreadId,
-  type EnvironmentId,
   type ModelSelection,
   type OrchestrationProjectShell,
   type OrchestrationV2ShellSnapshot,
@@ -31,6 +31,7 @@ import {
 } from "@t3tools/contracts";
 import type { ThemeDefinition } from "@t3tools/shared/themePalettes";
 import * as DateTime from "effect/DateTime";
+import { AsyncResult } from "effect/reactivity";
 import {
   createContext,
   createEffect,
@@ -84,12 +85,16 @@ import {
 } from "../state/sidebarThreads.ts";
 import {
   createOscTrackerState,
-  createProgramStatusEmitterState,
   formatThreadOscTitle,
   stepOscTrackerBatch,
+} from "../state/oscStatus.ts";
+import {
+  createProgramStatusEmitterState,
+  stepProjectionProgramStatus,
   stepSingleThreadProgramStatus,
   stepWorkspaceProgramStatus,
-} from "../state/oscStatus.ts";
+  supportsProgramStatusSurface,
+} from "../state/programStatus.ts";
 import {
   buildThreadStatusContext,
   isThreadSettled,
@@ -322,9 +327,8 @@ export const T3UiProvider: ParentComponent<{
     return ids[0] ?? null;
   });
 
-  const isNotificationOwner =
-    props.surface.primary &&
-    (props.surface.kind === "single-shell" || props.surface.kind === "thread");
+  const hasProgramStatus = supportsProgramStatusSurface(props.surface.kind);
+  const isPrimaryStatusOwner = props.surface.primary && hasProgramStatus;
   const hasShellSnapshotStatusAtom = runtime.atoms.allShellSnapshotStatusesAtom != null;
 
   const shellSnapshotsByEnv = useDynamicAtom<ReadonlyMap<EnvironmentId, OrchestrationV2ShellSnapshot>>(
@@ -337,7 +341,7 @@ export const T3UiProvider: ParentComponent<{
     ReadonlyMap<EnvironmentId, EnvironmentShellState["status"]>
   >(
     runtime.registry,
-    () => (isNotificationOwner ? (runtime.atoms.allShellSnapshotStatusesAtom ?? null) : null),
+    () => (hasProgramStatus ? (runtime.atoms.allShellSnapshotStatusesAtom ?? null) : null),
     new Map(),
   );
 
@@ -648,14 +652,104 @@ export const T3UiProvider: ParentComponent<{
     });
   };
 
-  // Per-pane OSC 2 titles & non-primary thread OSC 7501 program status
-  // (derived from this pane's active or pinned thread)
+  const pinnedEnvId = props.surface.params?.environmentId;
+  const pinnedThreadId = props.surface.params?.threadId;
+  const pinnedViaEnvId = props.surface.params?.viaEnvironmentId;
+  const isPinnedThreadPane =
+    props.surface.kind === "thread" && Boolean(pinnedEnvId && pinnedThreadId);
+
+  // Register non-primary pinned thread panes so the primary pane does not duplicate their status.
+  if (isPinnedThreadPane && !isPrimaryStatusOwner && pinnedEnvId && pinnedThreadId) {
+    const unregisterPinned = appState.registerPinnedThreadSurface(
+      props.surface.id,
+      threadKey({
+        environmentId: EnvironmentId.make(pinnedEnvId),
+        threadId: ThreadId.make(pinnedThreadId),
+      }),
+    );
+    onCleanup(unregisterPinned);
+  }
+
+  // Re-emit OSC 2 title and OSC 7501 status after inline $EDITOR suspend/resume (`EXEC_EXTERNAL`),
+  // in case the editor or a subcommand altered or reset terminal status records.
+  const [ttyResumeTick, setTtyResumeTick] = createSignal(0);
   let lastEmittedTitle = "";
   let singleThreadProgramStatusState = createProgramStatusEmitterState();
+  let workspaceProgramStatusState = createProgramStatusEmitterState();
+  if (props.surface.tty?.onResume) {
+    const unsubscribeResume = props.surface.tty.onResume(() => {
+      lastEmittedTitle = "";
+      singleThreadProgramStatusState = createProgramStatusEmitterState();
+      workspaceProgramStatusState = createProgramStatusEmitterState();
+      setTtyResumeTick((n) => n + 1);
+    });
+    onCleanup(unsubscribeResume);
+  }
+
+  // Share the peerLinks.threadView subscription with ThreadSurface for peer-relayed pinned panes.
+  const pinnedLinkedThreadViewRes = useDynamicAtom(
+    runtime.registry,
+    () => {
+      if (
+        !isPinnedThreadPane ||
+        !pinnedEnvId ||
+        !pinnedThreadId ||
+        !pinnedViaEnvId ||
+        !runtime.atoms.peerLinks?.threadView
+      ) {
+        return null;
+      }
+      return runtime.atoms.peerLinks.threadView({
+        environmentId: EnvironmentId.make(pinnedViaEnvId),
+        input: {
+          environmentId: EnvironmentId.make(pinnedEnvId),
+          threadId: ThreadId.make(pinnedThreadId),
+        },
+      });
+    },
+    AsyncResult.initial(),
+  );
+
+  const pinnedLinkedProjection = createMemo<OrchestrationV2ThreadProjection | null>(() => {
+    const res = pinnedLinkedThreadViewRes();
+    return res._tag === "Success" ? res.value.thread.projection : null;
+  });
+
+  // Track environments that have reached "live" at least once so OSC 7501 skips stale disk-cached
+  // snapshots on startup while still surfacing "reconnecting" / "offline" after a disconnect.
+  const everLiveEnvironmentIds = new Set<string>();
+  const readyProgramStatusEnvIds = createMemo<ReadonlySet<string>>(() => {
+    const statuses = shellSnapshotStatusesByEnv();
+    for (const envId of shellSnapshotsByEnv().keys()) {
+      const status = statuses.get(envId);
+      if (!hasShellSnapshotStatusAtom || status === "live") {
+        everLiveEnvironmentIds.add(envId);
+      }
+    }
+    return new Set(everLiveEnvironmentIds);
+  });
+
+  const targetPresentedThread = createMemo<EnvironmentThreadShell | null>(() => {
+    if (!hasProgramStatus) return null;
+    const target = isPinnedThreadPane
+      ? (allThreads().find(
+          (t) => t.environmentId === pinnedEnvId && t.thread.id === pinnedThreadId,
+        ) ?? null)
+      : activeThreadShell();
+    return target
+      ? presentThreadForStatus(target.thread, {
+          environmentId: target.environmentId,
+          context: threadStatusContext(),
+        })
+      : null;
+  });
+
+  // Per-pane OSC 2 titles (derived from this pane's active or pinned thread)
   createEffect(() => {
+    ttyResumeTick();
     const tty = props.surface.tty;
     if (!tty) return;
-    if (props.surface.kind !== "single-shell" && props.surface.kind !== "thread") {
+    if (!hasProgramStatus) {
       const staticTitle = `${props.surface.title} — t3pane`;
       if (staticTitle !== lastEmittedTitle) {
         lastEmittedTitle = staticTitle;
@@ -664,60 +758,81 @@ export const T3UiProvider: ParentComponent<{
       return;
     }
 
-    const pinnedEnvId = props.surface.params?.environmentId;
-    const pinnedThreadId = props.surface.params?.threadId;
-    const isPinnedThreadPane =
-      props.surface.kind === "thread" && Boolean(pinnedEnvId && pinnedThreadId);
-    const target = isPinnedThreadPane
-      ? (allThreads().find(
-          (t) => t.environmentId === pinnedEnvId && t.thread.id === pinnedThreadId,
-        ) ?? null)
-      : activeThreadShell();
-    const presented = target
-      ? presentThreadForStatus(target.thread, {
-          environmentId: target.environmentId,
-          context: threadStatusContext(),
-        })
-      : null;
-
-    const nowMs = snoozeWakeClock();
-    const nextTitle = formatThreadOscTitle(presented, props.surface.title, nowMs);
+    const nextTitle = formatThreadOscTitle(
+      targetPresentedThread(),
+      props.surface.title,
+      snoozeWakeClock(),
+    );
     if (nextTitle !== lastEmittedTitle) {
       lastEmittedTitle = nextTitle;
       tty.writeRaw(buildOscTitle(nextTitle));
     }
+  });
 
-    if (!isNotificationOwner) {
-      const statusStep = stepSingleThreadProgramStatus({
+  // Non-primary thread pane OSC 7501 Program Status (pinned or secondary thread pane)
+  createEffect(() => {
+    ttyResumeTick();
+    if (isPrimaryStatusOwner || props.surface.kind !== "thread") return;
+    const tty = props.surface.tty;
+    if (!tty) return;
+
+    if (isPinnedThreadPane && pinnedViaEnvId) {
+      const linkedProj = pinnedLinkedProjection();
+      if (!linkedProj) return;
+      const statusStep = stepProjectionProgramStatus({
         state: singleThreadProgramStatusState,
-        thread: presented,
-        nowMs,
+        projection: linkedProj,
       });
       singleThreadProgramStatusState = statusStep.nextState;
       for (const seq of statusStep.sequences) {
         tty.writeRaw(seq);
       }
+      return;
+    }
+
+    const readyEnvs = readyProgramStatusEnvIds();
+    if (pinnedEnvId && !readyEnvs.has(pinnedEnvId)) return;
+    if (!pinnedEnvId && readyEnvs.size === 0) return;
+
+    const statusStep = stepSingleThreadProgramStatus({
+      state: singleThreadProgramStatusState,
+      thread: targetPresentedThread(),
+      nowMs: snoozeWakeClock(),
+      pendingSubagentUserOnlyKeys: threadStatusContext().pendingSubagentUserOnlyKeys,
+    });
+    singleThreadProgramStatusState = statusStep.nextState;
+    for (const seq of statusStep.sequences) {
+      tty.writeRaw(seq);
     }
   });
 
   // Single-owner OSC 7501 Program Status Protocol emission across all listed threads.
-  // Primary thread / single-shell pane rolls up workspace state to the root record
-  // and emits per-thread child records when 2+ threads are non-idle.
-  let workspaceProgramStatusState = createProgramStatusEmitterState();
+  // Primary thread / single-shell pane rolls up workspace state into a single root record
+  // while excluding threads currently owned by dedicated pinned split panes.
   createEffect(() => {
-    if (!isNotificationOwner) return;
+    ttyResumeTick();
+    if (!isPrimaryStatusOwner) return;
     const tty = props.surface.tty;
     if (!tty) return;
+
+    const readyEnvs = readyProgramStatusEnvIds();
+    if (readyEnvs.size === 0) return;
 
     const active = activeThreadShell();
     const activeKey = active
       ? threadKey({ environmentId: active.environmentId, threadId: active.thread.id })
       : null;
 
+    const readyPresentedThreads = presentedListedThreads()
+      .filter((entry) => readyEnvs.has(entry.item.environmentId))
+      .map((entry) => entry.presented);
+
     const statusStep = stepWorkspaceProgramStatus({
       state: workspaceProgramStatusState,
-      threads: presentedListedThreads().map((entry) => entry.presented),
+      threads: readyPresentedThreads,
       activeThreadKey: activeKey,
+      excludeThreadKeys: appState.pinnedThreadKeys(),
+      pendingSubagentUserOnlyKeys: threadStatusContext().pendingSubagentUserOnlyKeys,
       nowMs: snoozeWakeClock(),
     });
     workspaceProgramStatusState = statusStep.nextState;
@@ -731,7 +846,7 @@ export const T3UiProvider: ParentComponent<{
   // pinned, and subagent split panes never double-fire.
   let oscTrackerState = createOscTrackerState();
   createEffect(() => {
-    if (!isNotificationOwner) return;
+    if (!isPrimaryStatusOwner) return;
     const tty = props.surface.tty;
     if (!tty) return;
 

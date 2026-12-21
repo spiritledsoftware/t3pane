@@ -80,6 +80,7 @@ export interface ThreadStatusContextEntry {
 
 export interface ThreadStatusContext {
   readonly pendingSubagentRequests: ReadonlyMap<string, PendingSubagentRequest>;
+  readonly pendingSubagentUserOnlyKeys?: ReadonlySet<string>;
   readonly remoteWorkingParentKeys: ReadonlySet<string>;
   readonly connectionPhases?: ReadonlyMap<EnvironmentId, EnvironmentConnectionPhase>;
 }
@@ -255,17 +256,27 @@ export function buildThreadStatusContext(
   }
 
   const pendingSubagentRequests = new Map<string, PendingSubagentRequest>();
+  const pendingSubagentUserOnlyKeys = new Set<string>();
   for (const envId of byEnv.keys()) {
     const rolledUp = requestsOf(envId);
     for (const [threadId, request] of rolledUp) {
+      const key = threadKey({ environmentId: envId, threadId });
+      if (request === "user_only_input") {
+        pendingSubagentUserOnlyKeys.add(key);
+      }
       pendingSubagentRequests.set(
-        threadKey({ environmentId: envId, threadId }),
+        key,
         request === "user_only_input" ? "user_input" : request,
       );
     }
   }
 
-  return { pendingSubagentRequests, remoteWorkingParentKeys, connectionPhases };
+  return {
+    pendingSubagentRequests,
+    pendingSubagentUserOnlyKeys,
+    remoteWorkingParentKeys,
+    connectionPhases,
+  };
 }
 
 /**

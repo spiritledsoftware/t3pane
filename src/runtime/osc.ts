@@ -4,7 +4,7 @@
  * - OSC 8: Clickable hyperlinks (Cmd+click in Rex/Ghostty/WezTerm/iTerm2/Kitty)
  * - OSC 0/2: Dynamic terminal & multiplexer pane titles
  * - OSC 9 / OSC 777: Non-intrusive desktop/terminal notifications
- * - OSC 7501: Program Status Protocol (structured state for Rex/Herdr/Ghostty)
+ * - OSC 7501: Program Status Protocol (structured state for Rex, herdr, and compatible terminals)
  */
 
 import { createHash } from "node:crypto";
@@ -19,7 +19,16 @@ export const PROGRAM_STATUS_MAX_ID_BYTES = 128;
 export const PROGRAM_STATUS_MAX_ID_SEGMENT_BYTES = 32;
 export const PROGRAM_STATUS_MAX_ID_DEPTH = 8;
 
-const PROGRAM_STATUS_SEGMENT_RE = /^[A-Za-z0-9_.+-]{1,32}$/;
+const PROGRAM_STATUS_SEGMENT_RE = new RegExp(
+  `^[A-Za-z0-9_.+-]{1,${PROGRAM_STATUS_MAX_ID_SEGMENT_BYTES}}$`,
+);
+const PROGRAM_STATUS_HASH_LEN = 12;
+const PROGRAM_STATUS_HASH_PREFIX = "h_";
+const PROGRAM_STATUS_MAX_HASH_CLEAN_LEN =
+  PROGRAM_STATUS_MAX_ID_SEGMENT_BYTES -
+  PROGRAM_STATUS_HASH_PREFIX.length -
+  1 -
+  PROGRAM_STATUS_HASH_LEN;
 
 export type ProgramStatusState = "idle" | "working" | "done" | "blocked" | "error" | "clear";
 export type ProgramStatusBlockedKind = "permission" | "question" | "auth";
@@ -115,15 +124,20 @@ export function isValidProgramStatusId(id: string): boolean {
  * with `h_`, which is reserved for hashed segments.
  */
 export function encodeProgramStatusIdSegment(raw: string): string {
-  if (PROGRAM_STATUS_SEGMENT_RE.test(raw) && !raw.startsWith("h_")) {
+  if (PROGRAM_STATUS_SEGMENT_RE.test(raw) && !raw.startsWith(PROGRAM_STATUS_HASH_PREFIX)) {
     return raw;
   }
-  const hash = createHash("sha256").update(raw, "utf8").digest("hex").slice(0, 12);
+  const hash = createHash("sha256")
+    .update(raw, "utf8")
+    .digest("hex")
+    .slice(0, PROGRAM_STATUS_HASH_LEN);
   const clean = raw
     .replace(/[^A-Za-z0-9_.+-]+/g, "_")
     .replace(/^_+|_+$/g, "")
-    .slice(0, 17);
-  return clean ? `h_${clean}_${hash}` : `h_${hash}`;
+    .slice(0, PROGRAM_STATUS_MAX_HASH_CLEAN_LEN);
+  return clean
+    ? `${PROGRAM_STATUS_HASH_PREFIX}${clean}_${hash}`
+    : `${PROGRAM_STATUS_HASH_PREFIX}${hash}`;
 }
 
 /**
