@@ -18,12 +18,16 @@ import {
   canPerformPullRequestAction,
   canReplyToPullRequestThread,
   canResolvePullRequestConversationThread,
+  cyclePullRequestInvolvementFilter,
+  cyclePullRequestStateFilter,
   deriveAvailablePullRequestActions,
   derivePullRequestCheckPresentation,
   derivePullRequestConversationThreads,
   deriveReviewGuidePresentation,
   formatConversationThreadLocation,
+  formatPullRequestInvolvementLabel,
   resolvePreferredMergeMethod,
+  resolvePullRequestFilterKeyAction,
   resolvePullRequestPreferredMergeSetting,
   resolvePullRequestSelection,
   stepPullRequestSelection,
@@ -457,5 +461,39 @@ describe("URL-keyed PR selection and composer reset", () => {
     expect(stepPullRequestSelection(prs, prs[2].url, 1)).toBe(prs[2].url);
     expect(stepPullRequestSelection(prs, prs[0].url, -1)).toBe(prs[0].url);
     expect(stepPullRequestSelection([], null, 1)).toBeNull();
+  });
+});
+
+describe("Pull Requests Surface filter cycling", () => {
+  test("cycles state filter across open, merged, closed, and all", () => {
+    expect(cyclePullRequestStateFilter("open")).toBe("merged");
+    expect(cyclePullRequestStateFilter("merged")).toBe("closed");
+    expect(cyclePullRequestStateFilter("closed")).toBe("all");
+    expect(cyclePullRequestStateFilter("all")).toBe("open");
+    expect(cyclePullRequestStateFilter("open", -1)).toBe("all");
+  });
+
+  test("cycles involvement filter across all, reviewing, and authored with display labels", () => {
+    expect(cyclePullRequestInvolvementFilter("all")).toBe("reviewing");
+    expect(cyclePullRequestInvolvementFilter("reviewing")).toBe("authored");
+    expect(cyclePullRequestInvolvementFilter("authored")).toBe("all");
+    expect(cyclePullRequestInvolvementFilter("all", -1)).toBe("authored");
+
+    expect(formatPullRequestInvolvementLabel("all")).toBe("all");
+    expect(formatPullRequestInvolvementLabel("reviewing")).toBe("review");
+    expect(formatPullRequestInvolvementLabel("authored")).toBe("mine");
+  });
+
+  test("maps bare f and w Chords to filter cycling and ignores modified Chords", () => {
+    expect(resolvePullRequestFilterKeyAction({ name: "f" })).toBe("cycle-state");
+    expect(resolvePullRequestFilterKeyAction({ name: "w" })).toBe("cycle-involvement");
+    expect(resolvePullRequestFilterKeyAction({ name: "f", ctrl: true })).toBeNull();
+    expect(resolvePullRequestFilterKeyAction({ name: "f", option: true })).toBeNull();
+    expect(resolvePullRequestFilterKeyAction({ name: "f", meta: true })).toBeNull();
+    expect(resolvePullRequestFilterKeyAction({ name: "f", super: true })).toBeNull();
+    expect(resolvePullRequestFilterKeyAction({ name: "f", shift: true })).toBeNull();
+    expect(resolvePullRequestFilterKeyAction({ name: "w", ctrl: true })).toBeNull();
+    expect(resolvePullRequestFilterKeyAction({ name: "w", shift: true })).toBeNull();
+    expect(resolvePullRequestFilterKeyAction({ name: "j" })).toBeNull();
   });
 });

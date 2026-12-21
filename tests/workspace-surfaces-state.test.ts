@@ -7,9 +7,14 @@ import {
 } from "../src/state/scheduledTasksSurface.ts";
 import { clampSelectionIndex } from "../src/state/secondarySurfaces.ts";
 import {
+  computeIssueDetailHeaderLayout,
+  cycleIssueInvolvementFilter,
+  cycleIssueStateFilter,
   deriveFileRowVisualState,
+  formatIssueRowMeta,
   isSelectedFileStaleForCwd,
   resolveFullThreadDiffTurnCount,
+  resolveIssueFilterKeyAction,
   resolveIssueIdentity,
   resolveSelectedFilePathForCwd,
 } from "../src/state/workspaceSurfaces.ts";
@@ -255,5 +260,74 @@ describe("Issues surface helpers", () => {
     expect(items[selectedIdx] ?? null).toBeNull();
     expect(commentOpen).toBe(false);
     expect(commentBody).toBe("");
+  });
+
+  test("cycles Issues Surface state and involvement filters via bare f and w Chords", () => {
+    expect(cycleIssueStateFilter("open")).toBe("closed");
+    expect(cycleIssueStateFilter("closed")).toBe("all");
+    expect(cycleIssueStateFilter("all")).toBe("open");
+    expect(cycleIssueStateFilter("open", -1)).toBe("all");
+
+    expect(cycleIssueInvolvementFilter("all")).toBe("assigned");
+    expect(cycleIssueInvolvementFilter("assigned")).toBe("authored");
+    expect(cycleIssueInvolvementFilter("authored")).toBe("all");
+    expect(cycleIssueInvolvementFilter("all", -1)).toBe("authored");
+
+    expect(resolveIssueFilterKeyAction({ name: "f" })).toBe("cycle-state");
+    expect(resolveIssueFilterKeyAction({ name: "w" })).toBe("cycle-involvement");
+    expect(resolveIssueFilterKeyAction({ name: "f", ctrl: true })).toBeNull();
+    expect(resolveIssueFilterKeyAction({ name: "f", option: true })).toBeNull();
+    expect(resolveIssueFilterKeyAction({ name: "f", meta: true })).toBeNull();
+    expect(resolveIssueFilterKeyAction({ name: "f", super: true })).toBeNull();
+    expect(resolveIssueFilterKeyAction({ name: "f", shift: true })).toBeNull();
+    expect(resolveIssueFilterKeyAction({ name: "w", ctrl: true })).toBeNull();
+    expect(resolveIssueFilterKeyAction({ name: "w", shift: true })).toBeNull();
+    expect(resolveIssueFilterKeyAction({ name: "o" })).toBeNull();
+  });
+
+  test("formats Issues list row metadata with repository scope alongside tracker and state", () => {
+    expect(
+      formatIssueRowMeta({
+        scope: "org/repo",
+        tracker: "github",
+        state: { name: "open" },
+      }),
+    ).toBe("org/repo · github · open");
+
+    expect(
+      formatIssueRowMeta({
+        scope: "  ",
+        tracker: "linear",
+        state: { name: "In Progress" },
+      }),
+    ).toBe("linear · In Progress");
+
+    // Compacts long owner/repo scope while keeping repo name, tracker, and state visible
+    const compact = formatIssueRowMeta(
+      {
+        scope: "spiritledsoftware/t3pane",
+        tracker: "github",
+        state: { name: "open" },
+      },
+      32,
+    );
+    expect(compact.length).toBeLessThanOrEqual(32);
+    expect(compact).toContain("t3pane");
+    expect(compact).toContain("github");
+    expect(compact).toContain("open");
+  });
+
+  test("reserves enough width in Issue detail header so o open never clips", () => {
+    // Actions width: "t Thread" (8) + "c Comment" (9) + "o open" (6) + gaps (2*gap) + padding (2) + inter-group gap (1)
+    for (const detailWidth of [30, 38, 45, 46, 54, 65, 90]) {
+      const layout = computeIssueDetailHeaderLayout(detailWidth);
+      if (layout.stacked) {
+        expect(layout.titleMaxChars).toBeLessThanOrEqual(Math.max(12, detailWidth - 2));
+      } else {
+        const actionsWidth = 8 + 9 + 6 + layout.actionsGap * 2;
+        const totalRowWidth = layout.titleMaxChars + actionsWidth + 3; // 2 padding + 1 gap
+        expect(totalRowWidth).toBeLessThanOrEqual(detailWidth);
+      }
+    }
   });
 });

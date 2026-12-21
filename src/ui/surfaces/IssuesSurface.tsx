@@ -5,7 +5,14 @@ import { AsyncResult } from "effect/reactivity";
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { clampSelectionIndex } from "../../state/secondarySurfaces.ts";
-import { resolveIssueIdentity } from "../../state/workspaceSurfaces.ts";
+import {
+  computeIssueDetailHeaderLayout,
+  cycleIssueInvolvementFilter,
+  cycleIssueStateFilter,
+  formatIssueRowMeta,
+  resolveIssueFilterKeyAction,
+  resolveIssueIdentity,
+} from "../../state/workspaceSurfaces.ts";
 import { formatRelativeTime, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { KeyHintsBar, QuietAction, SurfaceHeader, TabStrip, TextInput, ToastStack } from "../components/Primitives.tsx";
 import { computeTwoColumnLayout } from "../paneLayout.ts";
@@ -18,6 +25,9 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
   const c = () => ui.theme().colors;
   const isFocused = () => props.standalone || props.focused === true;
   const splitLayout = createMemo(() => computeTwoColumnLayout(paneWidth(), dims().height));
+  const detailHeaderLayout = createMemo(() =>
+    computeIssueDetailHeaderLayout(splitLayout().detailWidth),
+  );
 
   const [issueState, setIssueState] = createSignal<IssueListState>("open");
   const [involvement, setInvolvement] = createSignal<IssueInvolvement>("all");
@@ -171,23 +181,39 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
       return;
     }
 
+    const filterAction = resolveIssueFilterKeyAction(key);
+    if (filterAction === "cycle-state") {
+      key.preventDefault();
+      setIssueState((st) => cycleIssueStateFilter(st));
+      return;
+    }
+    if (filterAction === "cycle-involvement") {
+      key.preventDefault();
+      setInvolvement((inv) => cycleIssueInvolvementFilter(inv));
+      return;
+    }
+
+    const noModifiers = !key.ctrl && !key.option && !key.meta && !key.super;
+    if (!noModifiers) return;
+
     const list = items();
-    if (key.name === "down" || key.name === "j") {
+    if (key.name === "down" || (!key.shift && key.name === "j")) {
       key.preventDefault();
       if (list.length > 0) setSelectedIdx((i) => Math.min(list.length - 1, i + 1));
-    } else if (key.name === "up" || key.name === "k") {
+    } else if (key.name === "up" || (!key.shift && key.name === "k")) {
       key.preventDefault();
       setSelectedIdx((i) => Math.max(0, i - 1));
     } else if (key.name === "/") {
       key.preventDefault();
       setSearchFocused(true);
-    } else if (key.name === "t" && selectedIssue()) {
+    } else if (!key.shift && key.name === "t" && selectedIssue()) {
       key.preventDefault();
       void launchThreadFromIssue();
-    } else if (key.name === "c" && selectedIssue()) {
+    } else if (!key.shift && key.name === "c" && selectedIssue()) {
       key.preventDefault();
       setCommentOpen(true);
-    } else if (key.name === "o" && selectedIssue()) {
+    } else if (!key.shift && key.name === "o" && selectedIssue()) {
+      key.preventDefault();
       ui.openExternalUrl(selectedIssue()!.url);
     }
   });
@@ -196,31 +222,70 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
     <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>
       <SurfaceHeader
         title="Issues"
-        subtitle={`${items().length} issue(s)`}
+        subtitle={paneWidth() >= 52 ? `${items().length} issue(s)` : undefined}
         active={isFocused()}
         right={
-          <box flexDirection="row" gap={paneWidth() < 64 ? 1 : 2} flexShrink={0}>
-            <TabStrip
-              compact={paneWidth() < 64}
-              items={[
-                { id: "open" as const, label: "open" },
-                { id: "closed" as const, label: "closed" },
-                { id: "all" as const, label: "all" },
-              ]}
-              active={issueState()}
-              onSelect={(st) => setIssueState(st)}
-            />
-            <Show when={paneWidth() >= 76}>
-              <text fg={c().border}>│</text>
+          <box flexDirection="row" gap={paneWidth() < 86 ? 1 : 2} flexShrink={0}>
+            <box flexDirection="row" gap={1} flexShrink={0}>
+              <text
+                fg={c().accent}
+                flexShrink={0}
+                wrapMode="none"
+                onMouseDown={() => setIssueState((st) => cycleIssueStateFilter(st))}
+              >
+                f:
+              </text>
               <TabStrip
+                compact={paneWidth() < 86}
                 items={[
+                  { id: "open" as const, label: "open" },
+                  { id: "closed" as const, label: "closed" },
                   { id: "all" as const, label: "all" },
-                  { id: "assigned" as const, label: "assigned" },
-                  { id: "authored" as const, label: "authored" },
                 ]}
-                active={involvement()}
-                onSelect={(inv) => setInvolvement(inv)}
+                active={issueState()}
+                onSelect={(st) => setIssueState(st)}
               />
+            </box>
+            <Show
+              when={paneWidth() >= 76}
+              fallback={
+                <Show when={paneWidth() >= 52}>
+                  <text fg={c().border} flexShrink={0} wrapMode="none">│</text>
+                  <box
+                    flexDirection="row"
+                    gap={0}
+                    flexShrink={0}
+                    onMouseDown={() => setInvolvement((inv) => cycleIssueInvolvementFilter(inv))}
+                  >
+                    <text fg={c().accent} flexShrink={0} wrapMode="none">w:</text>
+                    <text fg={c().textMuted} flexShrink={0} wrapMode="none">
+                      {involvement()}
+                    </text>
+                  </box>
+                </Show>
+              }
+            >
+              <text fg={c().border} flexShrink={0} wrapMode="none">│</text>
+              <box flexDirection="row" gap={1} flexShrink={0}>
+                <text
+                  fg={c().accent}
+                  flexShrink={0}
+                  wrapMode="none"
+                  onMouseDown={() => setInvolvement((inv) => cycleIssueInvolvementFilter(inv))}
+                >
+                  w:
+                </text>
+                <TabStrip
+                  compact={paneWidth() < 90}
+                  items={[
+                    { id: "all" as const, label: "all" },
+                    { id: "assigned" as const, label: "assigned" },
+                    { id: "authored" as const, label: "authored" },
+                  ]}
+                  active={involvement()}
+                  onSelect={(inv) => setInvolvement(inv)}
+                />
+              </box>
             </Show>
           </box>
         }
@@ -298,7 +363,7 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
                         <text fg={c().textMuted} flexShrink={0} wrapMode="none">{formatRelativeTime(iss.updatedAt)}</text>
                       </box>
                       <text fg={c().sidebarMutedForeground} wrapMode="none">
-                        {truncateText(`${iss.tracker} · ${iss.state.name}`, Math.max(14, splitLayout().listWidth - 2))}
+                        {formatIssueRowMeta(iss, Math.max(14, splitLayout().listWidth - 4))}
                       </text>
                     </box>
                   );
@@ -321,9 +386,9 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
             {(iss) => (
               <box flexDirection="column" flexGrow={1}>
                 <box
-                  flexDirection={splitLayout().detailWidth < 36 ? "column" : "row"}
+                  flexDirection={detailHeaderLayout().stacked ? "column" : "row"}
                   justifyContent="space-between"
-                  gap={splitLayout().detailWidth < 36 ? 0 : 1}
+                  gap={detailHeaderLayout().stacked ? 0 : 1}
                   paddingLeft={1}
                   paddingRight={1}
                   backgroundColor={c().surfaceRaised}
@@ -335,13 +400,11 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
                     <strong>
                       {truncateText(
                         `${iss().displayKey} · ${iss().title}`,
-                        splitLayout().detailWidth < 36
-                          ? Math.max(12, splitLayout().detailWidth - 2)
-                          : Math.max(12, splitLayout().detailWidth - 28),
+                        detailHeaderLayout().titleMaxChars,
                       )}
                     </strong>
                   </text>
-                  <box flexDirection="row" gap={splitLayout().detailWidth < 50 ? 1 : 2} flexShrink={0}>
+                  <box flexDirection="row" gap={detailHeaderLayout().actionsGap} flexShrink={0}>
                     <QuietAction
                       keyHint="t"
                       label="Thread"
@@ -355,7 +418,12 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
                       color={c().accent}
                       onPress={() => setCommentOpen(true)}
                     />
-                    <text fg={ui.theme().semantic.info} onMouseDown={() => ui.openExternalUrl(iss().url)}>
+                    <text
+                      fg={ui.theme().semantic.info}
+                      flexShrink={0}
+                      wrapMode="none"
+                      onMouseDown={() => ui.openExternalUrl(iss().url)}
+                    >
                       <a href={iss().url}>o open</a>
                     </text>
                   </box>
@@ -409,6 +477,7 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
       <KeyHintsBar
         hints={[
           { key: "j/k", label: "Select" },
+          { key: "f/w", label: "Filter" },
           { key: "t", label: "Launch Thread" },
           { key: "c", label: "Comment" },
           { key: "o", label: "Browser" },

@@ -8,6 +8,8 @@ import {
   type PullRequestCheckStatus,
   type PullRequestConversationThread,
   type PullRequestDetail,
+  type PullRequestInvolvement,
+  type PullRequestListState,
   type PullRequestMergeMethod,
   type PullRequestReviewGuide,
   type PullRequestReviewGuideResult,
@@ -406,4 +408,72 @@ export function stepPullRequestSelection<T extends { readonly url: string }>(
   const resolved = resolvePullRequestSelection(items, currentUrl);
   const nextIndex = Math.max(0, Math.min(items.length - 1, resolved.index + delta));
   return items[nextIndex]?.url ?? null;
+}
+
+// ---------------------------------------------------------------------------
+// Pull Requests Surface filter cycling & Chord resolution
+// ---------------------------------------------------------------------------
+
+export const PULL_REQUEST_STATE_FILTER_ORDER: ReadonlyArray<PullRequestListState> = [
+  "open",
+  "merged",
+  "closed",
+  "all",
+];
+
+export const PULL_REQUEST_INVOLVEMENT_FILTER_ORDER: ReadonlyArray<PullRequestInvolvement> = [
+  "all",
+  "reviewing",
+  "authored",
+];
+
+function cycleOption<T>(options: ReadonlyArray<T>, current: T, delta: 1 | -1): T {
+  const idx = options.indexOf(current);
+  const base = idx >= 0 ? idx : 0;
+  return options[(base + delta + options.length) % options.length]!;
+}
+
+export function cyclePullRequestStateFilter(
+  current: PullRequestListState,
+  delta: 1 | -1 = 1,
+): PullRequestListState {
+  return cycleOption(PULL_REQUEST_STATE_FILTER_ORDER, current, delta);
+}
+
+export function cyclePullRequestInvolvementFilter(
+  current: PullRequestInvolvement,
+  delta: 1 | -1 = 1,
+): PullRequestInvolvement {
+  return cycleOption(PULL_REQUEST_INVOLVEMENT_FILTER_ORDER, current, delta);
+}
+
+export function formatPullRequestInvolvementLabel(involvement: PullRequestInvolvement): string {
+  switch (involvement) {
+    case "all":
+      return "all";
+    case "reviewing":
+      return "review";
+    case "authored":
+      return "mine";
+  }
+}
+
+export interface SurfaceFilterKeyEvent {
+  readonly name: string;
+  readonly ctrl?: boolean;
+  readonly option?: boolean;
+  readonly meta?: boolean;
+  readonly super?: boolean;
+  readonly shift?: boolean;
+}
+
+export type SurfaceFilterKeyAction = "cycle-state" | "cycle-involvement" | null;
+
+export function resolvePullRequestFilterKeyAction(
+  key: SurfaceFilterKeyEvent,
+): SurfaceFilterKeyAction {
+  if (key.ctrl || key.option || key.meta || key.super || key.shift) return null;
+  if (key.name === "f") return "cycle-state";
+  if (key.name === "w") return "cycle-involvement";
+  return null;
 }

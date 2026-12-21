@@ -52,6 +52,39 @@ export interface WorkflowLinkedThreadTarget {
   readonly threadId: ThreadId;
 }
 
+export interface WorkflowDefinitionsEmptyState {
+  readonly message: string;
+  readonly hint: string | null;
+  readonly tone: SurfaceSemanticTone;
+}
+
+export function deriveWorkflowDefinitionsEmptyState(input: {
+  readonly loaded: boolean;
+  readonly workflowCount: number;
+  readonly workflowsEnabled: boolean;
+}): WorkflowDefinitionsEmptyState | null {
+  if (input.workflowCount > 0) return null;
+  if (!input.loaded) {
+    return {
+      message: "Loading workflow definitions…",
+      hint: null,
+      tone: "muted",
+    };
+  }
+  if (!input.workflowsEnabled) {
+    return {
+      message: "No workflow definitions are registered.",
+      hint: "Server workflows are disabled in Settings (press g s to open Settings and enable Workflows).",
+      tone: "warning",
+    };
+  }
+  return {
+    message: "No workflow definitions are registered yet.",
+    hint: "Add workflow definitions to your workspace or server configuration to run automated multi-step flows here.",
+    tone: "muted",
+  };
+}
+
 /**
  * Derives the visible workflow run nodes for the Workflows surface using
  * T3 Code's `listedWorkflowRuns`, `groupWorkflowRuns`, and `workflowRunLists`.

@@ -3,8 +3,10 @@ import { AsyncResult } from "effect/reactivity";
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import {
+  deriveWorkflowDefinitionsEmptyState,
   deriveWorkflowNodePresentation,
   deriveWorkflowRunFeed,
+  resolveServerSettings,
   resolveWorkflowLinkedThread,
   type WorkflowsViewMode,
 } from "../../state/secondarySurfaces.ts";
@@ -44,6 +46,18 @@ export function WorkflowsSurface(props: {
     return r._tag === "Success" ? r.value : null;
   });
 
+  const workflowsEnabled = createMemo(
+    () => resolveServerSettings(ui.activeServerConfig()?.settings ?? null).workflowsEnabled,
+  );
+
+  const definitionsEmptyState = createMemo(() =>
+    deriveWorkflowDefinitionsEmptyState({
+      loaded: snapshot() !== null,
+      workflowCount: snapshot()?.workflows.length ?? 0,
+      workflowsEnabled: workflowsEnabled(),
+    }),
+  );
+
   const nodes = createMemo(() => deriveWorkflowRunFeed(snapshot(), viewMode()));
 
   const selectedNode = () => nodes()[selectedIdx()] ?? null;
@@ -51,21 +65,28 @@ export function WorkflowsSurface(props: {
   useKeyboard((key) => {
     if (key.defaultPrevented || ui.pendingChords().length > 0) return;
     if (!isFocused() || ui.appState.overlay().kind !== "none") return;
+    const noModifiers = !key.ctrl && !key.option && !key.meta && !key.super;
+    if (!noModifiers) return;
     const list = nodes();
-    if (key.name === "down" || key.name === "j") {
+    if (key.name === "down" || (!key.shift && key.name === "j")) {
+      key.preventDefault();
       if (list.length > 0) setSelectedIdx((i) => Math.min(list.length - 1, i + 1));
-    } else if (key.name === "up" || key.name === "k") {
+    } else if (key.name === "up" || (!key.shift && key.name === "k")) {
+      key.preventDefault();
       setSelectedIdx((i) => Math.max(0, i - 1));
     } else if (key.name === "1") {
+      key.preventDefault();
       setViewMode("all");
       setSelectedIdx(0);
     } else if (key.name === "2") {
+      key.preventDefault();
       setViewMode("needs-you");
       setSelectedIdx(0);
     } else if (key.name === "return") {
       const node = selectedNode();
       const target = node ? resolveWorkflowLinkedThread(node, envId()) : null;
       if (target) {
+        key.preventDefault();
         ui.appState.selectThread(target.environmentId, target.threadId);
         void ui.surfaceManager.openSurface("thread");
       }
@@ -161,13 +182,31 @@ export function WorkflowsSurface(props: {
                 <text fg={c().text}>
                   <strong>Registered Workflow Definitions</strong>
                 </text>
-                <For each={snapshot()?.workflows ?? []}>
-                  {(wf) => (
-                    <text fg={c().textMuted}>
-                      {`• ${wf.name} v${wf.version}${wf.triggers.length > 0 ? ` (${wf.triggers.join(", ")})` : ""}`}
-                    </text>
-                  )}
-                </For>
+                <Show
+                  when={(snapshot()?.workflows.length ?? 0) > 0}
+                  fallback={
+                    <Show when={definitionsEmptyState()}>
+                      {(empty) => (
+                        <RailBlock
+                          railColor={empty().tone === "warning" ? c().warning : c().border}
+                        >
+                          <text fg={toneColor(ui.theme(), empty().tone)}>{empty().message}</text>
+                          <Show when={empty().hint}>
+                            {(hint) => <text fg={c().textMuted}>{hint()}</text>}
+                          </Show>
+                        </RailBlock>
+                      )}
+                    </Show>
+                  }
+                >
+                  <For each={snapshot()?.workflows ?? []}>
+                    {(wf) => (
+                      <text fg={c().textMuted}>
+                        {`• ${wf.name} v${wf.version}${wf.triggers.length > 0 ? ` (${wf.triggers.join(", ")})` : ""}`}
+                      </text>
+                    )}
+                  </For>
+                </Show>
               </box>
             }
           >
