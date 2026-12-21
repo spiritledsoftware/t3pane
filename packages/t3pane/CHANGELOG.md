@@ -1,5 +1,29 @@
 # t3pane
 
+## 0.5.1
+
+### Patch Changes
+
+- [#102](https://github.com/spiritledsoftware/t3pane/pull/102) [`3a5252b`](https://github.com/spiritledsoftware/t3pane/commit/3a5252b67d79ff44557580491c55e8ef1982835a) Thanks [@ian-pascoe](https://github.com/ian-pascoe)! - Enable concealed Markdown rendering across Thread, Issues, Pull Requests, Workflows, and Scheduled Tasks Surfaces.
+
+- [#101](https://github.com/spiritledsoftware/t3pane/pull/101) [`2d3dee9`](https://github.com/spiritledsoftware/t3pane/commit/2d3dee96cbf8abb79d089ecc055c075ead7abddb) Thanks [@ian-pascoe](https://github.com/ian-pascoe)! - Align the Connections and Settings surfaces with borderless-interior design rules, fix Settings left-navigation and keybindings text clipping across standard and narrow pane widths, vertically align theme color swatches with an active ANSI-16 indicator, and replace in-pane rounded boxes and `[Bracket]` pill chrome with quiet typographic tabs, inline actions, and left-rail blocks.
+
+- [#96](https://github.com/spiritledsoftware/t3pane/pull/96) [`b56ac89`](https://github.com/spiritledsoftware/t3pane/commit/b56ac89d3e359225264e9696d132eac0c74a498c) Thanks [@ian-pascoe](https://github.com/ian-pascoe)! - Fix Sidebar Surface focus routing (`Ctrl+B` open-and-focus and `Alt+B` focus), unfocused Thread Surface mode badge, shelves-mode ungrouped thread separator, archive-and-advance selection (`a`), environment filter project-scope preservation (`e`), bottom utility bar padding, and initial workspace project scoping on startup.
+
+- [#99](https://github.com/spiritledsoftware/t3pane/pull/99) [`922e688`](https://github.com/spiritledsoftware/t3pane/commit/922e68805cf5c748ef5f68c10d27bc6467890803) Thanks [@ian-pascoe](https://github.com/ian-pascoe)! - Fix Telescope picker metadata visibility (file paths in project search, providers in model picker, repositories in PR picker), Go to File initial state and middle-truncated paths, Switch Project thread counts and pluralization, Reasoning Effort full descriptions and active indicator, Select Branch duplicate badge, Command Palette `Close Active Secondary Pane` entry, and Keymap Cheat-Sheet column alignment.
+
+- [#97](https://github.com/spiritledsoftware/t3pane/pull/97) [`9adb3df`](https://github.com/spiritledsoftware/t3pane/commit/9adb3df112c6d984489a4d4676228ec95c4d6dbf) Thanks [@ian-pascoe](https://github.com/ian-pascoe)! - Focus the Thread Surface composer in INSERT mode when starting a new draft thread, scope reply quotes and attachments per thread/draft, tighten wrapped quick-start action spacing, and avoid duplicating the opening sentence in expanded reasoning traces.
+
+- [#93](https://github.com/spiritledsoftware/t3pane/pull/93) [`87928b8`](https://github.com/spiritledsoftware/t3pane/commit/87928b881c05a8e8d407b8432d4e63b25353b3ab) Thanks [@ian-pascoe](https://github.com/ian-pascoe)! - Fix Find-in-Thread key isolation in NORMAL mode and make interactive `ask_question` prompts keyboard-complete with an active `INPUT` statusline badge, duplicate option description suppression, and clean work-group summaries.
+
+- [#103](https://github.com/spiritledsoftware/t3pane/pull/103) [`24a2862`](https://github.com/spiritledsoftware/t3pane/commit/24a2862d9e371c77e57c8926bcb280ffc04cc1e4) Thanks [@ian-pascoe](https://github.com/ian-pascoe)! - Hide vertical scrollbars on non-overflowing scrollable containers across surfaces and overlays so scrollbars only appear when vertical scrolling is available.
+
+- [#98](https://github.com/spiritledsoftware/t3pane/pull/98) [`98a744b`](https://github.com/spiritledsoftware/t3pane/commit/98a744b517398ecd4eb5bfbd1b86277ab83a2982) Thanks [@ian-pascoe](https://github.com/ian-pascoe)! - Add keyboard filter cycling (`f` for state, `w` for involvement) with inline hints on the Pull Requests and Issues Surfaces, display repository scope in Issues list rows while keeping `o open` unclipped in the detail header, and show a helpful empty state (including a Settings hint when disabled) under Registered Workflow Definitions on the Workflows Surface.
+
+- [#95](https://github.com/spiritledsoftware/t3pane/pull/95) [`a11b71f`](https://github.com/spiritledsoftware/t3pane/commit/a11b71fce66d051cd10784c7d96e21e83d12c665) Thanks [@ian-pascoe](https://github.com/ian-pascoe)! - Make Single-Pane Shell and secondary Surfaces (`Diffs`, `Files`, `Usage`, `Scheduled Tasks`, `Pull Requests`, `Issues`, `Workflows`, `Terminal`) responsive to their actual rendered pane width so narrow terminals and split layouts avoid crushed columns, colliding toolbars, and wrapped bar charts.
+
+- [#100](https://github.com/spiritledsoftware/t3pane/pull/100) [`8f6609b`](https://github.com/spiritledsoftware/t3pane/commit/8f6609b76fbf8cb7075e5ba422770ccbb88974b2) Thanks [@ian-pascoe](https://github.com/ian-pascoe)! - Fix Thread Surface header truncation, powerline statusline overflow budgeting, and floating overlay collisions between `↓ Latest`, `ToastStack`, and `WhichKeyBar`.
+
 ## 0.5.0
 
 ### Minor Changes
