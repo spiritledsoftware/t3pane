@@ -53,7 +53,7 @@ import {
   buildOscTitle,
 } from "../runtime/osc.ts";
 import { useAtom, useDynamicAtom } from "../runtime/solidBridge.ts";
-import type { SurfaceKind } from "../state/appState.ts";
+import { composerScopeKeyForTarget, type SurfaceKind } from "../state/appState.ts";
 import {
   extractScriptCommandId,
   getCommandMetadata,
@@ -1381,11 +1381,17 @@ export const T3UiProvider: ParentComponent<{
       return false;
     }
     const draft = target.isPinned ? null : appState.activeDraft();
+    const composerScopeKey = composerScopeKeyForTarget(
+      hasResolvedThread ? target.ref : null,
+      draft?.draftId ?? null,
+    );
+    const scopedQuote = appState.getReplyQuote(composerScopeKey);
+    const scopedAttachments = appState.getComposerAttachments(composerScopeKey);
     const messageId = MessageId.make(crypto.randomUUID());
-    const quotePrefix = appState.replyQuote() ? `> ${appState.replyQuote()}\n\n` : "";
+    const quotePrefix = scopedQuote ? `> ${scopedQuote}\n\n` : "";
     const attachSuffix =
-      appState.composerAttachments().length > 0
-        ? `\n\n${appState.composerAttachments().map((p) => `@${p}`).join(" ")}`
+      scopedAttachments.length > 0
+        ? `\n\n${scopedAttachments.map((p) => `@${p}`).join(" ")}`
         : "";
     const fullText = `${quotePrefix}${trimmed}${attachSuffix}`;
 
@@ -1438,8 +1444,7 @@ export const T3UiProvider: ParentComponent<{
       });
       if (!res.ok) return false;
       appState.pushPromptHistory(trimmed);
-      appState.setReplyQuote(null);
-      appState.setComposerAttachments([]);
+      appState.clearComposerContext(composerScopeKey);
       return true;
     }
 
@@ -1532,8 +1537,7 @@ export const T3UiProvider: ParentComponent<{
       return false;
     }
     appState.pushPromptHistory(trimmed);
-    appState.setReplyQuote(null);
-    appState.setComposerAttachments([]);
+    appState.clearComposerContext(composerScopeKey);
     if (options.background) {
       appState.pushToast("Started background thread", "success");
     } else {

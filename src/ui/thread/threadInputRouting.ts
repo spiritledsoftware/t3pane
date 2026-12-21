@@ -17,6 +17,16 @@ export interface ThreadModePill {
   readonly tone: ThreadModePillTone;
 }
 
+export function resolveComposerFocusOnRouteChange(input: {
+  readonly currentFocused: boolean;
+  readonly isDraftRoute: boolean;
+  readonly isLinkedReadOnly: boolean;
+}): boolean {
+  if (input.isLinkedReadOnly) return false;
+  if (input.isDraftRoute) return true;
+  return input.currentFocused;
+}
+
 export function resolveThreadModePill(state: {
   readonly hasLiveApproval: boolean;
   readonly hasResumableUserInput: boolean;

@@ -38,6 +38,7 @@ import {
   useSurfaceKeyContext,
   useT3Ui,
 } from "../context.tsx";
+import { composerScopeKeyForTarget } from "../../state/appState.ts";
 import { formatLeaderDisplay } from "../../state/keybindings.ts";
 import {
   isThreadSettled,
@@ -97,6 +98,7 @@ import {
 } from "../components/Primitives.tsx";
 import { fuzzyMatch } from "../fuzzy.ts";
 import {
+  resolveComposerFocusOnRouteChange,
   resolveThreadModePill,
   routeAskQuestionKey,
   routeFindInThreadKey,
@@ -128,6 +130,7 @@ import {
   resolveBlockCursorOnTimelineChange,
   resolveSubagentEffectiveStatus,
   resolveSubagentPresentation,
+  splitReasoningSummaryAndBody,
   summarizeNotificationItem,
   summarizeUserInputRequestItem,
   summarizeWorkGroupDigest,
@@ -173,6 +176,7 @@ function StreamingReasoningTrace(props: {
   readonly itemId: string;
   readonly fallbackText: string;
   readonly liveStream: boolean;
+  readonly maxSummaryChars: number;
 }) {
   const ui = useT3Ui();
   const liveText = useDynamicAtom<string | null>(
@@ -183,10 +187,17 @@ function StreamingReasoningTrace(props: {
         : null,
     null,
   );
-  const text = () => (liveText() ?? props.fallbackText).trim();
+  const body = () => {
+    const raw = (liveText() ?? props.fallbackText).trim();
+    return splitReasoningSummaryAndBody(raw, props.maxSummaryChars).body;
+  };
   return (
-    <Show when={text().length > 0}>
-      <text fg={ui.theme().colors.textMuted}>{truncateText(text(), 500)}</text>
+    <Show when={body()}>
+      {(rest) => (
+        <box paddingLeft={3}>
+          <text fg={ui.theme().colors.textMuted}>{truncateText(rest(), 500)}</text>
+        </box>
+      )}
     </Show>
   );
 }
@@ -733,13 +744,34 @@ export function ThreadSurface(props: {
   const draftKey = createMemo(
     () => threadRef()?.threadId ?? ui.appState.activeDraft()?.draftId ?? "global",
   );
-  // Reset prompt history browsing and trigger menu ONLY when switching threads/drafts
+  const composerScopeKey = createMemo(() =>
+    composerScopeKeyForTarget(
+      threadRef(),
+      isPinnedPane() ? null : (ui.appState.activeDraft()?.draftId ?? null),
+    ),
+  );
+  const scopedReplyQuote = () => ui.appState.getReplyQuote(composerScopeKey());
+  const scopedComposerAttachments = () => ui.appState.getComposerAttachments(composerScopeKey());
+
+  // Reset prompt history browsing and trigger menu ONLY when switching threads/drafts,
+  // and immediately focus composer in INSERT mode when entering a draft route.
   createEffect(
     on(draftKey, () => {
       setHistoryCursor(null);
       setHistoryDraftBackup("");
       setTriggerMenuArmed(false);
       setDismissedTriggerKey(null);
+      const nextFocused = resolveComposerFocusOnRouteChange({
+        currentFocused: untrack(composerFocused),
+        isDraftRoute:
+          !untrack(isPinnedPane) &&
+          untrack(threadRef) === null &&
+          untrack(ui.appState.activeDraft) !== null,
+        isLinkedReadOnly: untrack(isLinkedReadOnly),
+      });
+      if (nextFocused !== untrack(composerFocused)) {
+        setComposerFocused(nextFocused);
+      }
     }),
   );
   createEffect(() => {
@@ -1021,7 +1053,7 @@ export function ThreadSurface(props: {
           ui.appState.pushToast("No focused block to cite", "info");
           return;
         }
-        ui.appState.setReplyQuote(yanked.text.slice(0, 600));
+        ui.appState.setReplyQuoteForKey(composerScopeKey(), yanked.text.slice(0, 600));
         setComposerFocused(true);
         ui.appState.pushToast("Cited focused block into composer", "success");
         return;
@@ -1936,7 +1968,10 @@ export function ThreadSurface(props: {
                 ? (it.markdown ?? "")
                 : "";
           if (raw) {
-            ui.appState.setReplyQuote(truncateText(raw.replace(/\s+/g, " "), 120));
+            ui.appState.setReplyQuoteForKey(
+              composerScopeKey(),
+              truncateText(raw.replace(/\s+/g, " "), 120),
+            );
             setComposerFocused(true);
             ui.appState.pushToast("Quoted focused turn", "info");
           }
@@ -2212,7 +2247,7 @@ export function ThreadSurface(props: {
                       {`${effectiveWorkspaceMode()} · ${activeModelLabel()}`}
                     </text>
                   </box>
-                  <box flexDirection="row" gap={2} flexWrap="wrap">
+                  <box flexDirection="row" columnGap={2} rowGap={0} flexWrap="wrap">
                     <text
                       fg={ui.appState.activeDraft() ? c().accent : c().text}
                       wrapMode="none"
@@ -2233,7 +2268,7 @@ export function ThreadSurface(props: {
 
                 {/* Quick-Start Actions */}
                 <Show when={dims().height >= 16}>
-                  <box flexDirection="row" gap={3} flexWrap="wrap" paddingLeft={1}>
+                  <box flexDirection="row" columnGap={3} rowGap={0} flexWrap="wrap" paddingLeft={1}>
                     <QuietAction
                       keyHint="Alt+O"
                       label="Switch project"
@@ -2413,11 +2448,14 @@ export function ThreadSurface(props: {
                                 const isLastWork = () => wIdx() === block.items.length - 1;
                                 const branchGlyph = () => (isLastWork() ? "└─" : "├─");
                                 const contGlyph = () => (isLastWork() ? "   " : "│  ");
+                                const reasoningSummaryMaxChars = () =>
+                                  Math.max(16, Math.min(84, paneWidth() - 28));
                                 const summary = () =>
                                   summarizeWorkItem(
                                     workEntry.item,
                                     ui.icons(),
                                     isActiveWork() ? spinner() : undefined,
+                                    { reasoningSummaryMaxChars: reasoningSummaryMaxChars() },
                                   );
                                 const fileDiffPreview = createMemo(() => {
                                   const wi = workEntry.item;
@@ -2482,18 +2520,17 @@ export function ThreadSurface(props: {
                                         </Show>
                                       }
                                     >
-                                      <box paddingLeft={3}>
-                                        <StreamingReasoningTrace
-                                          threadRef={threadRef()!}
-                                          itemId={workEntry.item.id}
-                                          fallbackText={
-                                            workEntry.item.type === "reasoning"
-                                              ? workEntry.item.text
-                                              : ""
-                                          }
-                                          liveStream={!isLinkedReadOnly()}
-                                        />
-                                      </box>
+                                      <StreamingReasoningTrace
+                                        threadRef={threadRef()!}
+                                        itemId={workEntry.item.id}
+                                        fallbackText={
+                                          workEntry.item.type === "reasoning"
+                                            ? workEntry.item.text
+                                            : ""
+                                        }
+                                        liveStream={!isLinkedReadOnly()}
+                                        maxSummaryChars={reasoningSummaryMaxChars()}
+                                      />
                                     </Show>
                                     {/* Inline step-by-step checklist for todo_list items (Claude Code / OpenCode style) */}
                                     <Show
@@ -2682,7 +2719,8 @@ export function ThreadSurface(props: {
                                   label="reply"
                                   keyHint="r"
                                   onPress={() => {
-                                    ui.appState.setReplyQuote(
+                                    ui.appState.setReplyQuoteForKey(
+                                      composerScopeKey(),
                                       truncateText(item.text.replace(/\s+/g, " "), 120),
                                     );
                                     setComposerFocused(true);
@@ -3458,19 +3496,22 @@ export function ThreadSurface(props: {
       </Show>
 
       {/* Reply Quote / Attachments Context Strip */}
-      <Show when={ui.appState.replyQuote() || ui.appState.composerAttachments().length > 0}>
+      <Show when={scopedReplyQuote() || scopedComposerAttachments().length > 0}>
         <box flexDirection="row" gap={2} paddingLeft={2} paddingRight={2} flexShrink={0}>
-          <Show when={ui.appState.replyQuote()}>
-            <text fg={ui.theme().semantic.info} onMouseDown={() => ui.appState.setReplyQuote(null)}>
-              {`${ui.icons().reply} "${truncateText(ui.appState.replyQuote()!, 42)}" ${ui.icons().close}`}
+          <Show when={scopedReplyQuote()}>
+            <text
+              fg={ui.theme().semantic.info}
+              onMouseDown={() => ui.appState.setReplyQuoteForKey(composerScopeKey(), null)}
+            >
+              {`${ui.icons().reply} "${truncateText(scopedReplyQuote()!, 42)}" ${ui.icons().close}`}
             </text>
           </Show>
-          <Show when={ui.appState.composerAttachments().length > 0}>
+          <Show when={scopedComposerAttachments().length > 0}>
             <text
               fg={c().accent}
-              onMouseDown={() => ui.appState.setComposerAttachments([])}
+              onMouseDown={() => ui.appState.setComposerAttachmentsForKey(composerScopeKey(), [])}
             >
-              {`${ui.icons().attachment} ${ui.appState.composerAttachments().length} file${ui.appState.composerAttachments().length === 1 ? "" : "s"} ${ui.icons().close}`}
+              {`${ui.icons().attachment} ${scopedComposerAttachments().length} file${scopedComposerAttachments().length === 1 ? "" : "s"} ${ui.icons().close}`}
             </text>
           </Show>
         </box>

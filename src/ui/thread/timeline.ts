@@ -282,10 +282,78 @@ function summarizeAskQuestionWorkItem(
   };
 }
 
+export interface ReasoningTracePresentation {
+  /** Single-line opening summary (without the `Thought · ` prefix), or null when empty. */
+  readonly summarySnippet: string | null;
+  /** Remaining body text after the opening summary, or null if fully covered by summary. */
+  readonly body: string | null;
+}
+
+/**
+ * Splits a reasoning trace into its summary header snippet and non-duplicating body.
+ * - Single-line/single-sentence traces that fit in `maxSummaryChars` yield `body: null`.
+ * - Multi-line or multi-sentence traces place the opening line/sentence in `summarySnippet`
+ *   and only the subsequent text in `body`.
+ * - Overlong opening sentences split cleanly at a word boundary with matching ellipses so
+ *   neither words nor sentences are repeated between the `Thought · ...` header and body.
+ */
+export function splitReasoningSummaryAndBody(
+  rawText: string,
+  maxSummaryChars = 84,
+): ReasoningTracePresentation {
+  const normalized = rawText.replace(/\r\n/g, "\n").trim();
+  if (!normalized) {
+    return { summarySnippet: null, body: null };
+  }
+
+  const limit = Math.max(8, maxSummaryChars);
+  const firstNewline = normalized.indexOf("\n");
+  const firstLine = (firstNewline === -1 ? normalized : normalized.slice(0, firstNewline)).trim();
+  const afterFirstLine = firstNewline === -1 ? "" : normalized.slice(firstNewline + 1).trim();
+
+  // Prefer ending at the first sentence boundary on the opening line when it fits
+  const sentenceMatch = /^(.+?[.!?])(?=\s|$)(.*)$/.exec(firstLine);
+  if (sentenceMatch) {
+    const firstSentence = sentenceMatch[1]!.trim();
+    const restOfFirstLine = sentenceMatch[2]!.trim();
+    if (firstSentence.length <= limit) {
+      const bodyParts = [restOfFirstLine, afterFirstLine].filter((p) => p.length > 0);
+      return {
+        summarySnippet: firstSentence,
+        body: bodyParts.length > 0 ? bodyParts.join("\n\n") : null,
+      };
+    }
+  }
+
+  if (firstLine.length <= limit) {
+    return {
+      summarySnippet: firstLine,
+      body: afterFirstLine.length > 0 ? afterFirstLine : null,
+    };
+  }
+
+  // Opening line exceeds summary budget: break at a word boundary so the body continues cleanly
+  const maxPrefix = limit - 1;
+  const lastSpace = firstLine.lastIndexOf(" ", maxPrefix);
+  const cutIndex = lastSpace >= Math.floor(maxPrefix / 2) ? lastSpace : maxPrefix;
+  const head = firstLine.slice(0, cutIndex).trimEnd();
+  const tailOfFirstLine = firstLine.slice(cutIndex).trimStart();
+  const bodyParts = [
+    tailOfFirstLine.length > 0 ? `…${tailOfFirstLine}` : "",
+    afterFirstLine,
+  ].filter((p) => p.length > 0);
+
+  return {
+    summarySnippet: `${head}…`,
+    body: bodyParts.length > 0 ? bodyParts.join("\n\n") : null,
+  };
+}
+
 export function summarizeWorkItem(
   item: OrchestrationV2TurnItem,
   icons: TuiIcons,
   spinnerFrame?: string,
+  options?: { readonly reasoningSummaryMaxChars?: number },
 ): WorkItemSummary {
   const isRunning = isOrchestrationV2WorkActive(item.status);
   const isFailed = item.status === "failed";
@@ -293,7 +361,10 @@ export function summarizeWorkItem(
 
   switch (item.type) {
     case "reasoning": {
-      const snippet = item.text ? truncateText(item.text.replace(/\s+/g, " ").trim(), 84) : "";
+      const { summarySnippet } = splitReasoningSummaryAndBody(
+        item.text ?? "",
+        options?.reasoningSummaryMaxChars ?? 84,
+      );
       return {
         icon: resolveWorkItemIcon(
           item.status,
@@ -302,7 +373,7 @@ export function summarizeWorkItem(
           spinnerFrame,
           icons.toolReasoning,
         ),
-        title: snippet ? `Thought · ${snippet}` : "Thinking",
+        title: summarySnippet ? `Thought · ${summarySnippet}` : "Thinking",
         isRunning,
         isFailed,
       };
