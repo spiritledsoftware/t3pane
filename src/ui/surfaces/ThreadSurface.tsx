@@ -145,20 +145,21 @@ import {
   type TimelineBlock,
 } from "../thread/timeline.ts";
 import { buildContextMeter, clampHighlightIndices, sliceInlineDiff } from "../visuals.ts";
+import { MarkdownView } from "../components/MarkdownView.tsx";
 import { DetailsSurface } from "./DetailsSurface.tsx";
 
 function StreamingAssistantMarkdown(props: {
   readonly threadRef: ScopedThreadRef;
   readonly itemId: string;
   readonly fallbackText: string;
-  readonly findQuery: string | null;
-  readonly liveStream: boolean;
+  readonly subscribeLiveText: boolean;
+  readonly isStreaming: boolean;
 }) {
   const ui = useT3Ui();
   const liveText = useDynamicAtom<string | null>(
     ui.runtime.registry,
     () =>
-      props.liveStream
+      props.subscribeLiveText
         ? ui.runtime.atoms.threadDetails.assistantMessageTextAtom(props.threadRef, props.itemId)
         : null,
     null,
@@ -167,12 +168,7 @@ function StreamingAssistantMarkdown(props: {
 
   return (
     <box flexDirection="column" width="100%">
-      <markdown
-        content={content()}
-        syntaxStyle={ui.syntaxStyle()}
-        conceal={false}
-        streaming={props.liveStream}
-      />
+      <MarkdownView content={content()} streaming={props.isStreaming} />
     </box>
   );
 }
@@ -2925,8 +2921,8 @@ export function ThreadSurface(props: {
                           threadRef={ref}
                           itemId={item.id}
                           fallbackText={item.text}
-                          findQuery={ui.appState.threadFindQuery()}
-                          liveStream={!isLinkedReadOnly()}
+                          subscribeLiveText={!isLinkedReadOnly()}
+                          isStreaming={!isLinkedReadOnly() && Boolean(item.streaming)}
                         />
                       </box>
                     );
@@ -2963,10 +2959,9 @@ export function ThreadSurface(props: {
                           </box>
                         </box>
                         <Show when={isOpen()}>
-                          <markdown
+                          <MarkdownView
                             content={item.markdown ?? ""}
-                            syntaxStyle={ui.syntaxStyle()}
-                            conceal={false}
+                            streaming={!isLinkedReadOnly() && Boolean(item.streaming)}
                           />
                         </Show>
                       </RailBlock>

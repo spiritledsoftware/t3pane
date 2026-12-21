@@ -11,6 +11,7 @@ import {
   type WorkflowsViewMode,
 } from "../../state/secondarySurfaces.ts";
 import { formatRelativeTime, toneColor, truncateText, useT3Ui } from "../context.tsx";
+import { MarkdownView } from "../components/MarkdownView.tsx";
 import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TabStrip, ToastStack } from "../components/Primitives.tsx";
 import { computeTwoColumnLayout } from "../paneLayout.ts";
 import { usePaneWidth } from "../paneWidth.tsx";
@@ -250,7 +251,7 @@ export function WorkflowsSurface(props: {
                     )}
                   </Show>
                   <Show when={run().detail}>
-                    <markdown content={run().detail!} syntaxStyle={ui.syntaxStyle()} conceal={false} />
+                    <MarkdownView content={run().detail!} />
                   </Show>
                   <Show when={resultText()}>
                     {(res) => (

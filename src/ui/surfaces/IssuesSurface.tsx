@@ -13,6 +13,7 @@ import {
   resolveIssueIdentity,
 } from "../../state/workspaceSurfaces.ts";
 import { formatRelativeTime, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
+import { MarkdownView } from "../components/MarkdownView.tsx";
 import { KeyHintsBar, QuietAction, SurfaceHeader, TabStrip, TextInput, ToastStack } from "../components/Primitives.tsx";
 import { computeIssueDetailHeaderLayout, computeTwoColumnLayout } from "../paneLayout.ts";
 import { usePaneWidth } from "../paneWidth.tsx";
@@ -466,7 +467,7 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
                       {`${iss().tracker} · ${iss().scope} · ${iss().state.name}`}
                     </text>
                     <Show when={detail()?.body}>
-                      <markdown content={detail()!.body} syntaxStyle={ui.syntaxStyle()} conceal={false} />
+                      <MarkdownView content={detail()!.body} />
                     </Show>
                     <Show when={(detail()?.comments.length ?? 0) > 0}>
                       <text fg={c().textMuted}>
@@ -478,7 +479,7 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
                             <text fg={c().accent}>
                               {`${cm.author?.name ?? cm.author?.login ?? "user"} · ${formatRelativeTime(cm.createdAt)}`}
                             </text>
-                            <markdown content={cm.body} syntaxStyle={ui.syntaxStyle()} conceal={false} />
+                            <MarkdownView content={cm.body} />
                           </box>
                         )}
                       </For>
