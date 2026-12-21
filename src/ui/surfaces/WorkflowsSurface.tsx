@@ -1,4 +1,4 @@
-import { useKeyboard } from "@opentui/solid";
+import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { AsyncResult } from "effect/reactivity";
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
@@ -10,14 +10,19 @@ import {
 } from "../../state/secondarySurfaces.ts";
 import { formatRelativeTime, toneColor, truncateText, useT3Ui } from "../context.tsx";
 import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TabStrip, ToastStack } from "../components/Primitives.tsx";
+import { computeTwoColumnLayout } from "../paneLayout.ts";
+import { usePaneWidth } from "../paneWidth.tsx";
 
 export function WorkflowsSurface(props: {
   readonly focused?: boolean;
   readonly standalone?: boolean;
 }) {
   const ui = useT3Ui();
+  const dims = useTerminalDimensions();
+  const paneWidth = usePaneWidth();
   const c = () => ui.theme().colors;
   const isFocused = () => props.standalone || props.focused === true;
+  const splitLayout = createMemo(() => computeTwoColumnLayout(paneWidth(), dims().height));
 
   const [viewMode, setViewMode] = createSignal<WorkflowsViewMode>("all");
   const [selectedIdx, setSelectedIdx] = createSignal(0);
@@ -71,13 +76,18 @@ export function WorkflowsSurface(props: {
     <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>
       <SurfaceHeader
         title={`${ui.icons().workflow} Workflows`}
-        subtitle={`${nodes().length} run(s) · ${snapshot()?.questions.length ?? 0} awaiting input`}
+        subtitle={
+          paneWidth() >= 58
+            ? `${nodes().length} run(s) · ${snapshot()?.questions.length ?? 0} awaiting input`
+            : `${nodes().length} run(s)`
+        }
         active={isFocused()}
         right={
           <TabStrip
+            compact={paneWidth() < 56}
             items={[
               { id: "all" as const, label: "All", keyHint: "1" },
-              { id: "needs-you" as const, label: "Needs You", keyHint: "2" },
+              { id: "needs-you" as const, label: paneWidth() < 52 ? "Queue" : "Needs You", keyHint: "2" },
             ]}
             active={viewMode()}
             onSelect={(id) => {
@@ -88,13 +98,14 @@ export function WorkflowsSurface(props: {
         }
       />
 
-      <box flexDirection="row" flexGrow={1} width="100%">
+      <box flexDirection={splitLayout().mode === "stacked" ? "column" : "row"} flexGrow={1} width="100%">
         {/* Left Run Feed */}
         <box
           flexDirection="column"
-          width={38}
-          height="100%"
-          border={["right"]}
+          width={splitLayout().mode === "stacked" ? "100%" : splitLayout().listWidth}
+          height={splitLayout().mode === "stacked" ? splitLayout().stackedListHeight : "100%"}
+          flexShrink={0}
+          border={splitLayout().mode === "stacked" ? ["bottom"] : ["right"]}
           borderColor={c().border}
           backgroundColor={c().sidebar}
         >
@@ -113,6 +124,7 @@ export function WorkflowsSurface(props: {
                 {(node, idx) => {
                   const active = () => selectedIdx() === idx();
                   const pres = () => deriveWorkflowNodePresentation(node);
+                  const titleMax = () => Math.max(10, splitLayout().listWidth - 12);
                   return (
                     <box
                       flexDirection="column"
@@ -121,16 +133,16 @@ export function WorkflowsSurface(props: {
                       backgroundColor={active() ? c().sidebarRowActive : undefined}
                       onMouseDown={() => setSelectedIdx(idx())}
                     >
-                      <box flexDirection="row" justifyContent="space-between">
-                        <text fg={toneColor(ui.theme(), pres().tone)}>
+                      <box flexDirection="row" justifyContent="space-between" gap={1} overflow="hidden">
+                        <text fg={toneColor(ui.theme(), pres().tone)} flexShrink={1} wrapMode="none">
                           <strong>
-                            {`${ui.icons()[pres().icon]} ${truncateText(node.run.title || node.run.workflow, 24)}`}
+                            {`${ui.icons()[pres().icon]} ${truncateText(node.run.title || node.run.workflow, titleMax())}`}
                           </strong>
                         </text>
-                        <text fg={c().textMuted}>{formatRelativeTime(node.run.updatedAt)}</text>
+                        <text fg={c().textMuted} flexShrink={0} wrapMode="none">{formatRelativeTime(node.run.updatedAt)}</text>
                       </box>
-                      <text fg={c().sidebarMutedForeground}>
-                        {`${pres().word} · ${node.run.workflow}@v${node.run.version}`}
+                      <text fg={c().sidebarMutedForeground} wrapMode="none">
+                        {truncateText(`${pres().word} · ${node.run.workflow}@v${node.run.version}`, Math.max(14, splitLayout().listWidth - 2))}
                       </text>
                     </box>
                   );

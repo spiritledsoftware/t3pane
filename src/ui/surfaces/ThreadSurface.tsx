@@ -28,6 +28,7 @@ import { AsyncResult } from "effect/reactivity";
 import path from "node:path";
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
+import { usePaneWidth } from "../paneWidth.tsx";
 import {
   formatDuration,
   formatRelativeTime,
@@ -1954,15 +1955,7 @@ export function ThreadSurface(props: {
     return Boolean(t && isThreadSettled(t));
   };
 
-  const paneWidth = createMemo(() => {
-    if (props.standalone) return Math.max(30, dims().width);
-    const sidebarW = ui.appState.sidebarVisible() ? (dims().width < 90 ? 24 : 30) : 0;
-    const rightW =
-      ui.appState.singleRightSurface() !== null
-        ? Math.max(42, Math.floor(dims().width * 0.42))
-        : 0;
-    return Math.max(28, dims().width - sidebarW - rightW);
-  });
+  const paneWidth = usePaneWidth();
 
   const composerLines = createMemo(() =>
     computeComposerLines(composerText(), Math.max(20, paneWidth() - 6), 8),

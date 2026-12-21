@@ -1,5 +1,5 @@
 import { pathToFiletype } from "@opentui/core";
-import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
+import { useKeyboard } from "@opentui/solid";
 import { AsyncResult } from "effect/reactivity";
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
@@ -18,17 +18,21 @@ import {
   ToastStack,
 } from "../components/Primitives.tsx";
 import { fuzzyMatch } from "../fuzzy.ts";
+import { computeFilesPaneLayout } from "../paneLayout.ts";
+import { usePaneWidth } from "../paneWidth.tsx";
 import { clampHighlightIndices, formatSplitPath } from "../visuals.ts";
 
 export function FilesSurface(props: { readonly focused?: boolean; readonly standalone?: boolean }) {
   const ui = useT3Ui();
-  const dims = useTerminalDimensions();
+  const paneWidth = usePaneWidth();
   const c = () => ui.theme().colors;
   const isFocused = () => props.standalone || props.focused === true;
+  const layout = createMemo(() => computeFilesPaneLayout(paneWidth()));
 
   const [filter, setFilter] = createSignal("");
   const [filterFocused, setFilterFocused] = createSignal(false);
   const [cursorIdx, setCursorIdx] = createSignal(0);
+  const [narrowView, setNarrowView] = createSignal<"list" | "preview">("list");
 
   useSurfaceKeyContext("files", () => ({
     active: isFocused(),
@@ -154,9 +158,29 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
       return;
     }
 
+    const noModifiers = !key.ctrl && !key.option && !key.meta && !key.super;
+    if (!noModifiers) return;
+
+    if (layout().singleColumn) {
+      if (key.name === "tab") {
+        key.preventDefault();
+        setNarrowView((v) => (v === "list" ? "preview" : "list"));
+        return;
+      }
+      if (
+        narrowView() === "preview" &&
+        (key.name === "escape" || key.name === "backspace" || key.name === "h")
+      ) {
+        key.preventDefault();
+        setNarrowView("list");
+        return;
+      }
+    }
+
     const list = entries();
     if (key.name === "/") {
       key.preventDefault();
+      if (layout().singleColumn) setNarrowView("list");
       setFilterFocused(true);
     } else if (key.name === "down" || key.name === "j") {
       key.preventDefault();
@@ -168,6 +192,7 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
       const item = list[cursorIdx()];
       if (item && item.kind === "file") {
         ui.appState.setSelectedFilePath(item.path, cwd());
+        if (layout().singleColumn) setNarrowView("preview");
       }
     } else if (key.name === "a") {
       const rel = activeFilePath();
@@ -184,20 +209,37 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
     }
   });
 
+  const showTree = () => !layout().singleColumn || narrowView() === "list";
+  const showPreview = () => !layout().singleColumn || narrowView() === "preview";
+
   return (
     <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>
       <SurfaceHeader
         title="Files"
-        subtitle={activeFilePath() ? truncateText(activeFilePath()!, 48) : cwd() ?? ""}
+        subtitle={
+          activeFilePath()
+            ? truncateText(activeFilePath()!, layout().headerSubtitleMaxChars)
+            : truncateText(cwd() ?? "", layout().headerSubtitleMaxChars)
+        }
         active={isFocused()}
         right={
-          <box flexDirection="row" gap={2}>
-            <QuietAction
-              label="grep"
-              keyHint="SPC /"
-              color={c().accent}
-              onPress={() => void ui.surfaceManager.openOverlay({ kind: "content-search" })}
-            />
+          <box flexDirection="row" gap={1} flexShrink={0}>
+            <Show when={layout().singleColumn}>
+              <QuietAction
+                keyHint="Tab"
+                label={narrowView() === "preview" ? "Files" : "Preview"}
+                color={c().accent}
+                onPress={() => setNarrowView((v) => (v === "list" ? "preview" : "list"))}
+              />
+            </Show>
+            <Show when={layout().showGrepAction}>
+              <QuietAction
+                label="grep"
+                keyHint="SPC /"
+                color={c().accent}
+                onPress={() => void ui.surfaceManager.openOverlay({ kind: "content-search" })}
+              />
+            </Show>
             <text fg={c().textMuted} onMouseDown={() => void ui.dispatchCommand("rightPanel.close")}>
               {ui.icons().close}
             </text>
@@ -206,180 +248,198 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
       />
 
       <box flexDirection="row" flexGrow={1} width="100%">
-        {/* Left File Tree (auto-narrows on small panes) */}
-        <box
-          flexDirection="column"
-          width={dims().width < 76 ? 22 : 30}
-          height="100%"
-          border={["right"]}
-          borderColor={c().border}
-          backgroundColor={c().sidebar}
-        >
+        {/* Left File Tree (degrades to full-width list view on narrow panes) */}
+        <Show when={showTree()}>
           <box
-            flexDirection="row"
-            height={1}
-            paddingLeft={1}
-            paddingRight={1}
-            backgroundColor={filterFocused() ? c().surfaceRaised : c().sidebarControlSurface}
-            onMouseDown={() => setFilterFocused(true)}
+            flexDirection="column"
+            width={layout().singleColumn ? "100%" : layout().treeWidth}
+            flexGrow={layout().singleColumn ? 1 : 0}
+            flexShrink={0}
+            height="100%"
+            border={layout().singleColumn ? [] : ["right"]}
+            borderColor={c().border}
+            backgroundColor={c().sidebar}
           >
-            <text fg={c().sidebarMutedForeground}>{`${ui.icons().search} `}</text>
+            <box
+              flexDirection="row"
+              height={1}
+              paddingLeft={1}
+              paddingRight={1}
+              backgroundColor={filterFocused() ? c().surfaceRaised : c().sidebarControlSurface}
+              onMouseDown={() => setFilterFocused(true)}
+            >
+              <text fg={c().sidebarMutedForeground}>{`${ui.icons().search} `}</text>
+              <Show
+                when={filterFocused()}
+                fallback={
+                  <text fg={filter() ? c().sidebarForeground : c().placeholder} wrapMode="none">
+                    {truncateText(filter() || "Filter files…", Math.max(12, layout().listNameMaxChars))}
+                  </text>
+                }
+              >
+                <TextInput
+                  focused={true}
+                  value={filter()}
+                  onInput={(v) => {
+                    setFilter(v);
+                    setCursorIdx(0);
+                  }}
+                  width="100%"
+                />
+              </Show>
+            </box>
+
+            <scrollbox flexGrow={1} width="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }}>
+              <For each={entries()}>
+                {(entry, idx) => {
+                  const rowVisual = createMemo(() =>
+                    deriveFileRowVisualState(
+                      cursorIdx() === idx(),
+                      activeFilePath() === entry.path,
+                      entry.kind === "directory",
+                    ),
+                  );
+                  const q = () => filter().trim();
+                  const maxChars = () => layout().listNameMaxChars;
+                  const splitPath = () => formatSplitPath(entry.path, maxChars(), truncateText);
+                  const filteredMatch = createMemo(() => {
+                    const query = q();
+                    if (!query) return null;
+                    const max = maxChars();
+                    // Keep trailing basename visible for long paths when filtering
+                    const display =
+                      entry.path.length > max
+                        ? `…${entry.path.slice(-(max - 1))}`
+                        : entry.path;
+                    const fm = fuzzyMatch(query, display);
+                    if (!fm) return { display, indices: [] as number[] };
+                    const indices =
+                      entry.path.length > max
+                        ? fm.indices.filter((i) => i > 0)
+                        : clampHighlightIndices(fm.indices, display.length, max);
+                    return { display, indices };
+                  });
+
+                  const rowBg = () => {
+                    const role = rowVisual().backgroundRole;
+                    return role ? c()[role] : undefined;
+                  };
+
+                  const labelFg = () => c()[rowVisual().labelFgRole];
+
+                  return (
+                    <box
+                      flexDirection="row"
+                      width="100%"
+                      height={1}
+                      border={rowVisual().showActiveRail ? ["left"] : []}
+                      borderColor={c().accent}
+                      paddingLeft={rowVisual().showActiveRail ? 0 : 1}
+                      paddingRight={1}
+                      backgroundColor={rowBg()}
+                      onMouseDown={() => {
+                        setCursorIdx(idx());
+                        if (entry.kind === "file") {
+                          ui.appState.setSelectedFilePath(entry.path, cwd());
+                          if (layout().singleColumn) setNarrowView("preview");
+                        }
+                      }}
+                    >
+                      <text
+                        fg={rowVisual().showCursorGlyph ? c().accent : c().sidebarMutedForeground}
+                        flexShrink={0}
+                        wrapMode="none"
+                      >
+                        {rowVisual().showCursorGlyph ? `${ui.icons().cursor}` : " "}
+                      </text>
+                      <text fg={entry.kind === "directory" ? c().accent : c().sidebarMutedForeground} flexShrink={0} wrapMode="none">
+                        {`${ui.fileIcon(entry.path, entry.kind === "directory")} `}
+                      </text>
+                      <Show
+                        when={filteredMatch()}
+                        fallback={
+                          <box flexDirection="row" gap={0} flexShrink={1} overflow="hidden">
+                            <Show when={splitPath().dirText}>
+                              <text fg={c().sidebarMutedForeground} flexShrink={0} wrapMode="none">
+                                {splitPath().dirText}
+                              </text>
+                            </Show>
+                            <text fg={labelFg()} wrapMode="none">
+                              {rowVisual().bold ? <strong>{splitPath().baseText}</strong> : splitPath().baseText}
+                            </text>
+                          </box>
+                        }
+                      >
+                        {(match) => (
+                          <HighlightedText
+                            text={match().display}
+                            indices={match().indices}
+                            fg={labelFg()}
+                            matchFg={
+                              entry.kind === "directory" ? ui.theme().semantic.info : c().accent
+                            }
+                            bold={rowVisual().bold}
+                          />
+                        )}
+                      </Show>
+                    </box>
+                  );
+                }}
+              </For>
+            </scrollbox>
+          </box>
+        </Show>
+
+        {/* Right Syntax-Highlighted Code Preview (full width in narrow preview mode) */}
+        <Show when={showPreview()}>
+          <scrollbox flexGrow={1} height="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }} verticalScrollbarOptions={{ visible: true }}>
             <Show
-              when={filterFocused()}
+              when={fileContent()}
               fallback={
-                <text fg={filter() ? c().sidebarForeground : c().placeholder}>
-                  {truncateText(filter() || "Filter files…", 24)}
-                </text>
+                <box padding={2}>
+                  <text fg={c().textMuted}>
+                    {activeFilePath() ? "Loading file…" : "Select a file from the left tree."}
+                  </text>
+                </box>
               }
             >
-              <TextInput
-                focused={true}
-                value={filter()}
-                onInput={(v) => {
-                  setFilter(v);
-                  setCursorIdx(0);
-                }}
-                width="100%"
-              />
-            </Show>
-          </box>
-
-          <scrollbox flexGrow={1} width="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }}>
-            <For each={entries()}>
-              {(entry, idx) => {
-                const rowVisual = createMemo(() =>
-                  deriveFileRowVisualState(
-                    cursorIdx() === idx(),
-                    activeFilePath() === entry.path,
-                    entry.kind === "directory",
-                  ),
-                );
-                const treeW = () => (dims().width < 76 ? 22 : 30);
-                const q = () => filter().trim();
-                const maxChars = () => Math.max(10, treeW() - 6);
-                const splitPath = () => formatSplitPath(entry.path, maxChars(), truncateText);
-                const filteredMatch = createMemo(() => {
-                  const query = q();
-                  if (!query) return null;
-                  const max = maxChars();
-                  // Keep trailing basename visible for long paths when filtering
-                  const display =
-                    entry.path.length > max
-                      ? `…${entry.path.slice(-(max - 1))}`
-                      : entry.path;
-                  const fm = fuzzyMatch(query, display);
-                  if (!fm) return { display, indices: [] as number[] };
-                  const indices =
-                    entry.path.length > max
-                      ? fm.indices.filter((i) => i > 0)
-                      : clampHighlightIndices(fm.indices, display.length, max);
-                  return { display, indices };
-                });
-
-                const rowBg = () => {
-                  const role = rowVisual().backgroundRole;
-                  return role ? c()[role] : undefined;
-                };
-
-                const labelFg = () => c()[rowVisual().labelFgRole];
-
-                return (
-                  <box
-                    flexDirection="row"
-                    width="100%"
-                    height={1}
-                    border={rowVisual().showActiveRail ? ["left"] : []}
-                    borderColor={c().accent}
-                    paddingLeft={rowVisual().showActiveRail ? 0 : 1}
-                    paddingRight={1}
-                    backgroundColor={rowBg()}
-                    onMouseDown={() => {
-                      setCursorIdx(idx());
-                      if (entry.kind === "file") ui.appState.setSelectedFilePath(entry.path, cwd());
-                    }}
+              {(doc) => (
+                <box flexDirection="column" width="100%" padding={1}>
+                  <Show
+                    when={typeof doc().contents === "string"}
+                    fallback={<text fg={c().textMuted}>Binary or non-text file preview unavailable.</text>}
                   >
-                    <text
-                      fg={rowVisual().showCursorGlyph ? c().accent : c().sidebarMutedForeground}
-                      flexShrink={0}
-                      wrapMode="none"
-                    >
-                      {rowVisual().showCursorGlyph ? `${ui.icons().cursor}` : " "}
-                    </text>
-                    <text fg={entry.kind === "directory" ? c().accent : c().sidebarMutedForeground} flexShrink={0} wrapMode="none">
-                      {`${ui.fileIcon(entry.path, entry.kind === "directory")} `}
-                    </text>
-                    <Show
-                      when={filteredMatch()}
-                      fallback={
-                        <box flexDirection="row" gap={0} flexShrink={1} overflow="hidden">
-                          <Show when={splitPath().dirText}>
-                            <text fg={c().sidebarMutedForeground} flexShrink={0} wrapMode="none">
-                              {splitPath().dirText}
-                            </text>
-                          </Show>
-                          <text fg={labelFg()} wrapMode="none">
-                            {rowVisual().bold ? <strong>{splitPath().baseText}</strong> : splitPath().baseText}
-                          </text>
-                        </box>
-                      }
-                    >
-                      {(match) => (
-                        <HighlightedText
-                          text={match().display}
-                          indices={match().indices}
-                          fg={labelFg()}
-                          matchFg={
-                            entry.kind === "directory" ? ui.theme().semantic.info : c().accent
-                          }
-                          bold={rowVisual().bold}
-                        />
-                      )}
-                    </Show>
-                  </box>
-                );
-              }}
-            </For>
+                    <code
+                      content={doc().contents}
+                      filetype={filetype()}
+                      syntaxStyle={ui.syntaxStyle()}
+                    />
+                  </Show>
+                </box>
+              )}
+            </Show>
           </scrollbox>
-        </box>
-
-        {/* Right Syntax-Highlighted Code Preview */}
-        <scrollbox flexGrow={1} height="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }} verticalScrollbarOptions={{ visible: true }}>
-          <Show
-            when={fileContent()}
-            fallback={
-              <box padding={2}>
-                <text fg={c().textMuted}>
-                  {activeFilePath() ? "Loading file…" : "Select a file from the left tree."}
-                </text>
-              </box>
-            }
-          >
-            {(doc) => (
-              <box flexDirection="column" width="100%" padding={1}>
-                <Show
-                  when={typeof doc().contents === "string"}
-                  fallback={<text fg={c().textMuted}>Binary or non-text file preview unavailable.</text>}
-                >
-                  <code
-                    content={doc().contents}
-                    filetype={filetype()}
-                    syntaxStyle={ui.syntaxStyle()}
-                  />
-                </Show>
-              </box>
-            )}
-          </Show>
-        </scrollbox>
+        </Show>
       </box>
 
       <KeyHintsBar
-        hints={[
-          { key: "/", label: "Filter" },
-          { key: "Enter", label: "Open" },
-          { key: "a", label: "Attach @file" },
-          { key: "e", label: "Open Editor" },
-          { key: "Alt+Shift+F", label: "Grep" },
-        ]}
+        hints={
+          layout().singleColumn
+            ? [
+                { key: "Tab", label: narrowView() === "preview" ? "Files" : "Preview" },
+                { key: "/", label: "Filter" },
+                { key: "Enter", label: "Open" },
+                { key: "a", label: "Attach" },
+                { key: "e", label: "Editor" },
+              ]
+            : [
+                { key: "/", label: "Filter" },
+                { key: "Enter", label: "Open" },
+                { key: "a", label: "Attach @file" },
+                { key: "e", label: "Open Editor" },
+                { key: "Alt+Shift+F", label: "Grep" },
+              ]
+        }
       />
 
       <Show when={props.standalone}>
