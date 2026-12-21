@@ -16,6 +16,10 @@ Default five canonical triage labels (`needs-triage`, `needs-info`, `ready-for-a
 
 Single-context (`GLOSSARY.md` and `docs/adr/` at the repo root). See `docs/agents/domain.md`.
 
+## Worktree bootstrap
+
+In a fresh git worktree where `node_modules` is absent, run `bun run worktree:setup && bun install --frozen-lockfile` before running tests or checks.
+
 ## Changesets & Releases
 
 Every PR that changes user-facing files (`src/**`, `packages/t3pane/**`, `install.sh`, `vendor/t3code`, or runtime dependencies in `package.json`) **must** include a changeset file under `.changeset/<short-slug>.md`. The `Changeset` PR check enforces this in CI.
