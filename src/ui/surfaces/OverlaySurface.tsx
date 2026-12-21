@@ -21,6 +21,10 @@ import {
   validateLeaderKeyChord,
 } from "../../state/keybindings.ts";
 import {
+  applyReasoningEffortOption,
+  extractSelectionEffortLabel,
+} from "../../state/newThreadDefaults.ts";
+import {
   rankProjectsForSwitcher,
   type ProjectSwitchSummary,
 } from "../../state/projectScope.ts";
@@ -42,6 +46,21 @@ import {
 } from "../context.tsx";
 import { HighlightedText, QuietAction, RailBlock, TextInput } from "../components/Primitives.tsx";
 import { fuzzyFilterRank, fuzzyMatch } from "../fuzzy.ts";
+import {
+  chunkKeymapGridRows,
+  computeKeymapGridLayout,
+  computePickerDetailMaxCols,
+  formatBranchPickerRowMeta,
+  formatEffortRowLabel,
+  formatKeymapGridCell,
+  formatPickerGroupLabel,
+  formatProjectCount,
+  formatProjectPickerDetail,
+  formatThreadCount,
+  resolvePickerEmptyMessage,
+  shouldShowGroupInLeftList,
+  truncatePathKeepLeafWithHighlights,
+} from "../overlays/pickerRowFormat.ts";
 import {
   buildModelPreviewInfo,
   formatDisplayPath,
@@ -224,7 +243,7 @@ function AllProjectsLivePreview(props: {
         Show threads across every project in the sidebar and thread switcher.
       </text>
       <box flexDirection="row" gap={2} flexWrap="wrap">
-        <text fg={c().accent}>{`${props.summaries.length} projects`}</text>
+        <text fg={c().accent}>{formatProjectCount(props.summaries.length)}</text>
         <text fg={c().text}>{`${activeTotal()} active`}</text>
         <Show when={workingTotal() > 0}>
           <text fg={ui.theme().semantic.info}>
@@ -241,7 +260,7 @@ function AllProjectsLivePreview(props: {
           <For each={props.summaries.slice(0, 6)}>
             {(s) => {
               const countStr = () =>
-                s.activeCount > 0 ? `${s.activeCount} active` : `${s.totalCount} threads`;
+                s.activeCount > 0 ? `${s.activeCount} active` : formatThreadCount(s.totalCount);
               return (
                 <box flexDirection="row" justifyContent="space-between" gap={1} width="100%" height={1}>
                   <text fg={c().text} flexShrink={1} wrapMode="none">
@@ -664,6 +683,13 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
     setQuery(m.kind === "command-palette" ? (m.initialQuery ?? "") : "");
   });
 
+  const activeEnvId = createMemo(
+    () =>
+      ui.activeThreadShell()?.environmentId ??
+      ui.activeProject()?.environmentId ??
+      ui.primaryEnvId(),
+  );
+
   const activeCwd = createMemo(
     () =>
       ui.activeThreadShell()?.thread.worktreePath ??
@@ -676,7 +702,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
     ui.runtime.registry,
     () => {
       if (mode().kind !== "branch-picker") return null;
-      const envId = ui.primaryEnvId();
+      const envId = activeEnvId();
       const cwd = activeCwd();
       if (!envId || !cwd) return null;
       return ui.runtime.atoms.vcs.listRefs({ environmentId: envId, input: { cwd } });
@@ -689,7 +715,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
     ui.runtime.registry,
     () => {
       if (mode().kind !== "content-search") return null;
-      const envId = ui.primaryEnvId();
+      const envId = activeEnvId();
       const cwd = activeCwd();
       const q = query().trim();
       if (!envId || !cwd || q.length < 2) return null;
@@ -713,7 +739,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
     ui.runtime.registry,
     () => {
       if (mode().kind !== "file-picker") return null;
-      const envId = ui.primaryEnvId();
+      const envId = activeEnvId();
       const cwd = activeCwd();
       if (!envId || !cwd) return null;
       return ui.runtime.atoms.projects.searchEntries({
@@ -729,7 +755,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
     ui.runtime.registry,
     () => {
       if (mode().kind !== "pr-picker") return null;
-      const envId = ui.primaryEnvId();
+      const envId = activeEnvId();
       if (!envId) return null;
       return ui.runtime.atoms.pullRequests.list({
         environmentId: envId,
@@ -759,6 +785,17 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
 
   const close = () => {
     void ui.surfaceManager.closeOverlay();
+  };
+
+  const splitCandidateCols = () =>
+    props.standalone ? dims().width : Math.floor(dims().width * 0.86);
+  const canSplitTelescope = () => shouldUseSplitPicker(splitCandidateCols());
+  const overlayColsForSplit = (split: boolean) =>
+    props.standalone ? dims().width : Math.floor(dims().width * (split ? 0.86 : 0.76));
+  const leftListInnerColsForSplit = (split: boolean) => {
+    const inner = Math.max(24, overlayColsForSplit(split) - 2);
+    const pane = split ? Math.floor(inner * 0.46) : inner;
+    return Math.max(20, pane - 3);
   };
 
   // Memoize project-picker aggregation independently of `query()` so typing stays O(P).
@@ -800,11 +837,12 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
       const donePrefix = `${ui.icons().done} `;
       const runningGlyph = ui.icons().running;
 
+      const detailMaxCols = canSplitTelescope() ? 24 : 32;
       const allProjectsEntry: PickerEntry = {
         id: "proj:__all__",
         group: "Scope",
         label: `${currentRef === null && ui.appState.selectedEnvFilter() === null ? donePrefix : ""}${ui.icons().projects} All Projects`,
-        detail: `${totalThreads}`,
+        detail: formatThreadCount(totalThreads),
         preview: { kind: "all-projects", summaries, totalThreads },
         onSelect: () => {
           ui.switchProject(null, { clearEnvFilter: true });
@@ -819,15 +857,15 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
           currentRef.projectId === proj.project.id;
         const prefix = isCurrent ? donePrefix : "";
         const rawLabel = proj.project.title;
-        const countLabel =
-          summary.workingCount > 0
-            ? `${summary.workingCount}${runningGlyph} ${summary.totalCount}`
-            : summary.activeCount > 0
-              ? `${summary.activeCount}/${summary.totalCount}`
-              : summary.totalCount > 0
-                ? `${summary.totalCount}`
-                : "0";
-        const detail = multiEnv ? `${proj.environmentLabel} · ${countLabel}` : countLabel;
+        const detail = formatProjectPickerDetail({
+          environmentLabel: proj.environmentLabel,
+          multiEnv,
+          totalCount: summary.totalCount,
+          activeCount: summary.activeCount,
+          workingCount: summary.workingCount,
+          runningGlyph,
+          maxCols: detailMaxCols,
+        });
         return {
           summary,
           rawLabel,
@@ -954,6 +992,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
         { id: "act:files", group: "Actions", label: "Toggle Files explorer", shortcut: "g f", onSelect: () => ui.dispatchCommand("files.toggle") },
         { id: "act:term", group: "Actions", label: "Open Terminal", shortcut: "g t", onSelect: () => ui.dispatchCommand("terminal.toggle") },
         { id: "act:details", group: "Actions", label: "Toggle Thread Details", shortcut: "Alt+I", onSelect: () => ui.dispatchCommand("threadPanel.toggle") },
+        { id: "act:close-pane", group: "Actions", label: "Close Active Secondary Pane", shortcut: "Alt+W", onSelect: () => ui.dispatchCommand("rightPanel.close") },
         { id: "act:prs", group: "Views", label: "Pull Requests", shortcut: "g p", onSelect: () => ui.dispatchCommand("pullRequests.open") },
         { id: "act:issues", group: "Views", label: "Issues (Linear / Jira / GitHub)", shortcut: "g i", onSelect: () => ui.dispatchCommand("issues.open") },
         { id: "act:workflows", group: "Views", label: "Workflows", shortcut: "g w", onSelect: () => ui.dispatchCommand("workflows.open") },
@@ -1040,7 +1079,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
           ];
 
       const combined = [...actions, ...threads, ...projects];
-      if (!term) return combined.slice(0, 36);
+      if (!term) return combined.slice(0, Math.max(actions.length, 44));
       return fuzzyFilterRank(
         combined,
         term,
@@ -1164,22 +1203,45 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
     }
 
     if (m.kind === "effort-picker") {
+      const cfg = ui.activeServerConfig();
+      const effective = ui.resolvedModelSelection();
+      const currentEffort =
+        extractSelectionEffortLabel(effective, ui.appState.selectedEffort(), cfg) || "medium";
+      const doneGlyph = ui.icons().done;
       return fuzzyFilterRank(
         EFFORT_LEVELS,
         q,
         (e) => e.label,
         (e) => e.detail,
-      ).map(({ item: e, indices }) => ({
-        id: e.id,
-        group: "Effort",
-        label: e.label,
-        detail: e.detail,
-        matchIndices: indices,
-        onSelect: () => {
-          ui.appState.setSelectedEffort(e.id);
-          ui.appState.pushToast(`Effort: ${e.label}`, "success");
-        },
-      }));
+      ).map(({ item: e, indices }) => {
+        const isActive = e.id === currentEffort;
+        const formatted = formatEffortRowLabel(e.label, isActive, doneGlyph);
+        return {
+          id: e.id,
+          group: "Effort",
+          label: formatted.text,
+          detail: e.detail,
+          matchIndices: indices.map((i) => i + formatted.prefixLen),
+          onSelect: () => {
+            ui.appState.setSelectedEffort(e.id);
+            const t = ui.activeThreadShell();
+            if (t) {
+              void runAtomCommand(
+                ui.runtime.registry,
+                ui.runtime.atoms.threadCommands.setModelSelection,
+                {
+                  environmentId: t.environmentId,
+                  input: {
+                    threadId: t.thread.id,
+                    modelSelection: applyReasoningEffortOption(effective, e.id, cfg),
+                  },
+                },
+              );
+            }
+            ui.appState.pushToast(`Effort: ${e.label}`, "success");
+          },
+        };
+      });
     }
 
     if (m.kind === "theme-picker") {
@@ -1245,11 +1307,12 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
         .slice(0, 50)
         .map(({ item: r, indices }) => {
           const prefix = r.current ? `${ui.icons().pinned} ` : `${ui.icons().branch} `;
+          const meta = formatBranchPickerRowMeta(r);
           return {
             id: `${r.isRemote ? "remote" : "local"}:${r.name}`,
-            group: r.isRemote ? "remote" : "local",
+            group: meta.group,
             label: `${prefix}${r.name}`,
-            detail: r.isRemote ? (r.remoteName ?? "remote") : r.isDefault ? "default" : "local",
+            detail: meta.detail,
             matchIndices: indices.map((i) => i + prefix.length),
             onSelect: () => {
               ui.appState.setBaseBranch(r.name);
@@ -1262,16 +1325,26 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
     if (m.kind === "file-picker") {
       const res = fileSearchResult();
       const items = res._tag === "Success" ? res.value.entries : [];
+      const split = canSplitTelescope();
+      const listCols = leftListInnerColsForSplit(split);
+      const showGroup = shouldShowGroupInLeftList("file-picker", split);
       return items.map((entry) => {
         const icon = ui.fileIcon(entry.path, entry.kind === "directory").trim();
         const prefix = icon ? `${icon} ` : "";
-        const label = `${prefix}${entry.path}`;
+        const pathBudget = Math.max(
+          14,
+          listCols - 2 - (showGroup ? 6 : 0) - prefix.length,
+        );
         const fm = q ? fuzzyMatch(q, entry.path) : null;
+        const truncated = truncatePathKeepLeafWithHighlights(entry.path, pathBudget, fm?.indices);
+        const label = `${prefix}${truncated.text}`;
         return {
           id: entry.path,
           group: entry.kind === "directory" ? "dir" : "file",
           label,
-          matchIndices: fm ? fm.indices.map((i) => i + prefix.length) : undefined,
+          matchIndices: truncated.indices
+            ? truncated.indices.map((i) => i + prefix.length)
+            : undefined,
           preview: entry.kind === "file" ? { kind: "file", path: entry.path } : undefined,
           onSelect: async () => {
             ui.appState.setSelectedFilePath(entry.path, activeCwd());
@@ -1492,14 +1565,25 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
     );
   };
 
-  const splitCandidateCols = () =>
-    props.standalone ? dims().width : Math.floor(dims().width * 0.86);
-  const showSplitPreview = () => isTelescopeMode() && shouldUseSplitPicker(splitCandidateCols());
-  const overlayCols = () =>
-    props.standalone
-      ? dims().width
-      : Math.floor(dims().width * (showSplitPreview() ? 0.86 : 0.76));
+  const showSplitPreview = () => isTelescopeMode() && canSplitTelescope();
+  const overlayCols = () => overlayColsForSplit(showSplitPreview());
+  const leftListInnerCols = () => leftListInnerColsForSplit(showSplitPreview());
   const previewCols = () => Math.max(20, Math.floor((overlayCols() - 2) * 0.54) - 4);
+  const keymapGridLayout = () => computeKeymapGridLayout(Math.max(28, overlayCols() - 8));
+  const activeResultTag = (): "Initial" | "Success" | "Failure" | undefined => {
+    switch (mode().kind) {
+      case "file-picker":
+        return fileSearchResult()._tag;
+      case "content-search":
+        return contentSearchResult()._tag;
+      case "pr-picker":
+        return prPickerResult()._tag;
+      case "branch-picker":
+        return vcsRefsResult()._tag;
+      default:
+        return undefined;
+    }
+  };
 
   // Handle modelPicker.previousProvider / nextProvider / jump.1..9 commands
   let lastModelPickerSeq = untrack(() => ui.appState.modelPickerCommand()?.seq ?? 0);
@@ -1622,6 +1706,10 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
     );
     return { globalChords, prefixGroups };
   });
+
+  const globalChordRows = createMemo(() =>
+    chunkKeymapGridRows(cheatsheetSections().globalChords, keymapGridLayout().columns),
+  );
 
   useKeyboard((key) => {
     if (key.defaultPrevented) return;
@@ -1911,12 +1999,22 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
                 <text fg={c().accent}>
                   <strong>{`Active Global Chords (${cheatsheetSections().globalChords.length}) · ${getTuiKeybindingsPath()}`}</strong>
                 </text>
-                <box flexDirection="row" flexWrap="wrap" columnGap={3} rowGap={0} width="100%">
-                  <For each={cheatsheetSections().globalChords}>
-                    {(row) => (
-                      <text fg={row.custom ? ui.theme().semantic.success : c().text}>
-                        {`${row.custom ? "* " : "  "}${row.key.padEnd(14)} ${row.label}`}
-                      </text>
+                <box flexDirection="column" gap={0} width="100%">
+                  <For each={globalChordRows()}>
+                    {(chunk) => (
+                      <box flexDirection="row" gap={keymapGridLayout().columnGap} width="100%">
+                        <For each={chunk}>
+                          {(row) => (
+                            <text
+                              fg={row.custom ? ui.theme().semantic.success : c().text}
+                              wrapMode="none"
+                              flexShrink={0}
+                            >
+                              {formatKeymapGridCell(row, keymapGridLayout())}
+                            </text>
+                          )}
+                        </For>
+                      </box>
                     )}
                   </For>
                 </box>
@@ -2064,11 +2162,13 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
                 fallback={
                   <box padding={2}>
                     <text fg={c().textMuted}>
-                      {mode().kind === "content-search" && query().trim().length < 2
-                        ? "Type at least 2 characters to search across project files…"
-                        : mode().kind === "thread-switcher" && ui.selectedProject()
-                          ? `No matching threads in ${ui.selectedProject()!.project.title}. Press Alt+O to switch projects or view All Projects.`
-                          : "No matching items."}
+                      {resolvePickerEmptyMessage({
+                        modeKind: mode().kind,
+                        query: query(),
+                        hasWorkspace: Boolean(activeEnvId() && activeCwd()),
+                        resultTag: activeResultTag(),
+                        selectedProjectTitle: ui.selectedProject()?.project.title ?? null,
+                      })}
                     </text>
                   </box>
                 }
@@ -2076,6 +2176,21 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
                 <For each={entries()}>
                   {(entry, idx) => {
                     const active = () => selectedIdx() === idx();
+                    const showGroup = () =>
+                      shouldShowGroupInLeftList(mode().kind, showSplitPreview());
+                    const groupText = () =>
+                      showGroup()
+                        ? formatPickerGroupLabel(mode().kind, entry.group, showSplitPreview())
+                        : "";
+                    const detailMaxCols = () =>
+                      computePickerDetailMaxCols({
+                        modeKind: mode().kind,
+                        rowInnerCols: leftListInnerCols(),
+                        splitPreview: showSplitPreview(),
+                        labelLength: entry.label.length,
+                        groupLength: groupText().length,
+                        shortcutLength: entry.shortcut?.length ?? 0,
+                      });
                     return (
                       <box
                         flexDirection="row"
@@ -2098,9 +2213,9 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
                           <text fg={active() ? c().accent : c().textMuted} flexShrink={0}>
                             {active() ? ui.icons().cursor : " "}
                           </text>
-                          <Show when={!showSplitPreview()}>
+                          <Show when={showGroup()}>
                             <text fg={c().textMuted} flexShrink={0} wrapMode="none">
-                              {truncateText(entry.group, 14)}
+                              {groupText()}
                             </text>
                           </Show>
                           <HighlightedText
@@ -2119,7 +2234,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
                             }
                           >
                             <text fg={c().textMuted} wrapMode="none">
-                              {truncateText(entry.detail!, showSplitPreview() ? 16 : 22)}
+                              {truncateText(entry.detail!, detailMaxCols())}
                             </text>
                           </Show>
                           <Show when={entry.shortcut}>
@@ -2177,7 +2292,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
                       if (p.kind === "file") {
                         return (
                           <FileLivePreview
-                            envId={ui.primaryEnvId()}
+                            envId={activeEnvId()}
                             cwd={activeCwd()}
                             filePath={p.path}
                             focusLine={p.line}
