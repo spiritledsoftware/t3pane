@@ -3,8 +3,10 @@ import { AsyncResult } from "effect/reactivity";
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import {
+  deriveWorkflowDefinitionsEmptyState,
   deriveWorkflowNodePresentation,
   deriveWorkflowRunFeed,
+  resolveServerSettings,
   resolveWorkflowLinkedThread,
   type WorkflowsViewMode,
 } from "../../state/secondarySurfaces.ts";
@@ -43,6 +45,18 @@ export function WorkflowsSurface(props: {
     const r = workflowsRes();
     return r._tag === "Success" ? r.value : null;
   });
+
+  const workflowsEnabled = createMemo(
+    () => resolveServerSettings(ui.activeServerConfig()?.settings ?? null).workflowsEnabled,
+  );
+
+  const definitionsEmptyState = createMemo(() =>
+    deriveWorkflowDefinitionsEmptyState({
+      loaded: workflowsRes()._tag !== "Initial",
+      workflowCount: snapshot()?.workflows.length ?? 0,
+      workflowsEnabled: workflowsEnabled(),
+    }),
+  );
 
   const nodes = createMemo(() => deriveWorkflowRunFeed(snapshot(), viewMode()));
 
@@ -161,13 +175,33 @@ export function WorkflowsSurface(props: {
                 <text fg={c().text}>
                   <strong>Registered Workflow Definitions</strong>
                 </text>
-                <For each={snapshot()?.workflows ?? []}>
-                  {(wf) => (
-                    <text fg={c().textMuted}>
-                      {`• ${wf.name} v${wf.version}${wf.triggers.length > 0 ? ` (${wf.triggers.join(", ")})` : ""}`}
-                    </text>
-                  )}
-                </For>
+                <Show
+                  when={(snapshot()?.workflows.length ?? 0) > 0}
+                  fallback={
+                    <Show when={definitionsEmptyState()}>
+                      {(empty) => (
+                        <RailBlock
+                          railColor={empty().tone === "warning" ? c().warning : c().border}
+                        >
+                          <text fg={toneColor(ui.theme(), empty().tone)}>
+                            {`${empty().icon ? `${ui.icons()[empty().icon!]} ` : ""}${empty().message}`}
+                          </text>
+                          <Show when={empty().hint}>
+                            {(hint) => <text fg={c().textMuted}>{hint()}</text>}
+                          </Show>
+                        </RailBlock>
+                      )}
+                    </Show>
+                  }
+                >
+                  <For each={snapshot()?.workflows ?? []}>
+                    {(wf) => (
+                      <text fg={c().textMuted}>
+                        {`• ${wf.name} v${wf.version}${wf.triggers.length > 0 ? ` (${wf.triggers.join(", ")})` : ""}`}
+                      </text>
+                    )}
+                  </For>
+                </Show>
               </box>
             }
           >

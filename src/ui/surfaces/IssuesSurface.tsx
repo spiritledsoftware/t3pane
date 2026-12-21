@@ -5,10 +5,16 @@ import { AsyncResult } from "effect/reactivity";
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { clampSelectionIndex } from "../../state/secondarySurfaces.ts";
-import { resolveIssueIdentity } from "../../state/workspaceSurfaces.ts";
+import {
+  cycleIssueInvolvementFilter,
+  cycleIssueStateFilter,
+  formatIssueRowMeta,
+  resolveIssueFilterKeyAction,
+  resolveIssueIdentity,
+} from "../../state/workspaceSurfaces.ts";
 import { formatRelativeTime, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { KeyHintsBar, QuietAction, SurfaceHeader, TabStrip, TextInput, ToastStack } from "../components/Primitives.tsx";
-import { computeTwoColumnLayout } from "../paneLayout.ts";
+import { computeIssueDetailHeaderLayout, computeTwoColumnLayout } from "../paneLayout.ts";
 import { usePaneWidth } from "../paneWidth.tsx";
 
 export function IssuesSurface(props: { readonly focused?: boolean; readonly standalone?: boolean }) {
@@ -18,6 +24,9 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
   const c = () => ui.theme().colors;
   const isFocused = () => props.standalone || props.focused === true;
   const splitLayout = createMemo(() => computeTwoColumnLayout(paneWidth(), dims().height));
+  const detailHeaderLayout = createMemo(() =>
+    computeIssueDetailHeaderLayout(splitLayout().detailWidth),
+  );
 
   const [issueState, setIssueState] = createSignal<IssueListState>("open");
   const [involvement, setInvolvement] = createSignal<IssueInvolvement>("all");
@@ -171,6 +180,18 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
       return;
     }
 
+    const filterAction = resolveIssueFilterKeyAction(key);
+    if (filterAction === "cycle-state") {
+      key.preventDefault();
+      setIssueState((st) => cycleIssueStateFilter(st));
+      return;
+    }
+    if (filterAction === "cycle-involvement") {
+      key.preventDefault();
+      setInvolvement((inv) => cycleIssueInvolvementFilter(inv));
+      return;
+    }
+
     const list = items();
     if (key.name === "down" || key.name === "j") {
       key.preventDefault();
@@ -196,31 +217,91 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
     <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>
       <SurfaceHeader
         title="Issues"
-        subtitle={`${items().length} issue(s)`}
+        subtitle={
+          paneWidth() >= 86 || (paneWidth() >= 60 && paneWidth() < 76) || (paneWidth() >= 44 && paneWidth() < 56)
+            ? `${items().length} issue(s)`
+            : undefined
+        }
         active={isFocused()}
         right={
-          <box flexDirection="row" gap={paneWidth() < 64 ? 1 : 2} flexShrink={0}>
-            <TabStrip
-              compact={paneWidth() < 64}
-              items={[
-                { id: "open" as const, label: "open" },
-                { id: "closed" as const, label: "closed" },
-                { id: "all" as const, label: "all" },
-              ]}
-              active={issueState()}
-              onSelect={(st) => setIssueState(st)}
-            />
-            <Show when={paneWidth() >= 76}>
-              <text fg={c().border}>│</text>
-              <TabStrip
-                items={[
-                  { id: "all" as const, label: "all" },
-                  { id: "assigned" as const, label: "assigned" },
-                  { id: "authored" as const, label: "authored" },
-                ]}
-                active={involvement()}
-                onSelect={(inv) => setInvolvement(inv)}
-              />
+          <box flexDirection="row" gap={paneWidth() < 86 ? 1 : 2} flexShrink={0}>
+            <Show
+              when={paneWidth() >= 56}
+              fallback={
+                <box
+                  flexDirection="row"
+                  gap={0}
+                  flexShrink={0}
+                  onMouseDown={() => setIssueState((st) => cycleIssueStateFilter(st))}
+                >
+                  <text fg={c().accent} flexShrink={0} wrapMode="none">f:</text>
+                  <text fg={c().accent} flexShrink={0} wrapMode="none">
+                    <strong>{issueState()}</strong>
+                  </text>
+                </box>
+              }
+            >
+              <box flexDirection="row" gap={1} flexShrink={0}>
+                <text
+                  fg={c().accent}
+                  flexShrink={0}
+                  wrapMode="none"
+                  onMouseDown={() => setIssueState((st) => cycleIssueStateFilter(st))}
+                >
+                  f:
+                </text>
+                <TabStrip
+                  compact={paneWidth() < 86}
+                  items={[
+                    { id: "open" as const, label: "open" },
+                    { id: "closed" as const, label: "closed" },
+                    { id: "all" as const, label: "all" },
+                  ]}
+                  active={issueState()}
+                  onSelect={(st) => setIssueState(st)}
+                />
+              </box>
+            </Show>
+            <Show
+              when={paneWidth() >= 76}
+              fallback={
+                <Show when={paneWidth() >= 32}>
+                  <text fg={c().border} flexShrink={0} wrapMode="none">│</text>
+                  <box
+                    flexDirection="row"
+                    gap={0}
+                    flexShrink={0}
+                    onMouseDown={() => setInvolvement((inv) => cycleIssueInvolvementFilter(inv))}
+                  >
+                    <text fg={c().accent} flexShrink={0} wrapMode="none">w:</text>
+                    <text fg={c().accent} flexShrink={0} wrapMode="none">
+                      <strong>{involvement()}</strong>
+                    </text>
+                  </box>
+                </Show>
+              }
+            >
+              <text fg={c().border} flexShrink={0} wrapMode="none">│</text>
+              <box flexDirection="row" gap={1} flexShrink={0}>
+                <text
+                  fg={c().accent}
+                  flexShrink={0}
+                  wrapMode="none"
+                  onMouseDown={() => setInvolvement((inv) => cycleIssueInvolvementFilter(inv))}
+                >
+                  w:
+                </text>
+                <TabStrip
+                  compact={paneWidth() < 90}
+                  items={[
+                    { id: "all" as const, label: "all" },
+                    { id: "assigned" as const, label: "assigned" },
+                    { id: "authored" as const, label: "authored" },
+                  ]}
+                  active={involvement()}
+                  onSelect={(inv) => setInvolvement(inv)}
+                />
+              </box>
             </Show>
           </box>
         }
@@ -298,7 +379,7 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
                         <text fg={c().textMuted} flexShrink={0} wrapMode="none">{formatRelativeTime(iss.updatedAt)}</text>
                       </box>
                       <text fg={c().sidebarMutedForeground} wrapMode="none">
-                        {truncateText(`${iss.tracker} · ${iss.state.name}`, Math.max(14, splitLayout().listWidth - 2))}
+                        {formatIssueRowMeta(iss, Math.max(14, splitLayout().listWidth - 4))}
                       </text>
                     </box>
                   );
@@ -319,11 +400,12 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
             }
           >
             {(iss) => (
-              <box flexDirection="column" flexGrow={1}>
+              <box flexDirection="column" flexGrow={1} width="100%">
                 <box
-                  flexDirection={splitLayout().detailWidth < 36 ? "column" : "row"}
+                  flexDirection={detailHeaderLayout().stacked ? "column" : "row"}
                   justifyContent="space-between"
-                  gap={splitLayout().detailWidth < 36 ? 0 : 1}
+                  gap={detailHeaderLayout().stacked ? 0 : 1}
+                  flexShrink={0}
                   paddingLeft={1}
                   paddingRight={1}
                   backgroundColor={c().surfaceRaised}
@@ -335,13 +417,11 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
                     <strong>
                       {truncateText(
                         `${iss().displayKey} · ${iss().title}`,
-                        splitLayout().detailWidth < 36
-                          ? Math.max(12, splitLayout().detailWidth - 2)
-                          : Math.max(12, splitLayout().detailWidth - 28),
+                        detailHeaderLayout().titleMaxChars,
                       )}
                     </strong>
                   </text>
-                  <box flexDirection="row" gap={splitLayout().detailWidth < 50 ? 1 : 2} flexShrink={0}>
+                  <box flexDirection="row" gap={detailHeaderLayout().actionsGap} flexShrink={0}>
                     <QuietAction
                       keyHint="t"
                       label="Thread"
@@ -355,15 +435,20 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
                       color={c().accent}
                       onPress={() => setCommentOpen(true)}
                     />
-                    <text fg={ui.theme().semantic.info} onMouseDown={() => ui.openExternalUrl(iss().url)}>
+                    <text
+                      fg={ui.theme().semantic.info}
+                      flexShrink={0}
+                      wrapMode="none"
+                      onMouseDown={() => ui.openExternalUrl(iss().url)}
+                    >
                       <a href={iss().url}>o open</a>
                     </text>
                   </box>
                 </box>
 
                 <Show when={commentOpen()}>
-                  <box flexDirection="row" gap={1} paddingLeft={1} paddingRight={1} backgroundColor={c().surfaceOverlay}>
-                    <text fg={c().accent}>Comment:</text>
+                  <box flexDirection="row" gap={1} flexShrink={0} paddingLeft={1} paddingRight={1} backgroundColor={c().surfaceOverlay}>
+                    <text fg={c().accent} flexShrink={0}>Comment:</text>
                     <TextInput
                       focused={true}
                       value={commentBody()}
@@ -409,6 +494,7 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
       <KeyHintsBar
         hints={[
           { key: "j/k", label: "Select" },
+          { key: "f/w", label: "Filter" },
           { key: "t", label: "Launch Thread" },
           { key: "c", label: "Comment" },
           { key: "o", label: "Browser" },

@@ -8,6 +8,8 @@ import {
   type PullRequestCheckStatus,
   type PullRequestConversationThread,
   type PullRequestDetail,
+  type PullRequestInvolvement,
+  type PullRequestListState,
   type PullRequestMergeMethod,
   type PullRequestReviewGuide,
   type PullRequestReviewGuideResult,
@@ -15,7 +17,14 @@ import {
   type ServerSettings,
 } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import type { SurfaceSemanticTone, SurfaceStatusIcon } from "./secondarySurfaces.ts";
+import {
+  cycleFilterOption,
+  resolveSurfaceFilterKeyAction,
+  type SurfaceFilterKeyAction,
+  type SurfaceFilterKeyEvent,
+  type SurfaceSemanticTone,
+  type SurfaceStatusIcon,
+} from "./secondarySurfaces.ts";
 
 // ---------------------------------------------------------------------------
 // Shared PullRequestDetail slices
@@ -406,4 +415,52 @@ export function stepPullRequestSelection<T extends { readonly url: string }>(
   const resolved = resolvePullRequestSelection(items, currentUrl);
   const nextIndex = Math.max(0, Math.min(items.length - 1, resolved.index + delta));
   return items[nextIndex]?.url ?? null;
+}
+
+// ---------------------------------------------------------------------------
+// Pull Requests Surface filter cycling & Chord resolution
+// ---------------------------------------------------------------------------
+
+export const PULL_REQUEST_STATE_FILTER_ORDER: ReadonlyArray<PullRequestListState> = [
+  "open",
+  "merged",
+  "closed",
+  "all",
+];
+
+export const PULL_REQUEST_INVOLVEMENT_FILTER_ORDER: ReadonlyArray<PullRequestInvolvement> = [
+  "all",
+  "reviewing",
+  "authored",
+];
+
+export function cyclePullRequestStateFilter(
+  current: PullRequestListState,
+): PullRequestListState {
+  return cycleFilterOption(PULL_REQUEST_STATE_FILTER_ORDER, current);
+}
+
+export function cyclePullRequestInvolvementFilter(
+  current: PullRequestInvolvement,
+): PullRequestInvolvement {
+  return cycleFilterOption(PULL_REQUEST_INVOLVEMENT_FILTER_ORDER, current);
+}
+
+export function formatPullRequestInvolvementLabel(involvement: PullRequestInvolvement): string {
+  switch (involvement) {
+    case "all":
+      return "all";
+    case "reviewing":
+      return "review";
+    case "authored":
+      return "mine";
+  }
+}
+
+export type { SurfaceFilterKeyAction, SurfaceFilterKeyEvent };
+
+export function resolvePullRequestFilterKeyAction(
+  key: SurfaceFilterKeyEvent,
+): SurfaceFilterKeyAction {
+  return resolveSurfaceFilterKeyAction(key);
 }

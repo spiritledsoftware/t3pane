@@ -23,6 +23,7 @@ import {
   deriveEnvironmentConnectionStatus,
   derivePeerLinkPresentation,
   deriveProviderStatusPresentation,
+  deriveWorkflowDefinitionsEmptyState,
   deriveWorkflowNodePresentation,
   deriveWorkflowRunFeed,
   formatPullRequestMergeMethod,
@@ -235,6 +236,49 @@ describe("Workflows state adapter", () => {
       expect(pres.tone).toBe("muted");
       expect(pres.icon).toBe("idle");
     }
+  });
+
+  test("derives empty-state descriptor for Registered Workflow Definitions", () => {
+    expect(
+      deriveWorkflowDefinitionsEmptyState({
+        loaded: true,
+        workflowCount: 2,
+        workflowsEnabled: true,
+      }),
+    ).toBeNull();
+
+    const loading = deriveWorkflowDefinitionsEmptyState({
+      loaded: false,
+      workflowCount: 0,
+      workflowsEnabled: true,
+    });
+    expect(loading).toEqual({
+      message: "Loading workflow definitions…",
+      hint: null,
+      tone: "muted",
+      icon: null,
+    });
+
+    const disabled = deriveWorkflowDefinitionsEmptyState({
+      loaded: true,
+      workflowCount: 0,
+      workflowsEnabled: false,
+    });
+    expect(disabled?.tone).toBe("warning");
+    expect(disabled?.icon).toBe("warning");
+    expect(disabled?.message).toContain("No workflow definitions");
+    expect(disabled?.hint).toContain("Settings");
+    expect(disabled?.hint).toContain("g s");
+
+    const enabledEmpty = deriveWorkflowDefinitionsEmptyState({
+      loaded: true,
+      workflowCount: 0,
+      workflowsEnabled: true,
+    });
+    expect(enabledEmpty?.tone).toBe("muted");
+    expect(enabledEmpty?.icon).toBeNull();
+    expect(enabledEmpty?.message).toContain("No workflow definitions");
+    expect(enabledEmpty?.hint).toBeTruthy();
   });
 
   test("resolves linked workflow question thread environmentId with fallback", () => {

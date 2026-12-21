@@ -143,6 +143,36 @@ export function computeTwoColumnLayout(paneWidth: number, paneHeight: number): T
   };
 }
 
+export interface IssueDetailHeaderLayout {
+  readonly stacked: boolean;
+  readonly actionsGap: 1 | 2;
+  readonly titleMaxChars: number;
+}
+
+/**
+ * Computes the Issues detail header layout so `t Thread`, `c Comment`, and `o open`
+ * stay visible without clipping at standard and narrow pane widths.
+ */
+export function computeIssueDetailHeaderLayout(detailWidth: number): IssueDetailHeaderLayout {
+  const w = Math.max(1, Math.floor(detailWidth));
+  if (w < 46) {
+    return {
+      stacked: true,
+      actionsGap: 1,
+      titleMaxChars: Math.max(12, w - 2),
+    };
+  }
+  // Action widths: "t Thread" (8) + "c Comment" (9) + "o open" (6) = 23 chars
+  // Plus 2 gaps between 3 actions, 2 chars horizontal padding, and 1 char gap between title & actions.
+  const actionsGap: 1 | 2 = w < 54 ? 1 : 2;
+  const reservedForActions = 23 + actionsGap * 2 + 3;
+  return {
+    stacked: false,
+    actionsGap,
+    titleMaxChars: Math.max(12, w - reservedForActions),
+  };
+}
+
 export interface DiffPaneLayout {
   readonly treeMode: "split" | "stacked";
   readonly treeWidth: number;
