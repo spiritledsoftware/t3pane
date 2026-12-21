@@ -510,6 +510,7 @@ export function ThreadSurface(props: {
   const [secretInputText, setSecretInputText] = createSignal("");
   const [revealSecret, setRevealSecret] = createSignal(false);
   const [scrolledAboveBottom, setScrolledAboveBottom] = createSignal(false);
+  const [transcriptViewportHeight, setTranscriptViewportHeight] = createSignal<number | null>(null);
   let textareaRef: TextareaRenderable | undefined;
   let scrollboxRef: ScrollBoxRenderable | undefined;
   let suppressProgrammaticContentChange = false;
@@ -517,6 +518,9 @@ export function ThreadSurface(props: {
   const syncScrolledAboveBottom = () => {
     const sb = scrollboxRef;
     if (!sb || sb.isDestroyed) return;
+    if (sb.viewport.height > 0 && untrack(transcriptViewportHeight) !== sb.viewport.height) {
+      setTranscriptViewportHeight(sb.viewport.height);
+    }
     const nextAbove = isTranscriptScrolledAboveBottom(
       sb.scrollTop,
       sb.scrollHeight,
@@ -2152,15 +2156,18 @@ export function ThreadSurface(props: {
     });
   });
 
-  const jumpPillBottom = createMemo(() =>
-    computeJumpToLatestBottomOffset({
+  const jumpPillBottom = createMemo(() => {
+    const topChromeRows = (headerVisible() ? 1 : 0) + (isFindOpen() ? 1 : 0);
+    return computeJumpToLatestBottomOffset({
       toastCount: ui.appState.toasts().length,
       composerLines: composerLines(),
       isLinkedReadOnly: isLinkedReadOnly(),
       viewportHeight: dims().height,
+      transcriptViewportHeight: transcriptViewportHeight(),
+      topChromeRows,
       toastOverlapsThread: props.standalone || ui.appState.singleRightSurface() === null,
-    }),
-  );
+    });
+  });
 
   const statuslineLayout = createMemo(() => {
     const icons = ui.icons();
@@ -2169,6 +2176,7 @@ export function ThreadSurface(props: {
     const delta = workingTreeDelta();
     const meter = contextMeter();
     const stop = stopIndicator();
+    const queuedCount = queueWorkflow()?.queuedRuns.length ?? 0;
     const leaderDisplay =
       ui.appState.tuiSettings().leaderKey === "space"
         ? "Space"
@@ -2183,6 +2191,7 @@ export function ThreadSurface(props: {
           : null
         : `${workspaceBadgeIcon()} `,
       branchName: branch,
+      branchMaxCells: isDraftOrEmpty ? 12 : 16,
       branchFallback:
         isDraftOrEmpty && !branch ? `${workspaceBadgeIcon()} ${effectiveWorkspaceMode()}` : null,
       envIcon: ui.environmentIds().length > 1 && envLabel() ? icons.server : null,
@@ -2209,10 +2218,7 @@ export function ThreadSurface(props: {
         ui.appState.stashes().length > 0
           ? `${icons.stash}${ui.appState.stashes().length}`
           : null,
-      queueText:
-        (queueWorkflow()?.queuedRuns.length ?? 0) > 0
-          ? `${icons.queued}${queueWorkflow()!.queuedRuns.length}`
-          : null,
+      queueText: queuedCount > 0 ? `${icons.queued}${queuedCount}` : null,
       checkpointText:
         checkpoints().length > 0 ? `${icons.checkpoint}${checkpoints().length}` : null,
       stopIndicatorText:
@@ -2221,6 +2227,14 @@ export function ThreadSurface(props: {
           : stop.state === "running"
             ? `⠋ ${elapsedLabel()}`
             : `${stop.state === "unresponsive" ? icons.error : icons.warning} ${stop.label}`,
+      stopIndicatorCompactText:
+        stop.state === "idle"
+          ? null
+          : stop.state === "running"
+            ? "⠋"
+            : stop.state === "unresponsive"
+              ? icons.error
+              : icons.warning,
       fullHelpHintText: `${leaderDisplay} leader · ?`,
       compactHelpHintText: "? help",
     });
@@ -2286,25 +2300,23 @@ export function ThreadSurface(props: {
           <Show when={headerLayout().showActions}>
             <box flexDirection="row" gap={headerLayout().actionsGap} flexShrink={0}>
               <QuietAction
-                label={`${ui.icons().diff} Diff`}
+                label={headerLayout().diffLabel}
                 onPress={() => void ui.dispatchCommand("diff.toggle")}
               />
               <QuietAction
-                label={`${ui.icons().files} Files`}
+                label={headerLayout().filesLabel}
                 onPress={() => void ui.dispatchCommand("files.toggle")}
               />
               <QuietAction
-                label={`${ui.icons().terminal} Term`}
+                label={headerLayout().termLabel}
                 onPress={() => void ui.dispatchCommand("terminal.toggle")}
               />
-              <Show when={headerLayout().showInfoAction}>
-                <QuietAction
-                  label={`${ui.icons().info} Info`}
-                  color={isDetailsOpen() ? c().accent : undefined}
-                  bold={isDetailsOpen()}
-                  onPress={() => void ui.dispatchCommand("threadPanel.toggle")}
-                />
-              </Show>
+              <QuietAction
+                label={headerLayout().infoLabel}
+                color={isDetailsOpen() ? c().accent : undefined}
+                bold={isDetailsOpen()}
+                onPress={() => void ui.dispatchCommand("threadPanel.toggle")}
+              />
             </box>
           </Show>
         </box>
@@ -3807,7 +3819,7 @@ export function ThreadSurface(props: {
               wrapMode="none"
               onMouseDown={() => void ui.dispatchCommand("composer.effort")}
             >
-              {`${ui.icons().effort} ${activeEffortLabel()}`}
+              {statuslineLayout().effortText}
             </text>
           </Show>
 
@@ -3830,123 +3842,123 @@ export function ThreadSurface(props: {
                 );
               }}
             >
-              {effectiveInteractionMode() === "plan"
-                ? `${ui.icons().plan} plan`
-                : effectiveRuntimeMode()}
+              {statuslineLayout().permissionText}
             </text>
           </Show>
         </box>
 
         {/* Right: Diff Delta · Context Meter · Block Pos · Stash · Queue · Live Spinner */}
-        <box flexDirection="row" gap={1} flexShrink={0} paddingRight={1}>
-          <Show when={statuslineLayout().showDiffDelta ? workingTreeDelta() : null}>
-            {(delta) => (
-              <box
-                flexDirection="row"
-                gap={0}
+        <Show when={statuslineLayout().rightWidth > 0}>
+          <box flexDirection="row" gap={1} flexShrink={0} paddingRight={1}>
+            <Show when={statuslineLayout().showDiffDelta ? workingTreeDelta() : null}>
+              {(delta) => (
+                <box
+                  flexDirection="row"
+                  gap={0}
+                  flexShrink={0}
+                  onMouseDown={() => void ui.dispatchCommand("diff.toggle")}
+                >
+                  <text fg={ui.theme().semantic.success} wrapMode="none">
+                    {`+${delta().insertions}`}
+                  </text>
+                  <text fg={c().error} wrapMode="none">
+                    {` -${delta().deletions}`}
+                  </text>
+                </box>
+              )}
+            </Show>
+            <Show when={statuslineLayout().contextMeterMode !== "hidden" ? contextMeter() : null}>
+              {(meter) => {
+                const meterColor = () =>
+                  meter().tone === "error"
+                    ? c().error
+                    : meter().tone === "warning"
+                      ? c().warning
+                      : ui.theme().semantic.success;
+                return (
+                  <text
+                    fg={meterColor()}
+                    flexShrink={0}
+                    wrapMode="none"
+                    onMouseDown={() => void ui.dispatchCommand("usage.open")}
+                  >
+                    {statuslineLayout().contextMeterText}
+                  </text>
+                );
+              }}
+            </Show>
+            <Show when={statuslineLayout().showBlockPosition}>
+              <text fg={c().textMuted} flexShrink={0} wrapMode="none">
+                {statuslineLayout().blockPositionText}
+              </text>
+            </Show>
+            <Show when={statuslineLayout().showStash}>
+              <text
+                fg={c().textMuted}
                 flexShrink={0}
-                onMouseDown={() => void ui.dispatchCommand("diff.toggle")}
+                wrapMode="none"
+                onMouseDown={() => void ui.surfaceManager.openOverlay({ kind: "stash-picker" })}
               >
-                <text fg={ui.theme().semantic.success} wrapMode="none">
-                  {`+${delta().insertions}`}
-                </text>
-                <text fg={c().error} wrapMode="none">
-                  {` -${delta().deletions}`}
-                </text>
-              </box>
-            )}
-          </Show>
-          <Show when={statuslineLayout().contextMeterMode !== "hidden" ? contextMeter() : null}>
-            {(meter) => {
-              const meterColor = () =>
-                meter().tone === "error"
-                  ? c().error
-                  : meter().tone === "warning"
-                    ? c().warning
-                    : ui.theme().semantic.success;
-              return (
-                <text
-                  fg={meterColor()}
-                  flexShrink={0}
-                  wrapMode="none"
-                  onMouseDown={() => void ui.dispatchCommand("usage.open")}
-                >
-                  {statuslineLayout().contextMeterMode === "full" && meter().bar
-                    ? `${meter().bar} ${meter().label}`
-                    : meter().label}
-                </text>
-              );
-            }}
-          </Show>
-          <Show when={statuslineLayout().showBlockPosition}>
-            <text fg={c().textMuted} flexShrink={0} wrapMode="none">
-              {`[${blockCursor() + 1}/${timelineBlocks().length}]`}
-            </text>
-          </Show>
-          <Show when={statuslineLayout().showStash}>
-            <text
-              fg={c().textMuted}
-              flexShrink={0}
-              wrapMode="none"
-              onMouseDown={() => void ui.surfaceManager.openOverlay({ kind: "stash-picker" })}
+                {statuslineLayout().stashText}
+              </text>
+            </Show>
+            <Show when={statuslineLayout().showQueue}>
+              <text fg={c().warning} flexShrink={0} wrapMode="none">
+                {statuslineLayout().queueText}
+              </text>
+            </Show>
+            <Show when={statuslineLayout().showCheckpoints}>
+              <text
+                fg={c().textMuted}
+                flexShrink={0}
+                wrapMode="none"
+                onMouseDown={() => {
+                  if (isLinkedReadOnly()) return;
+                  void ui.dispatchCommand("thread.undo", {
+                    targetThread: isPinnedPane() ? threadRef() : undefined,
+                  });
+                }}
+              >
+                {statuslineLayout().checkpointText}
+              </text>
+            </Show>
+            <Show
+              when={statuslineLayout().showStopIndicator}
+              fallback={
+                <Show when={statuslineLayout().helpHintMode !== "hidden"}>
+                  <text
+                    fg={c().textMuted}
+                    flexShrink={0}
+                    wrapMode="none"
+                    onMouseDown={() => void ui.dispatchCommand("keymap.open")}
+                  >
+                    {statuslineLayout().helpHintText}
+                  </text>
+                </Show>
+              }
             >
-              {`${ui.icons().stash}${ui.appState.stashes().length}`}
-            </text>
-          </Show>
-          <Show when={statuslineLayout().showQueue}>
-            <text fg={c().warning} flexShrink={0} wrapMode="none">
-              {`${ui.icons().queued}${queueWorkflow()!.queuedRuns.length}`}
-            </text>
-          </Show>
-          <Show when={statuslineLayout().showCheckpoints}>
-            <text
-              fg={c().textMuted}
-              flexShrink={0}
-              wrapMode="none"
-              onMouseDown={() => {
-                if (isLinkedReadOnly()) return;
-                void ui.dispatchCommand("thread.undo", {
-                  targetThread: isPinnedPane() ? threadRef() : undefined,
-                });
-              }}
-            >
-              {`${ui.icons().checkpoint}${checkpoints().length}`}
-            </text>
-          </Show>
-          <Show
-            when={stopIndicator().state !== "idle"}
-            fallback={
-              <Show when={statuslineLayout().helpHintMode !== "hidden"}>
-                <text
-                  fg={c().textMuted}
-                  flexShrink={0}
-                  wrapMode="none"
-                  onMouseDown={() => void ui.dispatchCommand("keymap.open")}
-                >
-                  {statuslineLayout().helpHintText}
-                </text>
-              </Show>
-            }
-          >
-            <text
-              fg={toneColor(ui.theme(), stopIndicator().tone)}
-              flexShrink={0}
-              wrapMode="none"
-              onMouseDown={() => {
-                if (isLinkedReadOnly() || !stopIndicator().canStop) return;
-                void ui.dispatchCommand("thread.stop", {
-                  targetThread: isPinnedPane() ? threadRef() : undefined,
-                });
-              }}
-            >
-              <strong>
-                {stopIndicator().state === "running"
-                  ? `${spinner()} ${elapsedLabel()}`
-                  : `${stopIndicator().state === "unresponsive" ? ui.icons().error : ui.icons().warning} ${stopIndicator().label}`}
-              </strong>
-            </text>
-          </Show>
-        </box>
+              <text
+                fg={toneColor(ui.theme(), stopIndicator().tone)}
+                flexShrink={0}
+                wrapMode="none"
+                onMouseDown={() => {
+                  if (isLinkedReadOnly() || !stopIndicator().canStop) return;
+                  void ui.dispatchCommand("thread.stop", {
+                    targetThread: isPinnedPane() ? threadRef() : undefined,
+                  });
+                }}
+              >
+                <strong>
+                  {stopIndicator().state === "running"
+                    ? statuslineLayout().stopIndicatorCompact
+                      ? spinner()
+                      : `${spinner()} ${elapsedLabel()}`
+                    : statuslineLayout().stopIndicatorText}
+                </strong>
+              </text>
+            </Show>
+          </box>
+        </Show>
       </box>
 
       <Show when={showDetailsPopover()}>

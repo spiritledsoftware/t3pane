@@ -2,7 +2,11 @@ import { useTerminalDimensions } from "@opentui/solid";
 import { Match, Show, Switch, createEffect, createMemo, onCleanup } from "solid-js";
 import { QuietAction, ToastStack } from "../components/Primitives.tsx";
 import { useT3Ui } from "../context.tsx";
-import { computeSinglePaneLayout, computeWhichKeyAnchor } from "../paneLayout.ts";
+import {
+  computeSinglePaneLayout,
+  computeToastMaxCardWidth,
+  computeWhichKeyAnchor,
+} from "../paneLayout.ts";
 import { PaneWidthProvider } from "../paneWidth.tsx";
 import { ConnectionsSurface } from "./ConnectionsSurface.tsx";
 import { DiffSurface } from "./DiffSurface.tsx";
@@ -44,6 +48,11 @@ export function SinglePaneShell() {
       focusedRegion: ui.appState.focusedRegion(),
     }),
   );
+
+  const maxToastWidth = createMemo(() => {
+    const l = layout();
+    return computeToastMaxCardWidth(dims().width, l.showRight && l.showMain ? l.rightWidth : null);
+  });
 
   // Share actual terminal width with SurfaceManager so F6 focus cycling skips an auto-hidden Sidebar
   createEffect(() => {
@@ -176,7 +185,7 @@ export function SinglePaneShell() {
       </Show>
 
       <OverlaySurface />
-      <ToastStack whichKeyAnchor={whichKeyAnchor()} />
+      <ToastStack whichKeyAnchor={whichKeyAnchor()} maxToastWidth={maxToastWidth()} />
     </box>
   );
 }

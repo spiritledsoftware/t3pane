@@ -5,8 +5,12 @@ import {
   getActiveContinuations,
   type ContinuationEntry,
 } from "../../state/keybindings.ts";
-import { truncateText, useT3Ui } from "../context.tsx";
-import { computeWhichKeyAnchor, type WhichKeyAnchor } from "../paneLayout.ts";
+import { useT3Ui } from "../context.tsx";
+import {
+  computeWhichKeyAnchor,
+  truncateToDisplayWidth,
+  type WhichKeyAnchor,
+} from "../paneLayout.ts";
 
 /**
  * Non-blocking Neovim-style `which-key` bottom popup shown when any Chord Prefix
@@ -61,7 +65,7 @@ export function WhichKeyBar(props: { readonly anchor?: WhichKeyAnchor }) {
         <box flexDirection="row" justifyContent="space-between" width="100%" height={1} gap={1}>
           <text fg={c().accent} wrapMode="none">
             <strong>
-              {truncateText(
+              {truncateToDisplayWidth(
                 headerTitle(),
                 Math.max(12, anchor().width - (showCancelHint() ? 27 : 6)),
               )}

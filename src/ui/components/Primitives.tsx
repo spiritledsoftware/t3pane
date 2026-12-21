@@ -11,9 +11,15 @@ import {
   type Accessor,
   type JSX,
 } from "solid-js";
-import { toneColor, truncateText, useT3Ui, type ThreadStatusBadge } from "../context.tsx";
+import { toneColor, useT3Ui, type ThreadStatusBadge } from "../context.tsx";
 import { splitHighlightSegments } from "../fuzzy.ts";
-import { fitKeyHints, type WhichKeyAnchor } from "../paneLayout.ts";
+import {
+  TOAST_STACK_BOTTOM,
+  computeToastMaxCardWidth,
+  fitKeyHints,
+  formatToastMessage,
+  type WhichKeyAnchor,
+} from "../paneLayout.ts";
 import { usePaneWidth } from "../paneWidth.tsx";
 import { computeDiffStatPips, computeShimmerCenter } from "../visuals.ts";
 import { WhichKeyBar } from "./WhichKeyBar.tsx";
@@ -331,11 +337,18 @@ export function KeyHintsBar(props: {
   );
 }
 
-export function ToastStack(props: { readonly whichKeyAnchor?: WhichKeyAnchor } = {}) {
+export function ToastStack(
+  props: {
+    readonly whichKeyAnchor?: WhichKeyAnchor;
+    readonly maxToastWidth?: number;
+  } = {},
+) {
   const ui = useT3Ui();
   const dims = useTerminalDimensions();
   const c = () => ui.theme().colors;
   const toasts = () => ui.appState.toasts();
+  const maxCardWidth = () =>
+    props.maxToastWidth ?? computeToastMaxCardWidth(dims().width);
 
   const styleFor = (level: "info" | "success" | "warning" | "error") => {
     switch (level) {
@@ -357,8 +370,9 @@ export function ToastStack(props: { readonly whichKeyAnchor?: WhichKeyAnchor } =
         <box
           position="absolute"
           right={1}
-          bottom={2}
+          bottom={TOAST_STACK_BOTTOM}
           flexDirection="column"
+          alignItems="flex-end"
           gap={0}
           zIndex={90}
         >
@@ -379,7 +393,7 @@ export function ToastStack(props: { readonly whichKeyAnchor?: WhichKeyAnchor } =
                       <strong>{st().icon}</strong>
                     </text>
                     <text fg={c().text} wrapMode="none">
-                      {` ${truncateText(toast.message, Math.max(12, dims().width - 8))}`}
+                      {` ${formatToastMessage(toast.message, maxCardWidth())}`}
                     </text>
                   </box>
                 </box>
