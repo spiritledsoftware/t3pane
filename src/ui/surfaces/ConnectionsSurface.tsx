@@ -8,7 +8,20 @@ import {
   derivePeerLinkPresentation,
 } from "../../state/secondarySurfaces.ts";
 import { toneColor, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
-import { KeyHintsBar, SurfaceHeader, TextInput, ToastStack } from "../components/Primitives.tsx";
+import {
+  KeyHintsBar,
+  QuietAction,
+  RailBlock,
+  SurfaceHeader,
+  TabStrip,
+  TextInput,
+  ToastStack,
+} from "../components/Primitives.tsx";
+import {
+  computeConnectionsHeaderLayout,
+  truncateToDisplayWidth,
+} from "../paneLayout.ts";
+import { usePaneWidth } from "../paneWidth.tsx";
 
 type ConnectionsTab = "environments" | "peers" | "access";
 
@@ -35,34 +48,35 @@ function EnvironmentRow(props: {
   });
 
   return (
-    <box
-      flexDirection="row"
-      justifyContent="space-between"
-      paddingLeft={1}
-      paddingRight={1}
-      backgroundColor={props.active ? c().sidebarRowActive : c().surfaceRaised}
-      border={true}
-      borderStyle="rounded"
-      borderColor={props.active ? c().accent : c().border}
+    <RailBlock
+      railColor={props.active ? c().accent : c().border}
+      bg={props.active ? c().sidebarRowActive : c().surfaceRaised}
       onMouseDown={props.onSelect}
     >
-      <box flexDirection="column">
-        <text fg={c().text}>
-          <strong>
-            {`${props.isPrimary ? `${ui.icons().pinned} ` : ""}${ui.icons().server} ${props.label || props.envId}`}
-          </strong>
-        </text>
-        <text fg={c().textMuted}>{props.envId}</text>
+      <box flexDirection="row" justifyContent="space-between" gap={1} width="100%">
+        <box flexDirection="column" flexShrink={1} overflow="hidden">
+          <text fg={c().text} wrapMode="none">
+            <strong>
+              {`${props.isPrimary ? `${ui.icons().pinned} ` : ""}${ui.icons().server} ${props.label || props.envId}`}
+            </strong>
+          </text>
+          <text fg={c().textMuted} wrapMode="none">
+            {props.envId}
+          </text>
+        </box>
+        <box flexDirection="row" gap={2} flexShrink={0}>
+          <text fg={toneColor(ui.theme(), status().tone)} wrapMode="none">
+            {`${ui.icons()[status().icon]} ${status().label}`}
+          </text>
+          <text
+            fg={props.enabled ? ui.theme().semantic.success : c().textMuted}
+            wrapMode="none"
+          >
+            {`${props.enabled ? ui.icons().done : ui.icons().idle} ${props.enabled ? "enabled" : "disabled"}`}
+          </text>
+        </box>
       </box>
-      <box flexDirection="row" gap={2}>
-        <text fg={toneColor(ui.theme(), status().tone)}>
-          {`${ui.icons()[status().icon]} ${status().label}`}
-        </text>
-        <text fg={props.enabled ? ui.theme().semantic.success : c().textMuted}>
-          {props.enabled ? "enabled" : "disabled"}
-        </text>
-      </box>
-    </box>
+    </RailBlock>
   );
 }
 
@@ -71,8 +85,10 @@ export function ConnectionsSurface(props: {
   readonly standalone?: boolean;
 }) {
   const ui = useT3Ui();
+  const paneWidth = usePaneWidth();
   const c = () => ui.theme().colors;
   const isFocused = () => props.standalone || props.focused === true;
+  const headerLayout = createMemo(() => computeConnectionsHeaderLayout(paneWidth()));
 
   const [tab, setTab] = createSignal<ConnectionsTab>("environments");
   const [selectedIdx, setSelectedIdx] = createSignal(0);
@@ -215,16 +231,23 @@ export function ConnectionsSurface(props: {
       return;
     }
 
+    const noModifiers = !key.ctrl && !key.option && !key.meta && !key.super;
+    if (!noModifiers) return;
+
     if (key.name === "1") {
+      key.preventDefault();
       setTab("environments");
       setSelectedIdx(0);
     } else if (key.name === "2") {
+      key.preventDefault();
       setTab("peers");
       setSelectedIdx(0);
     } else if (key.name === "3") {
+      key.preventDefault();
       setTab("access");
       setSelectedIdx(0);
     } else if (key.name === "down" || key.name === "j") {
+      key.preventDefault();
       const len =
         tab() === "environments"
           ? envEntries().length
@@ -233,28 +256,35 @@ export function ConnectionsSurface(props: {
             : (accessSnapshot()?.clientSessions.length ?? 0);
       if (len > 0) setSelectedIdx((i) => Math.min(len - 1, i + 1));
     } else if (key.name === "up" || key.name === "k") {
+      key.preventDefault();
       setSelectedIdx((i) => Math.max(0, i - 1));
     } else if (key.name === "a") {
+      key.preventDefault();
       setPairField("url");
       setPairFormMode("remote");
     } else if (key.name === "l") {
+      key.preventDefault();
       setPairField("url");
       setPairFormMode("peer");
     } else if (key.name === "g") {
+      key.preventDefault();
       void generatePairingCode();
     } else if (key.name === "return" && tab() === "environments") {
+      key.preventDefault();
       const row = envEntries()[selectedIdx()];
       if (row) {
         ui.appState.setActiveEnvironmentId(row.id);
         ui.appState.pushToast(`Switched active environment to ${row.entry.target.label || row.id}`, "success");
       }
     } else if (key.name === "r" && tab() === "environments") {
+      key.preventDefault();
       const row = envEntries()[selectedIdx()];
       if (row) {
         void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.catalog.retryNow, row.id);
         ui.appState.pushToast(`Retrying connection to ${row.entry.target.label || row.id}…`, "info");
       }
     } else if (key.name === "e" && tab() === "environments") {
+      key.preventDefault();
       const row = envEntries()[selectedIdx()];
       if (row) {
         void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.catalog.setEnabled, {
@@ -263,6 +293,7 @@ export function ConnectionsSurface(props: {
         });
       }
     } else if (key.name === "u" && tab() === "peers") {
+      key.preventDefault();
       const peer = peers()[selectedIdx()];
       const e = envId();
       if (peer && e) {
@@ -273,6 +304,7 @@ export function ConnectionsSurface(props: {
         ui.appState.pushToast(`Unlinked peer ${peer.label}`, "info");
       }
     } else if (key.name === "x" && tab() === "access") {
+      key.preventDefault();
       const sess = accessSnapshot()?.clientSessions[selectedIdx()];
       const e = envId();
       if (sess && e && !sess.current) {
@@ -288,21 +320,39 @@ export function ConnectionsSurface(props: {
   return (
     <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>
       <SurfaceHeader
-        title="Connections & Peer Links"
-        subtitle={`${envEntries().length} env(s) · ${peers().length} peer(s)`}
+        title={headerLayout().title}
+        subtitle={
+          headerLayout().showSubtitle
+            ? `${envEntries().length} env(s) · ${peers().length} peer(s)`
+            : undefined
+        }
         active={isFocused()}
         right={
-          <box flexDirection="row" gap={1}>
-            <text fg={tab() === "environments" ? c().accent : c().textMuted} onMouseDown={() => setTab("environments")}>
-              [1:Environments]
-            </text>
-            <text fg={tab() === "peers" ? c().accent : c().textMuted} onMouseDown={() => setTab("peers")}>
-              [2:Peer Links]
-            </text>
-            <text fg={tab() === "access" ? c().accent : c().textMuted} onMouseDown={() => setTab("access")}>
-              [3:Access &amp; Pairing]
-            </text>
-          </box>
+          <TabStrip<ConnectionsTab>
+            items={[
+              {
+                id: "environments",
+                label: headerLayout().shortTabLabels ? "Envs" : "Environments",
+                keyHint: "1",
+              },
+              {
+                id: "peers",
+                label: headerLayout().shortTabLabels ? "Peers" : "Peer Links",
+                keyHint: "2",
+              },
+              {
+                id: "access",
+                label: headerLayout().shortTabLabels ? "Access" : "Access & Pairing",
+                keyHint: "3",
+              },
+            ]}
+            active={tab()}
+            compact={headerLayout().compactTabs}
+            onSelect={(next) => {
+              setTab(next);
+              setSelectedIdx(0);
+            }}
+          />
         }
       />
 
@@ -351,13 +401,25 @@ export function ConnectionsSurface(props: {
         <box flexDirection="column" padding={1} gap={1}>
           {/* ENVIRONMENTS TAB */}
           <Show when={tab() === "environments"}>
-            <box flexDirection="row" justifyContent="space-between">
-              <text fg={c().text}>
-                <strong>Connected Environments</strong>
+            <box
+              flexDirection={headerLayout().stackSubheaderActions ? "column" : "row"}
+              justifyContent="space-between"
+              gap={headerLayout().stackSubheaderActions ? 0 : 1}
+            >
+              <text fg={c().text} wrapMode="none">
+                <strong>
+                  {truncateToDisplayWidth("Connected Environments", Math.max(16, paneWidth() - 4))}
+                </strong>
               </text>
-              <text fg={c().accent} onMouseDown={() => setPairFormMode("remote")}>
-                [a:+ Pair Remote Server]
-              </text>
+              <QuietAction
+                keyHint="a"
+                label="+ Pair Remote Server"
+                color={c().accent}
+                onPress={() => {
+                  setPairField("url");
+                  setPairFormMode("remote");
+                }}
+              />
             </box>
             <For each={envEntries()}>
               {(row, idx) => (
@@ -380,13 +442,25 @@ export function ConnectionsSurface(props: {
 
           {/* PEER LINKS TAB */}
           <Show when={tab() === "peers"}>
-            <box flexDirection="row" justifyContent="space-between">
-              <text fg={c().text}>
-                <strong>Linked Peer Environments</strong>
+            <box
+              flexDirection={headerLayout().stackSubheaderActions ? "column" : "row"}
+              justifyContent="space-between"
+              gap={headerLayout().stackSubheaderActions ? 0 : 1}
+            >
+              <text fg={c().text} wrapMode="none">
+                <strong>
+                  {truncateToDisplayWidth("Linked Peer Environments", Math.max(16, paneWidth() - 4))}
+                </strong>
               </text>
-              <text fg={c().accent} onMouseDown={() => setPairFormMode("peer")}>
-                [l:+ Link Peer]
-              </text>
+              <QuietAction
+                keyHint="l"
+                label="+ Link Peer"
+                color={c().accent}
+                onPress={() => {
+                  setPairField("url");
+                  setPairFormMode("peer");
+                }}
+              />
             </box>
             <Show
               when={peers().length > 0}
@@ -400,29 +474,32 @@ export function ConnectionsSurface(props: {
                 {(peer, idx) => {
                   const pres = () => derivePeerLinkPresentation(peer);
                   return (
-                    <box
-                      flexDirection="column"
-                      paddingLeft={1}
-                      paddingRight={1}
-                      backgroundColor={selectedIdx() === idx() ? c().sidebarRowActive : c().surfaceRaised}
-                      border={true}
-                      borderStyle="rounded"
-                      borderColor={selectedIdx() === idx() ? c().accent : c().border}
+                    <RailBlock
+                      railColor={selectedIdx() === idx() ? c().accent : c().border}
+                      bg={selectedIdx() === idx() ? c().sidebarRowActive : c().surfaceRaised}
                       onMouseDown={() => setSelectedIdx(idx())}
                     >
-                      <box flexDirection="row" justifyContent="space-between">
-                        <text fg={c().text}>
+                      <box flexDirection="row" justifyContent="space-between" gap={1} width="100%">
+                        <text fg={c().text} wrapMode="none" flexShrink={1}>
                           <strong>{`${ui.icons().link} ${peer.label}`}</strong>
                         </text>
-                        <text fg={toneColor(ui.theme(), pres().tone)}>
+                        <text
+                          fg={toneColor(ui.theme(), pres().tone)}
+                          wrapMode="none"
+                          flexShrink={0}
+                        >
                           {`${ui.icons()[pres().icon]} ${pres().label} · ${peer.access}`}
                         </text>
                       </box>
                       <text fg={c().textMuted}>{peer.urls.join(", ")}</text>
                       <Show when={pres().detail}>
-                        {(detail) => <text fg={c().error}>{detail()}</text>}
+                        {(detail) => (
+                          <text fg={c().error}>
+                            {`${ui.icons().error} ${detail()}`}
+                          </text>
+                        )}
                       </Show>
-                    </box>
+                    </RailBlock>
                   );
                 }}
               </For>
@@ -431,29 +508,37 @@ export function ConnectionsSurface(props: {
 
           {/* ACCESS & PAIRING TAB */}
           <Show when={tab() === "access"}>
-            <box flexDirection="row" justifyContent="space-between">
-              <text fg={c().text}>
-                <strong>Authorized Clients &amp; Pairing Links</strong>
+            <box
+              flexDirection={headerLayout().stackSubheaderActions ? "column" : "row"}
+              justifyContent="space-between"
+              gap={headerLayout().stackSubheaderActions ? 0 : 1}
+            >
+              <text fg={c().text} wrapMode="none">
+                <strong>
+                  {truncateToDisplayWidth(
+                    "Authorized Clients & Pairing Links",
+                    Math.max(16, paneWidth() - 4),
+                  )}
+                </strong>
               </text>
-              <text fg={c().accent} onMouseDown={() => void generatePairingCode()}>
-                [g:Generate Pairing Code]
-              </text>
+              <QuietAction
+                keyHint="g"
+                label="Generate Pairing Code"
+                color={c().accent}
+                onPress={() => void generatePairingCode()}
+              />
             </box>
             <Show when={generatedPairing()}>
               {(cred) => (
-                <box
-                  flexDirection="column"
-                  border={true}
-                  borderStyle="rounded"
-                  borderColor={ui.theme().semantic.success}
-                  backgroundColor={c().surfaceRaised}
-                  padding={1}
+                <RailBlock
+                  railColor={ui.theme().semantic.success}
+                  bg={c().surfaceRaised}
                 >
                   <text fg={ui.theme().semantic.success}>
-                    <strong>One-Time Pairing Code (copied to clipboard):</strong>
+                    <strong>{`${ui.icons().done} One-Time Pairing Code (copied to clipboard):`}</strong>
                   </text>
                   <text fg={c().text}>{cred()}</text>
-                </box>
+                </RailBlock>
               )}
             </Show>
 
@@ -462,24 +547,24 @@ export function ConnectionsSurface(props: {
             </text>
             <For each={accessSnapshot()?.clientSessions ?? []}>
               {(sess, idx) => (
-                <box
-                  flexDirection="row"
-                  justifyContent="space-between"
-                  paddingLeft={1}
-                  paddingRight={1}
-                  backgroundColor={selectedIdx() === idx() ? c().sidebarRowActive : c().surfaceRaised}
-                  border={true}
-                  borderStyle="rounded"
-                  borderColor={selectedIdx() === idx() ? c().accent : c().border}
+                <RailBlock
+                  railColor={selectedIdx() === idx() ? c().accent : c().border}
+                  bg={selectedIdx() === idx() ? c().sidebarRowActive : c().surfaceRaised}
                   onMouseDown={() => setSelectedIdx(idx())}
                 >
-                  <text fg={c().text}>
-                    {`${sess.client.label ?? sess.subject} (${sess.method})${sess.current ? " · this session" : ""}`}
-                  </text>
-                  <text fg={sess.connected ? ui.theme().semantic.success : c().textMuted}>
-                    {sess.connected ? "● online" : "○ idle"}
-                  </text>
-                </box>
+                  <box flexDirection="row" justifyContent="space-between" gap={1} width="100%">
+                    <text fg={c().text} wrapMode="none" flexShrink={1}>
+                      {`${sess.client.label ?? sess.subject} (${sess.method})${sess.current ? " · this session" : ""}`}
+                    </text>
+                    <text
+                      fg={sess.connected ? ui.theme().semantic.success : c().textMuted}
+                      wrapMode="none"
+                      flexShrink={0}
+                    >
+                      {sess.connected ? `${ui.icons().unread} online` : `${ui.icons().idle} idle`}
+                    </text>
+                  </box>
+                </RailBlock>
               )}
             </For>
 

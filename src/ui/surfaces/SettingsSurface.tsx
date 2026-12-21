@@ -50,6 +50,16 @@ import { formatRelativeTime, toneColor, truncateText, useSurfaceKeyContext, useT
 import { listAvailableThemes, resolveTuiTheme } from "../theme/palette.ts";
 import type { TuiIcons } from "../theme/icons.ts";
 import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TextInput, ToastStack } from "../components/Primitives.tsx";
+import { formatDisplayPath, truncatePathKeepLeaf } from "../overlays/telescopePreview.ts";
+import {
+  computeKeybindingRowLayout,
+  computeSettingRowLayout,
+  computeSettingsLayout,
+  computeThemeSwatchLabelWidth,
+  formatFixedWidthLabel,
+  formatKeySequenceLabel,
+  truncateToDisplayWidth,
+} from "../paneLayout.ts";
 import { usePaneWidth } from "../paneWidth.tsx";
 
 interface SettingsSectionDef {
@@ -165,7 +175,7 @@ export function SettingsSurface(props: {
       return `Recording chord for "${cap.row.label}"… Press chord (Esc cancels)`;
     }
     if (cap.mode === "sequence") {
-      return `Recording sequence for "${cap.row.label}": [${cap.chords.join(" ") || "…"}] (Enter saves · Backspace pops · Esc cancels)`;
+      return `Recording sequence for "${cap.row.label}": ${cap.chords.join(" ") || "…"} (Enter saves · Backspace pops · Esc cancels)`;
     }
     return "";
   };
@@ -703,7 +713,7 @@ export function SettingsSurface(props: {
         : undefined,
     );
     if (res.ok) {
-      ui.appState.pushToast(`Bound "${row.label}" to [${newKey}]`, "success");
+      ui.appState.pushToast(`Bound "${row.label}" to ${newKey}`, "success");
     }
   };
 
@@ -728,7 +738,7 @@ export function SettingsSurface(props: {
           return;
         }
         ui.appState.updateTuiSettings({ leaderKey: valid });
-        ui.appState.pushToast(`Leader Key set to [${valid}]`, "success");
+        ui.appState.pushToast(`Leader Key set to ${valid}`, "success");
         return;
       }
 
@@ -828,6 +838,9 @@ export function SettingsSurface(props: {
       }
       return;
     }
+
+    const noModifiers = !key.ctrl && !key.option && !key.meta && !key.super;
+    if (!noModifiers) return;
 
     if (key.name === "tab") {
       key.preventDefault();
@@ -1016,14 +1029,14 @@ export function SettingsSurface(props: {
           when: row.when,
           isDefault: Boolean(row.hasDefaultBinding),
         });
-        if (res.ok) ui.appState.pushToast(`Unbound [${row.key}] (${row.command})`, "info");
+        if (res.ok) ui.appState.pushToast(`Unbound ${row.key} (${row.command})`, "info");
       }
     } else if (section() === "keybindings" && paneFocus() === "content" && key.name === "u") {
       const row = keybindingRows()[contentIdx()];
       if (row?.kind === "leader") {
         key.preventDefault();
         ui.appState.updateTuiSettings({ leaderKey: DEFAULT_LEADER_KEY });
-        ui.appState.pushToast(`Reset Leader Key to [${DEFAULT_LEADER_KEY}]`, "info");
+        ui.appState.pushToast(`Reset Leader Key to ${DEFAULT_LEADER_KEY}`, "info");
       } else if (row?.kind === "rule") {
         key.preventDefault();
         const res = ui.appState.resetCommandKeybindings(
@@ -1034,7 +1047,7 @@ export function SettingsSurface(props: {
           ui.appState.pushToast(
             row.command
               ? `Reset overrides for "${row.command}"`
-              : `Removed unbind rule for [${row.key ?? ""}]`,
+              : `Removed unbind rule for ${row.key ?? ""}`,
             "info",
           );
         }
@@ -1058,6 +1071,14 @@ export function SettingsSurface(props: {
     readonly onActivate: () => void;
   }) => {
     const selected = () => paneFocus() === "content" && contentIdx() === p.index;
+    const rowLayout = createMemo(() =>
+      computeSettingRowLayout({
+        rowInnerWidth: settingsLayout().rowInnerWidth,
+        label: p.label,
+        valueText: p.valueText,
+        badge: p.badge,
+      }),
+    );
     return (
       <box
         flexDirection="row"
@@ -1077,9 +1098,9 @@ export function SettingsSurface(props: {
         <box flexDirection="column" flexShrink={1} overflow="hidden">
           <box flexDirection="row" gap={1}>
             <text fg={selected() ? c().accent : c().text} wrapMode="none">
-              {`${selected() ? `${ui.icons().cursor} ` : "  "}${p.label}`}
+              {`${selected() ? `${ui.icons().cursor} ` : "  "}${truncateToDisplayWidth(p.label, rowLayout().labelMaxChars)}`}
             </text>
-            <Show when={p.badge}>
+            <Show when={p.badge && rowLayout().showBadge}>
               <text fg={c().textMuted} flexShrink={0} wrapMode="none">
                 {`(${p.badge})`}
               </text>
@@ -1097,8 +1118,16 @@ export function SettingsSurface(props: {
   };
 
   const boolColor = (v: boolean) => (v ? ui.theme().semantic.success : c().textMuted);
-  const boolText = (v: boolean) => (v ? "● on" : "○ off");
-  const navWidth = () => (paneWidth() < 64 ? 16 : paneWidth() < 84 ? 20 : 25);
+  const boolText = (v: boolean) => (v ? `${ui.icons().unread} on` : `${ui.icons().idle} off`);
+  const settingsLayout = createMemo(() => computeSettingsLayout(paneWidth()));
+  const navWidth = () => settingsLayout().navWidth;
+  const themeSwatchLabelWidth = createMemo(() =>
+    computeThemeSwatchLabelWidth(
+      themes().map((t) => t.label),
+      settingsLayout().rowInnerWidth,
+      settingsLayout().showThemeId,
+    ),
+  );
 
   return (
     <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>
@@ -1139,8 +1168,11 @@ export function SettingsSurface(props: {
             <Show
               when={searchFocused()}
               fallback={
-                <text fg={search() ? c().text : c().placeholder}>
-                  {search() || "Filter settings…"}
+                <text fg={search() ? c().text : c().placeholder} wrapMode="none">
+                  {truncateToDisplayWidth(
+                    search() || (settingsLayout().navInnerWidth >= 18 ? "Filter settings…" : "Filter…"),
+                    Math.max(6, settingsLayout().navInnerWidth - 2),
+                  )}
                 </text>
               }
             >
@@ -1174,9 +1206,9 @@ export function SettingsSurface(props: {
                     }}
                   >
                     <text fg={active() ? c().accent : c().sidebarForeground} wrapMode="none">
-                      {truncateText(
+                      {truncateToDisplayWidth(
                         `${active() ? `${ui.icons().cursor} ` : "  "}${ui.icons()[s.icon]} ${s.label}`,
-                        23,
+                        settingsLayout().navInnerWidth,
                       )}
                     </text>
                   </box>
@@ -1299,6 +1331,13 @@ export function SettingsSurface(props: {
                   valueColor={boolColor(ui.appState.tuiSettings().ansiColors)}
                   onActivate={() => void ui.dispatchCommand("ansiColors.toggle")}
                 />
+                <Show when={ui.appState.tuiSettings().ansiColors}>
+                  <RailBlock railColor={c().warning} bg={c().surfaceRaised}>
+                    <text fg={c().warning}>
+                      {`${ui.icons().warning} ANSI-16 Terminal Palette is active — truecolor theme palettes below are overridden by your terminal's 16-color scheme. Toggle ANSI-16 off to apply a truecolor theme.`}
+                    </text>
+                  </RailBlock>
+                </Show>
                 <For each={themes()}>
                   {(t, idx) => {
                     const active = () => prefs().themeId === t.id;
@@ -1308,6 +1347,7 @@ export function SettingsSurface(props: {
                       <box
                         flexDirection="row"
                         justifyContent="space-between"
+                        gap={1}
                         paddingLeft={1}
                         paddingRight={1}
                         backgroundColor={focusedRow() || active() ? c().sidebarRowActive : undefined}
@@ -1319,15 +1359,29 @@ export function SettingsSurface(props: {
                           ui.appState.updatePreferences({ themeId: t.id });
                         }}
                       >
-                        <box flexDirection="row" gap={1}>
-                          <text fg={focusedRow() || active() ? c().accent : c().text}>
-                            {`${focusedRow() ? `${ui.icons().cursor} ` : "  "}${active() ? `${ui.icons().unread} ` : `${ui.icons().idle} `}${t.label}`}
+                        <box flexDirection="row" gap={1} flexShrink={0}>
+                          <text
+                            fg={focusedRow() || active() ? c().accent : c().text}
+                            wrapMode="none"
+                            flexShrink={0}
+                          >
+                            {`${focusedRow() ? `${ui.icons().cursor} ` : "  "}${active() ? `${ui.icons().unread} ` : `${ui.icons().idle} `}${formatFixedWidthLabel(t.label, themeSwatchLabelWidth())}`}
                           </text>
-                          <text fg={preview().colors.accent}>██</text>
-                          <text fg={preview().colors.sidebar}>██</text>
-                          <text fg={preview().semantic.success}>██</text>
+                          <text fg={preview().colors.accent} wrapMode="none" flexShrink={0}>
+                            ██
+                          </text>
+                          <text fg={preview().colors.sidebar} wrapMode="none" flexShrink={0}>
+                            ██
+                          </text>
+                          <text fg={preview().semantic.success} wrapMode="none" flexShrink={0}>
+                            ██
+                          </text>
                         </box>
-                        <text fg={c().textMuted}>{t.id}</text>
+                        <Show when={settingsLayout().showThemeId}>
+                          <text fg={c().textMuted} wrapMode="none" flexShrink={1}>
+                            {t.id}
+                          </text>
+                        </Show>
                       </box>
                     );
                   }}
@@ -1515,9 +1569,11 @@ export function SettingsSurface(props: {
                           <text fg={c().textMuted}>
                             {th.archivedAt ? formatRelativeTime(th.archivedAt) : ""}
                           </text>
-                          <text
-                            fg={c().accent}
-                            onMouseDown={() => {
+                          <QuietAction
+                            keyHint="u"
+                            label="Unarchive"
+                            color={c().accent}
+                            onPress={() => {
                               const e = envId();
                               if (!e) return;
                               void runAtomCommand(
@@ -1527,9 +1583,7 @@ export function SettingsSurface(props: {
                               );
                               ui.appState.pushToast(`Unarchived "${th.title}"`, "success");
                             }}
-                          >
-                            [u:Unarchive]
-                          </text>
+                          />
                         </box>
                       </box>
                     )}
@@ -1615,33 +1669,34 @@ export function SettingsSurface(props: {
 
               {/* PROJECTS & SCRIPTS */}
               <Match when={section() === "projects"}>
-                <box flexDirection="row" justifyContent="space-between">
-                  <text fg={c().text}>
+                <box flexDirection="row" justifyContent="space-between" gap={1}>
+                  <text fg={c().text} wrapMode="none">
                     <strong>{`Projects & Scripts (${ui.allProjects().length})`}</strong>
                   </text>
-                  <box flexDirection="row" gap={2}>
-                    <text fg={c().accent} onMouseDown={() => ui.appState.setOverlay({ kind: "add-project" })}>
-                      [n:+ Project]
-                    </text>
-                    <text
-                      fg={c().accent}
-                      onMouseDown={() => {
+                  <box flexDirection="row" gap={2} flexShrink={0}>
+                    <QuietAction
+                      keyHint="n"
+                      label="+ Project"
+                      color={c().accent}
+                      onPress={() => ui.appState.setOverlay({ kind: "add-project" })}
+                    />
+                    <QuietAction
+                      keyHint="s"
+                      label="+ Script"
+                      color={c().accent}
+                      onPress={() => {
                         setScriptField("name");
                         setScriptFormOpen(true);
                       }}
-                    >
-                      [s:+ Script]
-                    </text>
+                    />
                   </box>
                 </box>
                 <Show when={scriptFormOpen()}>
-                  <box
-                    flexDirection="column"
-                    border={true}
-                    borderStyle="rounded"
-                    borderColor={c().accent}
-                    backgroundColor={c().surfaceOverlay}
-                    padding={1}
+                  <RailBlock
+                    railColor={c().accent}
+                    bg={c().surfaceOverlay}
+                    paddingTop={1}
+                    paddingBottom={1}
                     gap={1}
                   >
                     <text fg={c().accent}>
@@ -1669,42 +1724,37 @@ export function SettingsSurface(props: {
                         backgroundColor={c().surface}
                       />
                     </box>
-                  </box>
+                  </RailBlock>
                 </Show>
                 <For each={ui.allProjects()}>
                   {(entry, idx) => {
                     const selected = () => paneFocus() === "content" && contentIdx() === idx();
                     return (
-                      <box
-                        flexDirection="column"
-                        paddingLeft={1}
-                        paddingRight={1}
-                        backgroundColor={selected() ? c().sidebarRowActive : c().surfaceRaised}
-                        border={true}
-                        borderStyle="rounded"
-                        borderColor={selected() ? c().accent : c().border}
+                      <RailBlock
+                        railColor={selected() ? c().accent : c().border}
+                        bg={selected() ? c().sidebarRowActive : c().surfaceRaised}
                         onMouseDown={() => {
                           setPaneFocus("content");
                           setContentIdx(idx());
                         }}
                       >
-                        <box flexDirection="row" justifyContent="space-between">
-                          <text fg={c().text}>
+                        <box flexDirection="row" justifyContent="space-between" gap={1} width="100%">
+                          <text fg={c().text} wrapMode="none" flexShrink={1}>
                             <strong>
                               {`${entry.project.pinnedAt ? `${ui.icons().pinned} ` : `${ui.icons().folder} `}${entry.project.title}`}
                             </strong>
                           </text>
-                          <text fg={c().textMuted}>
-                            {`${entry.environmentLabel} · autoPull:${entry.project.autoPull ? "on" : "off"} · p pin · a pull · s +script`}
-                          </text>
                         </box>
+                        <text fg={c().textMuted}>
+                          {`${entry.environmentLabel} · autoPull:${entry.project.autoPull ? "on" : "off"} · p pin · a pull · s +script`}
+                        </text>
                         <text fg={c().textMuted}>{entry.project.workspaceRoot}</text>
                         <Show when={entry.project.scripts.length > 0}>
                           <text fg={c().accent}>
                             {`Scripts: ${entry.project.scripts.map((s) => `${s.name} (${s.command})`).join(" · ")}`}
                           </text>
                         </Show>
-                      </box>
+                      </RailBlock>
                     );
                   }}
                 </For>
@@ -1712,13 +1762,15 @@ export function SettingsSurface(props: {
 
               {/* PROVIDERS & MODELS */}
               <Match when={section() === "providers"}>
-                <box flexDirection="row" justifyContent="space-between">
-                  <text fg={c().text}>
+                <box flexDirection="row" justifyContent="space-between" gap={1}>
+                  <text fg={c().text} wrapMode="none">
                     <strong>{`Providers (${ui.activeServerConfig()?.providers.length ?? 0})`}</strong>
                   </text>
-                  <text
-                    fg={c().accent}
-                    onMouseDown={() => {
+                  <QuietAction
+                    keyHint="r"
+                    label="Refresh All"
+                    color={c().accent}
+                    onPress={() => {
                       const e = envId();
                       if (!e) return;
                       void runAtomCommand(
@@ -1728,48 +1780,35 @@ export function SettingsSurface(props: {
                       );
                       ui.appState.pushToast("Refreshing providers…", "info");
                     }}
-                  >
-                    [r:Refresh All]
-                  </text>
+                  />
                 </box>
                 <For each={ui.activeServerConfig()?.providers ?? []}>
                   {(p, idx) => {
                     const pres = () => deriveProviderStatusPresentation(p);
+                    const selected = () => paneFocus() === "content" && contentIdx() === idx();
                     return (
-                      <box
-                        flexDirection="row"
-                        justifyContent="space-between"
-                        paddingLeft={1}
-                        paddingRight={1}
-                        backgroundColor={
-                          paneFocus() === "content" && contentIdx() === idx()
-                            ? c().sidebarRowActive
-                            : c().surfaceRaised
-                        }
-                        border={true}
-                        borderStyle="rounded"
-                        borderColor={
-                          paneFocus() === "content" && contentIdx() === idx()
-                            ? c().accent
-                            : c().border
-                        }
+                      <RailBlock
+                        railColor={selected() ? c().accent : c().border}
+                        bg={selected() ? c().sidebarRowActive : c().surfaceRaised}
                         onMouseDown={() => {
                           setPaneFocus("content");
                           setContentIdx(idx());
                         }}
                       >
-                        <box flexDirection="column">
-                          <text fg={c().text}>
-                            <strong>{`${p.displayName ?? p.instanceId} (${p.driver})`}</strong>
-                          </text>
-                          <text fg={c().textMuted}>
-                            {`${p.models.length} model(s) · auth: ${p.auth.status}`}
+                        <box flexDirection="row" justifyContent="space-between" gap={1} width="100%">
+                          <box flexDirection="column" flexShrink={1} overflow="hidden">
+                            <text fg={c().text} wrapMode="none">
+                              <strong>{`${p.displayName ?? p.instanceId} (${p.driver})`}</strong>
+                            </text>
+                            <text fg={c().textMuted} wrapMode="none">
+                              {`${p.models.length} model(s) · auth: ${p.auth.status}`}
+                            </text>
+                          </box>
+                          <text fg={toneColor(ui.theme(), pres().tone)} wrapMode="none" flexShrink={0}>
+                            {`${ui.icons()[pres().icon]} ${pres().label}`}
                           </text>
                         </box>
-                        <text fg={toneColor(ui.theme(), pres().tone)}>
-                          {`${ui.icons()[pres().icon]} ${pres().label}`}
-                        </text>
-                      </box>
+                      </RailBlock>
                     );
                   }}
                 </For>
@@ -1777,19 +1816,19 @@ export function SettingsSurface(props: {
 
               {/* TOOLS & MCP SERVERS */}
               <Match when={section() === "tools"}>
-                <box flexDirection="row" justifyContent="space-between">
-                  <text fg={c().text}>
+                <box flexDirection="row" justifyContent="space-between" gap={1}>
+                  <text fg={c().text} wrapMode="none">
                     <strong>{`MCP Servers (${mcpEntries().length})`}</strong>
                   </text>
-                  <text
-                    fg={c().accent}
-                    onMouseDown={() => {
+                  <QuietAction
+                    keyHint="a"
+                    label="+ Add MCP Server"
+                    color={c().accent}
+                    onPress={() => {
                       setMcpField("name");
                       setMcpFormOpen(true);
                     }}
-                  >
-                    [a:+ Add MCP Server]
-                  </text>
+                  />
                 </box>
                 <SettingRow
                   index={0}
@@ -1805,13 +1844,11 @@ export function SettingsSurface(props: {
                   }
                 />
                 <Show when={mcpFormOpen()}>
-                  <box
-                    flexDirection="column"
-                    border={true}
-                    borderStyle="rounded"
-                    borderColor={c().accent}
-                    backgroundColor={c().surfaceOverlay}
-                    padding={1}
+                  <RailBlock
+                    railColor={c().accent}
+                    bg={c().surfaceOverlay}
+                    paddingTop={1}
+                    paddingBottom={1}
                     gap={1}
                   >
                     <text fg={c().accent}>
@@ -1839,7 +1876,7 @@ export function SettingsSurface(props: {
                         backgroundColor={c().surface}
                       />
                     </box>
-                  </box>
+                  </RailBlock>
                 </Show>
                 <Show
                   when={mcpEntries().length > 0}
@@ -1860,7 +1897,7 @@ export function SettingsSurface(props: {
                             : cfg.transport.url
                         }
                         badge={cfg.transport.type}
-                        valueText={cfg.enabled ? "[ON] (d:del)" : "[OFF] (d:del)"}
+                        valueText={`${boolText(cfg.enabled)} · d del`}
                         valueColor={boolColor(cfg.enabled)}
                         onActivate={() =>
                           void patchServerSettings(
@@ -1881,17 +1918,39 @@ export function SettingsSurface(props: {
               {/* KEYBINDINGS */}
               <Match when={section() === "keybindings"}>
                 {(() => {
-                  const contentCols = () => Math.max(20, paneWidth() - navWidth() - 4);
+                  const contentCols = () => settingsLayout().contentInnerWidth;
+                  const rowCols = () => settingsLayout().rowInnerWidth;
+                  const leaderDisplay = () =>
+                    formatLeaderDisplay(ui.appState.tuiSettings().leaderKey);
+                  const leaderSummary = () => `Leader: ${leaderDisplay()}`;
+                  const displayKbPath = () => formatDisplayPath(getTuiKeybindingsPath());
+                  const inlineLeader = () =>
+                    settingsLayout().showKeybindingsLeaderInline &&
+                    displayKbPath().length + leaderSummary().length + 2 <= contentCols();
+                  const kbPathText = () =>
+                    truncatePathKeepLeaf(
+                      displayKbPath(),
+                      inlineLeader()
+                        ? Math.max(20, contentCols() - leaderSummary().length - 2)
+                        : Math.max(16, contentCols()),
+                    );
                   return (
                     <>
-                      <box flexDirection="row" justifyContent="space-between" width="100%" gap={2}>
+                      <box
+                        flexDirection={settingsLayout().stackKeybindingsHeaderActions ? "column" : "row"}
+                        justifyContent="space-between"
+                        width="100%"
+                        gap={settingsLayout().stackKeybindingsHeaderActions ? 0 : 2}
+                      >
                         <box flexDirection="row" gap={1}>
                           <text fg={c().text} wrapMode="none">
                             <strong>Keybindings</strong>
                           </text>
-                          <text fg={c().textMuted} wrapMode="none">
-                            {`· ${kbShowAllCommands() ? "All commands" : "Active rules"}`}
-                          </text>
+                          <Show when={settingsLayout().showKeybindingsSubtitle}>
+                            <text fg={c().textMuted} wrapMode="none">
+                              {`· ${kbShowAllCommands() ? "All commands" : "Active rules"}`}
+                            </text>
+                          </Show>
                         </box>
                         <box flexDirection="row" gap={2} flexShrink={0}>
                           <QuietAction
@@ -1908,18 +1967,32 @@ export function SettingsSurface(props: {
                           />
                         </box>
                       </box>
-                      <box flexDirection="row" justifyContent="space-between" width="100%" gap={2}>
-                        <text fg={c().textMuted} wrapMode="none">
-                          {truncateText(getTuiKeybindingsPath(), Math.max(20, contentCols() - 22))}
-                        </text>
-                        <text fg={c().accent} wrapMode="none" flexShrink={0}>
-                          {`Leader: [${ui.appState.tuiSettings().leaderKey}] (${formatLeaderDisplay(ui.appState.tuiSettings().leaderKey)})`}
-                        </text>
-                      </box>
+                      <Show
+                        when={inlineLeader()}
+                        fallback={
+                          <box flexDirection="column" width="100%" gap={0}>
+                            <text fg={c().textMuted} wrapMode="none">
+                              {kbPathText()}
+                            </text>
+                            <text fg={c().accent} wrapMode="none">
+                              {leaderSummary()}
+                            </text>
+                          </box>
+                        }
+                      >
+                        <box flexDirection="row" justifyContent="space-between" width="100%" gap={2}>
+                          <text fg={c().textMuted} wrapMode="none">
+                            {kbPathText()}
+                          </text>
+                          <text fg={c().accent} wrapMode="none" flexShrink={0}>
+                            {leaderSummary()}
+                          </text>
+                        </box>
+                      </Show>
                       <Show when={ui.appState.keybindingDiagnostics().length > 0}>
                         <RailBlock railColor={c().warning} bg={c().surfaceRaised}>
                           <text fg={c().warning}>
-                            <strong>{`Keybinding diagnostics (${ui.appState.keybindingDiagnostics().length})`}</strong>
+                            <strong>{`${ui.icons().warning} Keybinding diagnostics (${ui.appState.keybindingDiagnostics().length})`}</strong>
                           </text>
                           <For each={ui.appState.keybindingDiagnostics().slice(0, 4)}>
                             {(d) => <text fg={c().textMuted}>{`• ${d.message}`}</text>}
@@ -1960,10 +2033,15 @@ export function SettingsSurface(props: {
                         {(row, idx) => {
                           const selected = () => paneFocus() === "content" && contentIdx() === idx();
                           if (row.kind === "leader") {
+                            const leaderTitle = () =>
+                              rowCols() >= 52
+                                ? "Leader Key (<leader>) · tui-settings.json"
+                                : "Leader Key (<leader>)";
                             return (
                               <box
                                 flexDirection="row"
                                 justifyContent="space-between"
+                                gap={2}
                                 width="100%"
                                 paddingLeft={1}
                                 paddingRight={1}
@@ -1978,37 +2056,41 @@ export function SettingsSurface(props: {
                               >
                                 <text fg={selected() ? c().accent : c().text} wrapMode="none">
                                   <strong>
-                                    {truncateText(
-                                      `${selected() ? `${ui.icons().cursor} ` : "  "}Leader Key (<leader>) · tui-settings.json`,
-                                      Math.max(18, contentCols() - 16),
-                                    )}
+                                    {`${selected() ? `${ui.icons().cursor} ` : "  "}${truncateToDisplayWidth(
+                                      leaderTitle(),
+                                      Math.max(10, rowCols() - leaderDisplay().length - 4),
+                                    )}`}
                                   </strong>
                                 </text>
                                 <text fg={c().accent} wrapMode="none" flexShrink={0}>
-                                  <strong>{`[${ui.appState.tuiSettings().leaderKey}]`}</strong>
+                                  <strong>{leaderDisplay()}</strong>
                                 </text>
                               </box>
                             );
                           }
-                          const badgeColor =
+                          const keyText = formatKeySequenceLabel(row.key);
+                          const originBadge = () =>
+                            row.origin === "custom"
+                              ? `${ui.icons().done} custom`
+                              : row.origin === "unbound" && row.key !== null
+                                ? `${ui.icons().error} unbound`
+                                : null;
+                          const badgeColor = () =>
                             row.origin === "custom"
                               ? ui.theme().semantic.success
                               : row.origin === "unbound"
                                 ? c().error
                                 : c().textMuted;
-                          const keyText = row.key ? `[${row.key}]` : "[unbound]";
-                          const showWhen = () => Boolean(row.when) && contentCols() >= 72;
+                          const rowLayout = () =>
+                            computeKeybindingRowLayout({
+                              rowInnerWidth: rowCols(),
+                              keyText,
+                              originBadge: originBadge(),
+                            });
                           return (
-                            <box
-                              flexDirection="row"
-                              justifyContent="space-between"
-                              gap={1}
-                              width="100%"
-                              paddingLeft={1}
-                              paddingRight={1}
-                              border={["left"]}
-                              borderColor={selected() ? c().accent : c().border}
-                              backgroundColor={selected() ? c().sidebarRowActive : undefined}
+                            <RailBlock
+                              railColor={selected() ? c().accent : c().border}
+                              bg={selected() ? c().sidebarRowActive : undefined}
                               onMouseDown={() => {
                                 setPaneFocus("content");
                                 setContentIdx(idx());
@@ -2019,28 +2101,30 @@ export function SettingsSurface(props: {
                                 }
                               }}
                             >
-                              <box flexDirection="row" gap={1} flexShrink={1} overflow="hidden">
+                              <box flexDirection="row" justifyContent="space-between" gap={2} width="100%">
                                 <text fg={selected() ? c().accent : c().text} wrapMode="none">
-                                  {truncateText(
-                                    `${selected() ? `${ui.icons().cursor} ` : "  "}${row.label}`,
-                                    Math.max(16, contentCols() - keyText.length - (showWhen() ? 34 : 14)),
-                                  )}
+                                  {`${selected() ? `${ui.icons().cursor} ` : "  "}${truncateToDisplayWidth(row.label, rowLayout().labelMaxChars)}`}
                                 </text>
-                                <Show when={showWhen()}>
-                                  <text fg={c().textMuted} wrapMode="none">
-                                    {`when: ${truncateText(row.when!, 24)}`}
+                                <box flexDirection="row" gap={1} flexShrink={0}>
+                                  <Show when={rowLayout().showOriginBadge && originBadge()}>
+                                    <text fg={badgeColor()} wrapMode="none">
+                                      {originBadge()}
+                                    </text>
+                                  </Show>
+                                  <text
+                                    fg={row.origin === "unbound" ? c().textMuted : c().accent}
+                                    wrapMode="none"
+                                  >
+                                    {row.origin === "unbound" ? keyText : <strong>{keyText}</strong>}
                                   </text>
-                                </Show>
+                                </box>
                               </box>
-                              <box flexDirection="row" gap={1} flexShrink={0}>
-                                <text fg={badgeColor} wrapMode="none">
-                                  {row.origin}
+                              <Show when={row.when}>
+                                <text fg={c().textMuted}>
+                                  {`  when: ${row.when}`}
                                 </text>
-                                <text fg={row.origin === "unbound" ? c().textMuted : c().accent} wrapMode="none">
-                                  {keyText}
-                                </text>
-                              </box>
-                            </box>
+                              </Show>
+                            </RailBlock>
                           );
                         }}
                       </For>
@@ -2062,12 +2146,12 @@ export function SettingsSurface(props: {
                 <text fg={c().textMuted}>
                   {`Active Environments: ${ui.environmentIds().length} · Primary: ${envId() ?? "none"}`}
                 </text>
-                <text
-                  fg={c().accent}
-                  onMouseDown={() => void ui.dispatchCommand("connections.open")}
-                >
-                  <strong>Open Connections &amp; Pairing Manager →</strong>
-                </text>
+                <QuietAction
+                  label="Open Connections & Pairing Manager →"
+                  color={c().accent}
+                  bold={true}
+                  onPress={() => void ui.dispatchCommand("connections.open")}
+                />
               </Match>
 
               {/* SOURCE CONTROL */}
@@ -2079,12 +2163,18 @@ export function SettingsSurface(props: {
                   Manage pull requests and issues directly via the Pull Requests (`Alt+Shift+P`) and Issues (`Alt+Shift+I`) views.
                 </text>
                 <box flexDirection="row" gap={2}>
-                  <text fg={c().accent} onMouseDown={() => void ui.dispatchCommand("pullRequests.open")}>
-                    [Open Pull Requests]
-                  </text>
-                  <text fg={c().accent} onMouseDown={() => void ui.dispatchCommand("issues.open")}>
-                    [Open Issues]
-                  </text>
+                  <QuietAction
+                    label="Open Pull Requests →"
+                    color={c().accent}
+                    bold={true}
+                    onPress={() => void ui.dispatchCommand("pullRequests.open")}
+                  />
+                  <QuietAction
+                    label="Open Issues →"
+                    color={c().accent}
+                    bold={true}
+                    onPress={() => void ui.dispatchCommand("issues.open")}
+                  />
                 </box>
               </Match>
 
@@ -2098,14 +2188,7 @@ export function SettingsSurface(props: {
                   fallback={<text fg={c().textMuted}>Subscribing to server resource telemetry…</text>}
                 >
                   {(tel) => (
-                    <box
-                      flexDirection="column"
-                      border={true}
-                      borderStyle="rounded"
-                      borderColor={c().border}
-                      paddingLeft={1}
-                      paddingRight={1}
-                    >
+                    <RailBlock railColor={c().border} bg={c().surfaceRaised}>
                       <text fg={c().text}>
                         <strong>All T3 Processes</strong>
                       </text>
@@ -2115,7 +2198,7 @@ export function SettingsSurface(props: {
                       <text fg={c().textMuted}>
                         {`Backend:   ${tel().groups.backend.processCount} proc · CPU: ${tel().groups.backend.currentCpuPercent.toFixed(1)}% · RSS: ${formatBytes(tel().groups.backend.currentRssBytes)}`}
                       </text>
-                    </box>
+                    </RailBlock>
                   )}
                 </Show>
                 <text fg={c().textMuted}>{`Config Dir: ${getT3PaneConfigDir()}`}</text>
