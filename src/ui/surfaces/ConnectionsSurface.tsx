@@ -9,6 +9,7 @@ import {
 } from "../../state/secondarySurfaces.ts";
 import { toneColor, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import {
+  AutoScrollBox,
   KeyHintsBar,
   QuietAction,
   RailBlock,
@@ -397,7 +398,7 @@ export function ConnectionsSurface(props: {
         </box>
       </Show>
 
-      <scrollbox flexGrow={1} width="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }} verticalScrollbarOptions={{ visible: true }}>
+      <AutoScrollBox flexGrow={1} width="100%">
         <box flexDirection="column" padding={1} gap={1}>
           {/* ENVIRONMENTS TAB */}
           <Show when={tab() === "environments"}>
@@ -582,7 +583,7 @@ export function ConnectionsSurface(props: {
             </Show>
           </Show>
         </box>
-      </scrollbox>
+      </AutoScrollBox>
 
       <KeyHintsBar
         hints={[

@@ -13,7 +13,7 @@ import {
 import { clampSelectionIndex } from "../../state/secondarySurfaces.ts";
 import { formatRelativeTime, toneColor, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { MarkdownView } from "../components/MarkdownView.tsx";
-import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TextInput, ToastStack } from "../components/Primitives.tsx";
+import { AutoScrollBox, KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TextInput, ToastStack } from "../components/Primitives.tsx";
 import { computeTwoColumnLayout } from "../paneLayout.ts";
 import { usePaneWidth } from "../paneWidth.tsx";
 
@@ -293,7 +293,7 @@ export function ScheduledTasksSurface(props: {
           borderColor={c().border}
           backgroundColor={c().sidebar}
         >
-          <scrollbox flexGrow={1} width="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }}>
+          <AutoScrollBox flexGrow={1} width="100%">
             <Show
               when={tasks().length > 0}
               fallback={
@@ -336,11 +336,11 @@ export function ScheduledTasksSurface(props: {
                 }}
               </For>
             </Show>
-          </scrollbox>
+          </AutoScrollBox>
         </box>
 
         {/* Task Detail */}
-        <scrollbox flexGrow={1} height="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }} verticalScrollbarOptions={{ visible: true }}>
+        <AutoScrollBox flexGrow={1} height="100%">
           <Show
             when={selectedTask()}
             fallback={
@@ -438,7 +438,7 @@ export function ScheduledTasksSurface(props: {
               </box>
             )}
           </Show>
-        </scrollbox>
+        </AutoScrollBox>
       </box>
 
       <KeyHintsBar

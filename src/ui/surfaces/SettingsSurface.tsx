@@ -49,7 +49,7 @@ import {
 import { formatRelativeTime, toneColor, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { listAvailableThemes, resolveTuiTheme } from "../theme/palette.ts";
 import type { TuiIcons } from "../theme/icons.ts";
-import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TextInput, ToastStack } from "../components/Primitives.tsx";
+import { AutoScrollBox, KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TextInput, ToastStack } from "../components/Primitives.tsx";
 import { formatDisplayPath, truncatePathKeepLeaf } from "../overlays/telescopePreview.ts";
 import {
   computeKeybindingRowLayout,
@@ -1185,12 +1185,7 @@ export function SettingsSurface(props: {
             </Show>
           </box>
 
-          <scrollbox
-            flexGrow={1}
-            width="100%"
-            scrollX={false}
-            horizontalScrollbarOptions={{ visible: false }}
-          >
+          <AutoScrollBox flexGrow={1} width="100%">
             <For each={filteredSections()}>
               {(s) => {
                 const active = () => section() === s.id;
@@ -1215,19 +1210,16 @@ export function SettingsSurface(props: {
                 );
               }}
             </For>
-          </scrollbox>
+          </AutoScrollBox>
         </box>
 
         {/* Right Section Content */}
-        <scrollbox
+        <AutoScrollBox
           ref={(el) => {
             contentScrollRef = el;
           }}
           flexGrow={1}
           height="100%"
-          scrollX={false}
-          horizontalScrollbarOptions={{ visible: false }}
-          verticalScrollbarOptions={{ visible: true }}
           onMouseDown={() => setPaneFocus("content")}
         >
           <box flexDirection="column" padding={1} gap={0}>
@@ -2223,7 +2215,7 @@ export function SettingsSurface(props: {
               </Match>
             </Switch>
           </box>
-        </scrollbox>
+        </AutoScrollBox>
       </box>
 
       <KeyHintsBar

@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
-import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TextInput, ToastStack } from "../components/Primitives.tsx";
+import { AutoScrollBox, KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TextInput, ToastStack } from "../components/Primitives.tsx";
 import { usePaneWidth } from "../paneWidth.tsx";
 
 /**
@@ -253,7 +253,7 @@ export function PreviewSurface(props: { readonly focused?: boolean; readonly sta
         </box>
       </Show>
 
-      <scrollbox flexGrow={1} width="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }} verticalScrollbarOptions={{ visible: true }}>
+      <AutoScrollBox flexGrow={1} width="100%">
         <box flexDirection="column" padding={1} gap={1}>
           <text fg={c().text}>
             <strong>Active Browser Previews</strong>
@@ -343,7 +343,7 @@ export function PreviewSurface(props: { readonly focused?: boolean; readonly sta
             </Show>
           </box>
         </box>
-      </scrollbox>
+      </AutoScrollBox>
 
       <KeyHintsBar
         hints={

@@ -12,7 +12,7 @@ import {
 } from "../../state/secondarySurfaces.ts";
 import { formatRelativeTime, toneColor, truncateText, useT3Ui } from "../context.tsx";
 import { MarkdownView } from "../components/MarkdownView.tsx";
-import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TabStrip, ToastStack } from "../components/Primitives.tsx";
+import { AutoScrollBox, KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TabStrip, ToastStack } from "../components/Primitives.tsx";
 import { computeTwoColumnLayout } from "../paneLayout.ts";
 import { usePaneWidth } from "../paneWidth.tsx";
 
@@ -124,7 +124,7 @@ export function WorkflowsSurface(props: {
           borderColor={c().border}
           backgroundColor={c().sidebar}
         >
-          <scrollbox flexGrow={1} width="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }}>
+          <AutoScrollBox flexGrow={1} width="100%">
             <Show
               when={nodes().length > 0}
               fallback={
@@ -164,11 +164,11 @@ export function WorkflowsSurface(props: {
                 }}
               </For>
             </Show>
-          </scrollbox>
+          </AutoScrollBox>
         </box>
 
         {/* Right Run Detail */}
-        <scrollbox flexGrow={1} height="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }} verticalScrollbarOptions={{ visible: true }}>
+        <AutoScrollBox flexGrow={1} height="100%">
           <Show
             when={selectedNode()}
             fallback={
@@ -267,7 +267,7 @@ export function WorkflowsSurface(props: {
               );
             }}
           </Show>
-        </scrollbox>
+        </AutoScrollBox>
       </box>
 
       <KeyHintsBar

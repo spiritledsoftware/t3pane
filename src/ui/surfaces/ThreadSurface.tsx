@@ -91,6 +91,7 @@ import {
   userInputRequestScopeKey,
 } from "../../state/threadRequests.ts";
 import {
+  AutoScrollBox,
   DiffStatPips,
   HighlightedText,
   QuietAction,
@@ -2347,7 +2348,7 @@ export function ThreadSurface(props: {
 
       {/* Transcript Scroll Area (relative wrapper anchors floating Jump-to-Latest pill cleanly above docks) */}
       <box position="relative" flexGrow={1} width="100%">
-        <scrollbox
+        <AutoScrollBox
           ref={(el) => {
             scrollboxRef = el;
           }}
@@ -2356,9 +2357,7 @@ export function ThreadSurface(props: {
           height="100%"
           stickyScroll={true}
           stickyStart="bottom"
-          scrollX={false}
-          horizontalScrollbarOptions={{ visible: false }}
-          verticalScrollbarOptions={{ visible: true, onChange: syncScrolledAboveBottom }}
+          verticalScrollbarOptions={{ onChange: syncScrolledAboveBottom }}
           contentOptions={{ onSizeChange: syncScrolledAboveBottom }}
           viewportOptions={{ onSizeChange: syncScrolledAboveBottom }}
           onMouseDown={() => {
@@ -3265,7 +3264,7 @@ export function ThreadSurface(props: {
             </Show>
           </Show>
         </box>
-        </scrollbox>
+        </AutoScrollBox>
 
         {/* Floating "Jump to Latest" Pill anchored inside transcript viewport (never overlaps docks or toasts) */}
         <Show when={timelineBlocks().length > 0 && scrolledAboveBottom()}>

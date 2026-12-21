@@ -13,7 +13,7 @@ import {
   useSurfaceKeyContext,
   useT3Ui,
 } from "../context.tsx";
-import { QuietAction, ToastStack } from "../components/Primitives.tsx";
+import { AutoScrollBox, QuietAction, ToastStack } from "../components/Primitives.tsx";
 import { useSubagentReachability } from "../thread/subagentReachability.ts";
 import {
   resolveSubagentEffectiveStatus,
@@ -260,15 +260,12 @@ export function DetailsSurface(props: {
         </text>
       </box>
 
-      <scrollbox
+      <AutoScrollBox
         ref={(el) => {
           scrollRef = el;
         }}
         flexGrow={1}
         width="100%"
-        scrollX={false}
-        horizontalScrollbarOptions={{ visible: false }}
-        verticalScrollbarOptions={{ visible: true }}
       >
         <box flexDirection="column" padding={1} gap={1}>
           {/* 1. Environment */}
@@ -498,7 +495,7 @@ export function DetailsSurface(props: {
             }}
           </Show>
         </box>
-      </scrollbox>
+      </AutoScrollBox>
 
       <Show when={effectiveHeight() >= 12}>
         <box

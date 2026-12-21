@@ -14,7 +14,7 @@ import {
   useT3Ui,
   type ScopedThread,
 } from "../context.tsx";
-import { QuietAction, TextInput, ToastStack, useElapsedClock, useSpinnerFrame } from "../components/Primitives.tsx";
+import { AutoScrollBox, QuietAction, TextInput, ToastStack, useElapsedClock, useSpinnerFrame } from "../components/Primitives.tsx";
 import { usePaneWidth } from "../paneWidth.tsx";
 import {
   buildGroupedSectionItems,
@@ -936,13 +936,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
       </Show>
 
       {/* Thread List Scroll Area */}
-      <scrollbox
-        flexGrow={1}
-        width="100%"
-        scrollX={false}
-        horizontalScrollbarOptions={{ visible: false }}
-        verticalScrollbarOptions={{ visible: true }}
-      >
+      <AutoScrollBox flexGrow={1} width="100%">
         <Show
           when={rows().length > 0}
           fallback={
@@ -1268,7 +1262,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
             }}
           </For>
         </Show>
-      </scrollbox>
+      </AutoScrollBox>
 
       {/* Bottom Utility Navigation Rail (collapses automatically on short compact panes) */}
       <Show when={!shortPane()}>

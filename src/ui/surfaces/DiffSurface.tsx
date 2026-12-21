@@ -9,6 +9,7 @@ import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { resolveFullThreadDiffTurnCount } from "../../state/workspaceSurfaces.ts";
 import { truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import {
+  AutoScrollBox,
   DiffStatPips,
   KeyHintsBar,
   QuietAction,
@@ -836,12 +837,7 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
           borderColor={c().border}
           backgroundColor={c().sidebar}
         >
-          <scrollbox
-            flexGrow={1}
-            width="100%"
-            scrollX={false}
-            horizontalScrollbarOptions={{ visible: false }}
-          >
+          <AutoScrollBox flexGrow={1} width="100%">
             <Show
               when={files().length > 0}
               fallback={
@@ -939,18 +935,15 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
                 }}
               </For>
             </Show>
-          </scrollbox>
+          </AutoScrollBox>
         </box>
 
-        <scrollbox
+        <AutoScrollBox
           ref={(el) => {
             diffScrollRef = el;
           }}
           flexGrow={1}
           height="100%"
-          scrollX={false}
-          horizontalScrollbarOptions={{ visible: false }}
-          verticalScrollbarOptions={{ visible: true }}
         >
           <Show
             when={activeFile()}
@@ -1007,7 +1000,7 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
               </box>
             )}
           </Show>
-        </scrollbox>
+        </AutoScrollBox>
       </box>
 
       <KeyHintsBar
