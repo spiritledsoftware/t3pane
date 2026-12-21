@@ -1,6 +1,6 @@
-import type { MarkdownInlineContext, MarkdownInlineSpan } from "@opentui/core";
+import type { CliRenderer, MarkdownInlineContext, MarkdownInlineSpan } from "@opentui/core";
 import { useRenderer, type MarkdownProps } from "@opentui/solid";
-import { createEffect, createSignal, onCleanup, splitProps } from "solid-js";
+import { createSignal, onCleanup, splitProps } from "solid-js";
 import { useT3Ui } from "../context.tsx";
 
 export type MarkdownViewProps = Omit<MarkdownProps, "syntaxStyle"> & {
@@ -8,6 +8,46 @@ export type MarkdownViewProps = Omit<MarkdownProps, "syntaxStyle"> & {
 };
 
 const FILE_LINK_HOOK_FILTER = ["file://"] as const;
+
+interface RendererCapabilitySubscription {
+  readonly subscribers: Set<(hyperlinks: boolean) => void>;
+  readonly onCapabilities: (caps: { readonly hyperlinks?: boolean } | undefined) => void;
+}
+
+const rendererCapabilitySubscriptions = new WeakMap<
+  CliRenderer,
+  RendererCapabilitySubscription
+>();
+
+function subscribeRendererHyperlinks(
+  renderer: CliRenderer,
+  notify: (hyperlinks: boolean) => void,
+): () => void {
+  let entry = rendererCapabilitySubscriptions.get(renderer);
+  if (!entry) {
+    const subscribers = new Set<(hyperlinks: boolean) => void>();
+    const onCapabilities = (caps: { readonly hyperlinks?: boolean } | undefined) => {
+      const supported = caps?.hyperlinks === true;
+      for (const subscriber of subscribers) {
+        subscriber(supported);
+      }
+    };
+    entry = { subscribers, onCapabilities };
+    rendererCapabilitySubscriptions.set(renderer, entry);
+    renderer.on("capabilities", onCapabilities);
+  }
+  entry.subscribers.add(notify);
+
+  return () => {
+    const current = rendererCapabilitySubscriptions.get(renderer);
+    if (!current) return;
+    current.subscribers.delete(notify);
+    if (current.subscribers.size === 0) {
+      renderer.off("capabilities", current.onCapabilities);
+      rendererCapabilitySubscriptions.delete(renderer);
+    }
+  };
+}
 
 /**
  * Strips the verbose ` (file:///...)` suffix OpenTUI appends to concealed
@@ -72,17 +112,7 @@ export function MarkdownView(props: MarkdownViewProps) {
   const [supportsHyperlinks, setSupportsHyperlinks] = createSignal(
     renderer.capabilities?.hyperlinks === true,
   );
-
-  createEffect(() => {
-    const onCapabilities = (caps: { readonly hyperlinks?: boolean } | undefined) => {
-      setSupportsHyperlinks(caps?.hyperlinks === true);
-    };
-    renderer.on("capabilities", onCapabilities);
-    setSupportsHyperlinks(renderer.capabilities?.hyperlinks === true);
-    onCleanup(() => {
-      renderer.off("capabilities", onCapabilities);
-    });
-  });
+  onCleanup(subscribeRendererHyperlinks(renderer, setSupportsHyperlinks));
 
   const effectiveConceal = () => local.conceal ?? true;
   const useFileLinkHook = () =>

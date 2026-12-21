@@ -11,7 +11,7 @@ import {
   type MarkdownRenderable,
 } from "@opentui/core";
 import { render, testRender, useRenderer } from "@opentui/solid";
-import { createMemo, createSignal } from "solid-js";
+import { For, Show, createMemo, createSignal } from "solid-js";
 import { MarkdownView, type MarkdownViewProps } from "../src/ui/components/MarkdownView.tsx";
 import { T3UiContext, type T3UiContextValue } from "../src/ui/context.tsx";
 import {
@@ -397,6 +397,82 @@ describe("MarkdownView", () => {
       );
     } finally {
       await harness.dispose();
+    }
+  });
+
+  test("multiplexes capabilities listeners across 15 mounted instances without MaxListenersExceededWarning and detaches on unmount", async () => {
+    const warnings: Error[] = [];
+    const onWarning = (warning: Error) => {
+      warnings.push(warning);
+    };
+    process.on("warning", onWarning);
+
+    const [mounted, setMounted] = createSignal(true);
+    const refs: MarkdownRenderable[] = [];
+    const items = Array.from({ length: 15 }, (_, idx) => idx);
+    let baselineListeners = 0;
+
+    const setup = await testRender(
+      () => {
+        const renderer = useRenderer();
+        baselineListeners = renderer.listenerCount("capabilities");
+        if (renderer.capabilities) {
+          (renderer.capabilities as unknown as Record<string, unknown>).hyperlinks = false;
+        }
+        const [theme] = createSignal(darkTheme);
+        const syntaxStyle = createMemo(() => buildSyntaxStyleForRenderer(renderer, theme()));
+        return (
+          <T3UiContext.Provider value={{ theme, syntaxStyle } as T3UiContextValue}>
+            <Show when={mounted()}>
+              <box flexDirection="column">
+                <For each={items}>
+                  {(idx) => (
+                    <MarkdownView
+                      content={`Item ${idx} [file${idx}.ts](file:///tmp/file${idx}.ts)`}
+                      ref={(el) => {
+                        refs[idx] = el;
+                      }}
+                    />
+                  )}
+                </For>
+              </box>
+            </Show>
+          </T3UiContext.Provider>
+        );
+      },
+      { width: 76, height: 30 },
+    );
+
+    try {
+      await setup.renderOnce();
+
+      expect(refs).toHaveLength(15);
+      // 1 shared listener from MarkdownView + at most 1 shared listener from OpenTUI MarkdownRenderable
+      expect(setup.renderer.listenerCount("capabilities")).toBeLessThanOrEqual(
+        baselineListeners + 2,
+      );
+      expect(warnings.filter((w) => w.name === "MaxListenersExceededWarning")).toHaveLength(0);
+      for (const ref of refs) {
+        expect(ref.inlineHook).toBeDefined();
+      }
+
+      // Reactive capability upgrade updates all 15 instances
+      if (setup.renderer.capabilities) {
+        (setup.renderer.capabilities as unknown as Record<string, unknown>).hyperlinks = true;
+        setup.renderer.emit("capabilities", setup.renderer.capabilities);
+      }
+      await setup.renderOnce();
+      for (const ref of refs) {
+        expect(ref.inlineHook).toBeUndefined();
+      }
+
+      // Unmounting all MarkdownView instances detaches the shared capabilities listener cleanly
+      setMounted(false);
+      await setup.renderOnce();
+      expect(setup.renderer.listenerCount("capabilities")).toBe(baselineListeners);
+    } finally {
+      process.off("warning", onWarning);
+      await setup.dispose();
     }
   });
 });
