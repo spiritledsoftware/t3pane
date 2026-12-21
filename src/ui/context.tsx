@@ -278,7 +278,7 @@ export interface T3UiContextValue extends SurfaceManagerContext {
   ) => () => void;
 }
 
-const T3UiContext = createContext<T3UiContextValue>();
+export const T3UiContext = createContext<T3UiContextValue>();
 
 export function useT3Ui(): T3UiContextValue {
   const ctx = useContext(T3UiContext);

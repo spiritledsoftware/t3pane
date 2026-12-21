@@ -87,6 +87,7 @@ import {
   QuietAction,
   RailBlock,
   ShimmerText,
+  TextInput,
   ToastStack,
   useElapsedClock,
   useSpinnerFrame,
@@ -2082,13 +2083,11 @@ export function ThreadSurface(props: {
         >
           <box flexDirection="row" gap={1} flexGrow={1}>
             <text fg={c().accent}>{`${ui.icons().search}`}</text>
-            <input
+            <TextInput
               focused={true}
               value={ui.appState.threadFindQuery() ?? ""}
               onInput={(v) => ui.appState.setThreadFindQuery(v)}
               width={Math.min(40, Math.max(16, paneWidth() - 22))}
-              textColor={c().text}
-              backgroundColor={c().surfaceRaised}
             />
           </box>
           <text fg={c().textMuted} flexShrink={0}>
@@ -2825,13 +2824,12 @@ export function ThreadSurface(props: {
                         >
                           <box flexDirection="row" gap={2} alignItems="center">
                             <text fg={c().text}>Value</text>
-                            <input
+                            <TextInput
                               value={secretInputText()}
                               onInput={(v) => setSecretInputText(v)}
                               placeholder="Enter secret…"
                               width={32}
                               textColor={revealSecret() ? c().text : c().warning}
-                              backgroundColor={c().surfaceRaised}
                             />
                             <QuietAction
                               label={

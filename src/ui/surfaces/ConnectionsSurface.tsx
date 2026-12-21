@@ -8,7 +8,7 @@ import {
   derivePeerLinkPresentation,
 } from "../../state/secondarySurfaces.ts";
 import { toneColor, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
-import { KeyHintsBar, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
+import { KeyHintsBar, SurfaceHeader, TextInput, ToastStack } from "../components/Primitives.tsx";
 
 type ConnectionsTab = "environments" | "peers" | "access";
 
@@ -324,25 +324,23 @@ export function ConnectionsSurface(props: {
           </text>
           <box flexDirection="row" gap={1}>
             <text fg={pairField() === "url" ? c().accent : c().textMuted}>URL: </text>
-            <input
+            <TextInput
               focused={pairField() === "url"}
               value={pairUrl()}
               onInput={(v) => setPairUrl(v)}
               placeholder="https://my-host.ts.net:3773"
               width="100%"
-              textColor={c().text}
               backgroundColor={c().surface}
             />
           </box>
           <box flexDirection="row" gap={1}>
             <text fg={pairField() === "code" ? c().accent : c().textMuted}>Code:</text>
-            <input
+            <TextInput
               focused={pairField() === "code"}
               value={pairCode()}
               onInput={(v) => setPairCode(v)}
               placeholder="Paste pairing token from `t3 pair`"
               width="100%"
-              textColor={c().text}
               backgroundColor={c().surface}
             />
           </box>

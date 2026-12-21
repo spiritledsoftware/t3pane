@@ -28,7 +28,7 @@ import {
 } from "../../state/pullRequestsSurface.ts";
 import { clampSelectionIndex } from "../../state/secondarySurfaces.ts";
 import { formatRelativeTime, toneColor, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
-import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TabStrip, ToastStack } from "../components/Primitives.tsx";
+import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TabStrip, TextInput, ToastStack } from "../components/Primitives.tsx";
 import {
   lineToPullRequestReviewPosition,
   parseUnifiedPatch,
@@ -765,13 +765,11 @@ export function PullRequestsSurface(props: {
             </text>
           }
         >
-          <input
+          <TextInput
             focused={true}
             value={search()}
             onInput={(v) => setSearch(v)}
             width="100%"
-            textColor={c().text}
-            backgroundColor={c().surfaceRaised}
           />
         </Show>
       </box>
@@ -958,13 +956,12 @@ export function PullRequestsSurface(props: {
                     <text fg={c().accent} flexShrink={0}>
                       PR Comment:
                     </text>
-                    <input
+                    <TextInput
                       focused={true}
                       value={commentBody()}
                       onInput={(v) => setCommentBody(v)}
                       placeholder="Write comment (Enter to post, Esc to cancel)…"
                       width="100%"
-                      textColor={c().text}
                       backgroundColor={c().surface}
                     />
                   </box>
@@ -983,13 +980,12 @@ export function PullRequestsSurface(props: {
                     <text fg={c().accent} flexShrink={0}>
                       {`Inline (${activeDiffFile()?.path}:${activeDiffLine()?.newLine ?? activeDiffLine()?.oldLine ?? "?"}):`}
                     </text>
-                    <input
+                    <TextInput
                       focused={true}
                       value={inlineDraftBody()}
                       onInput={(v) => setInlineDraftBody(v)}
                       placeholder="Draft inline review comment (Enter queues, Esc cancels)…"
                       width="100%"
-                      textColor={c().text}
                       backgroundColor={c().surface}
                     />
                   </box>
@@ -1022,13 +1018,12 @@ export function PullRequestsSurface(props: {
                       </For>
                       <text fg={c().textMuted}>{`${draftComments().length} inline draft(s)`}</text>
                     </box>
-                    <input
+                    <TextInput
                       focused={true}
                       value={reviewSummary()}
                       onInput={(v) => setReviewSummary(v)}
                       placeholder="Optional review summary body…"
                       width="100%"
-                      textColor={c().text}
                       backgroundColor={c().surface}
                     />
                   </box>
@@ -1047,13 +1042,12 @@ export function PullRequestsSurface(props: {
                     <text fg={c().accent} flexShrink={0}>
                       Reply:
                     </text>
-                    <input
+                    <TextInput
                       focused={true}
                       value={replyBody()}
                       onInput={(v) => setReplyBody(v)}
                       placeholder="Reply to review thread (Enter to post, Esc to cancel)…"
                       width="100%"
-                      textColor={c().text}
                       backgroundColor={c().surface}
                     />
                   </box>
