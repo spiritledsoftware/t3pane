@@ -76,9 +76,13 @@ import {
   resolveWorktreeStartFromOrigin,
   type DraftThreadOptions,
 } from "../state/newThreadDefaults.ts";
-import { filterListedThreads, stepListedThread } from "../state/threadVisibility.ts";
 import {
-  matchProjectForDirectory,
+  filterListedThreads,
+  resolveListedAncestorRef,
+  stepListedThread,
+} from "../state/threadVisibility.ts";
+import {
+  resolveInitialWorkspaceProjectScope,
   resolveProjectSwitchAction,
 } from "../state/projectScope.ts";
 import {
@@ -86,6 +90,7 @@ import {
   partitionPresentedSidebarThreads,
   presentSidebarThreads,
   resolveArchiveActionState,
+  resolveNextThreadAfterArchive,
   resolveNextSnoozeWakeAtFromPresented,
   resolveSnoozeActionState,
   resolveThreadPullRequestSummary,
@@ -268,7 +273,13 @@ export interface T3UiContextValue extends SurfaceManagerContext {
     toastLabel: string,
   ) => boolean;
   readonly unsnoozeThread: (presented: EnvironmentThreadShell) => void;
-  readonly archiveThread: (presented: EnvironmentThreadShell) => boolean;
+  readonly archiveThread: (
+    presented: EnvironmentThreadShell,
+    options?: {
+      readonly candidates?: ReadonlyArray<ScopedThreadRef>;
+      readonly onAdvance?: (nextTarget: ScopedThreadRef | null) => void;
+    },
+  ) => boolean;
   readonly activeThreadShell: Accessor<ScopedThread | null>;
   readonly selectedProject: Accessor<ScopedProject | null>;
   readonly activeProject: Accessor<ScopedProject | null>;
@@ -380,11 +391,10 @@ export const T3UiProvider: ParentComponent<{
   const isPrimaryStatusOwner = props.surface.primary && hasProgramStatus;
   const hasShellSnapshotStatusAtom = runtime.atoms.allShellSnapshotStatusesAtom != null;
 
-  const shellSnapshotsByEnv = useDynamicAtom<ReadonlyMap<EnvironmentId, OrchestrationV2ShellSnapshot>>(
-    runtime.registry,
-    () => runtime.atoms.allShellSnapshotsAtom ?? null,
-    new Map(),
-  );
+  const shellSnapshotsByEnv: Accessor<ReadonlyMap<EnvironmentId, OrchestrationV2ShellSnapshot>> =
+    runtime.atoms.allShellSnapshotsAtom
+      ? useAtom(runtime.registry, runtime.atoms.allShellSnapshotsAtom)
+      : () => new Map();
 
   const shellSnapshotStatusesByEnv = useDynamicAtom<
     ReadonlyMap<EnvironmentId, EnvironmentShellState["status"]>
@@ -504,12 +514,15 @@ export const T3UiProvider: ParentComponent<{
       nowMs: snoozeWakeClock(),
     });
 
-  const listedThreads = createMemo<ReadonlyArray<ScopedThread>>(() =>
-    partitionPresentedSidebarThreads(scopedPresentedListedThreads(), {
+  const listedThreads = createMemo<ReadonlyArray<ScopedThread>>(() => {
+    if (appState.pendingLaunchCwd() !== null && appState.selectedProjectRef() === null) {
+      return [];
+    }
+    return partitionPresentedSidebarThreads(scopedPresentedListedThreads(), {
       nowMs: snoozeWakeClock(),
       boringSidebar: appState.preferences().boringSidebar,
-    }).ordered.map((entry) => entry.item),
-  );
+    }).ordered.map((entry) => entry.item);
+  });
 
   const snoozeThread = (
     presented: EnvironmentThreadShell,
@@ -541,17 +554,73 @@ export const T3UiProvider: ParentComponent<{
     appState.pushToast("Thread woken", "info");
   };
 
-  const archiveThread = (presented: EnvironmentThreadShell): boolean => {
+  // Prune pending-archive keys once the archived thread disappears from allThreads()
+  createEffect(() => {
+    const pending = appState.archivingThreadKeys();
+    if (pending.size === 0) return;
+    const liveKeys = new Set(
+      allThreads().map((t) => threadKey({ environmentId: t.environmentId, threadId: t.thread.id })),
+    );
+    for (const key of pending) {
+      if (!liveKeys.has(key)) {
+        appState.clearThreadArchiving(key);
+      }
+    }
+  });
+
+  const archiveThread = (
+    presented: EnvironmentThreadShell,
+    options?: {
+      readonly candidates?: ReadonlyArray<ScopedThreadRef>;
+      readonly onAdvance?: (nextTarget: ScopedThreadRef | null) => void;
+    },
+  ): boolean => {
     const state = resolveArchiveActionState(presented);
     if (!state.canArchive) {
       appState.pushToast(state.blockedReason, "warning");
       return false;
     }
+    const archivedRef: ScopedThreadRef = {
+      environmentId: presented.environmentId,
+      threadId: presented.id,
+    };
+    const archivedKey = threadKey(archivedRef);
+    const ordered =
+      options?.candidates ??
+      listedThreads().map((t) => ({ environmentId: t.environmentId, threadId: t.thread.id }));
+    const nextTarget = resolveNextThreadAfterArchive(ordered, archivedRef);
+
+    const active = appState.activeThread();
+    const activeListed = active ? resolveListedAncestorRef(active, allThreads()) : null;
+    const isArchivingActive =
+      (active !== null &&
+        active.environmentId === archivedRef.environmentId &&
+        active.threadId === archivedRef.threadId) ||
+      (activeListed !== null &&
+        activeListed.environmentId === archivedRef.environmentId &&
+        activeListed.threadId === archivedRef.threadId);
+
+    appState.markThreadArchiving(archivedKey);
     void runAtomCommand(runtime.registry, runtime.atoms.threadCommands.archive, {
       environmentId: presented.environmentId,
       input: { threadId: presented.id },
+    }).then((res) => {
+      if (res._tag === "Failure") {
+        appState.clearThreadArchiving(archivedKey);
+      }
     });
-    appState.pushToast("Archived thread", "info");
+
+    if (isArchivingActive) {
+      if (nextTarget) {
+        appState.selectThread(nextTarget.environmentId, nextTarget.threadId, false);
+      } else {
+        appState.setActiveThread(null);
+      }
+      appState.pushToast(nextTarget ? "Archived & advanced" : "Archived thread", "info");
+    } else {
+      appState.pushToast("Archived thread", "info");
+    }
+    options?.onAdvance?.(nextTarget);
     return true;
   };
 
@@ -573,62 +642,66 @@ export const T3UiProvider: ParentComponent<{
     }
   });
 
-  // 2. One-time launch/reattach working-directory project auto-filter
-  createEffect(() => {
+  const applyPendingLaunchCwdScope = () => {
     const pendingCwd = appState.pendingLaunchCwd();
     if (!pendingCwd) return;
 
     const preferredEnv = launchPreferredEnvId();
     const snaps = shellSnapshotsByEnv();
-    const envIds = environmentIds();
-    const primaryLoaded = preferredEnv !== null && snaps.has(preferredEnv);
-    if (!primaryLoaded) return;
+    const resolution = resolveInitialWorkspaceProjectScope({
+      pendingLaunchCwd: pendingCwd,
+      environmentIds: environmentIds(),
+      preferredEnvironmentId: preferredEnv,
+      loadedEnvironmentIds: new Set(snaps.keys()),
+      projects: allProjects(),
+      threads: allThreads(),
+    });
 
-    const allEnvsLoaded = envIds.length > 0 && envIds.every((eid) => snaps.has(eid));
-    const projects = allProjects();
-    if (projects.length > 0) {
-      const match = matchProjectForDirectory({
-        cwd: pendingCwd,
-        projects,
-        threads: allThreads(),
-        preferredEnvironmentId: preferredEnv,
-      });
-      if (match) {
-        const hadSelection = Boolean(appState.activeThread() || appState.activeDraft());
-        appState.clearPendingLaunchCwd();
-        if (hadSelection) {
-          untrack(() =>
-            switchProject(
-              { environmentId: match.environmentId, projectId: match.projectId },
-              { silent: false },
-            ),
-          );
-        } else {
-          batch(() => {
-            appState.setSelectedProjectRef({
-              environmentId: match.environmentId,
-              projectId: match.projectId,
-            });
-            const envFilter = appState.selectedEnvFilter();
-            if (envFilter && envFilter !== match.environmentId) {
-              appState.setSelectedEnvFilter(null);
-            }
-            appState.setActiveEnvironmentId(match.environmentId);
-          });
-        }
-        return;
-      }
-    }
+    if (resolution.status === "wait") return;
 
-    if (allEnvsLoaded) {
+    if (resolution.status === "no-match") {
       appState.clearPendingLaunchCwd();
+      return;
     }
-  });
 
-  // 3. Initial thread / empty filtered-project draft auto-selection
-  createEffect(() => {
+    const { match } = resolution;
+    const hadSelection = Boolean(appState.activeThread() || appState.activeDraft());
+    appState.clearPendingLaunchCwd();
+    if (hadSelection) {
+      untrack(() =>
+        switchProject(
+          { environmentId: match.environmentId, projectId: match.projectId },
+          { silent: false },
+        ),
+      );
+    } else {
+      batch(() => {
+        appState.setSelectedProjectRef({
+          environmentId: match.environmentId,
+          projectId: match.projectId,
+        });
+        const envFilter = appState.selectedEnvFilter();
+        if (envFilter && envFilter !== match.environmentId) {
+          appState.setSelectedEnvFilter(null);
+        }
+        appState.setActiveEnvironmentId(match.environmentId);
+      });
+    }
+  };
+
+  const applyInitialThreadSelection = () => {
     if (appState.activeThread() || appState.activeDraft()) return;
-    const candidates = listedThreads();
+    // Wait until launchCwd project scoping has resolved so we never briefly select
+    // an unrelated thread from All Projects or a secondary environment.
+    if (appState.pendingLaunchCwd() !== null) return;
+
+    const archiving = appState.archivingThreadKeys();
+    const candidates =
+      archiving.size === 0
+        ? listedThreads()
+        : listedThreads().filter(
+            (t) => !archiving.has(threadKey({ environmentId: t.environmentId, threadId: t.thread.id })),
+          );
     const firstActive = candidates.find((t) => !isThreadSettled(t.thread)) ?? candidates[0];
     if (firstActive) {
       appState.selectThread(firstActive.environmentId, firstActive.thread.id, false);
@@ -640,6 +713,16 @@ export const T3UiProvider: ParentComponent<{
         startNewDraftForProject(filteredProj.environmentId, filteredProj.project.id),
       );
     }
+  };
+
+  // 2. One-time launch/reattach working-directory project auto-filter
+  createEffect(() => {
+    applyPendingLaunchCwdScope();
+  });
+
+  // 3. Initial thread / empty filtered-project draft auto-selection
+  createEffect(() => {
+    applyInitialThreadSelection();
   });
 
   const activeThreadShell = createMemo<ScopedThread | null>(() => {
@@ -1963,6 +2046,9 @@ export const T3UiProvider: ParentComponent<{
       case "sidebar.toggle":
         await surfaceManager.openSurface("sidebar");
         return;
+      case "sidebar.focus":
+        await surfaceManager.openSurface("sidebar", { noToggle: true });
+        return;
       case "workspace.focusNext":
         await surfaceManager.focusNextSurface(1);
         return;
@@ -2832,6 +2918,13 @@ export const T3UiProvider: ParentComponent<{
     evaluateWhenContext,
     registerSurfaceKeyContext,
   };
+
+  // Apply launchCwd project scope and initial thread selection synchronously before
+  // first child render when snapshots are already present (e.g. warm daemon in native split mode).
+  untrack(() => {
+    applyPendingLaunchCwdScope();
+    applyInitialThreadSelection();
+  });
 
   return <T3UiContext.Provider value={value}>{props.children}</T3UiContext.Provider>;
 };

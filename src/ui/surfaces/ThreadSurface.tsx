@@ -2030,8 +2030,15 @@ export function ThreadSurface(props: {
   const isStreamingActive = () => isLiveRunning() || hasActiveTimelineWork();
   const jumpPillColor = () => (isStreamingActive() ? ui.theme().semantic.info : c().accent);
 
+  const isModeBadgeFocused = () => {
+    if (!props.standalone) return isFocused();
+    if (!ui.surfaceManager.isNativeSplitMode) return true;
+    const focusedId = ui.appState.focusedSurfaceId();
+    return focusedId === null || focusedId === ui.surface.id;
+  };
   const modePill = createMemo(() =>
     resolveThreadModePill({
+      focused: isModeBadgeFocused(),
       hasLiveApproval: hasPendingApproval(),
       hasResumableUserInput: hasResumableUserInput(),
       composerFocused: composerFocused(),
@@ -2039,8 +2046,12 @@ export function ThreadSurface(props: {
     }),
   );
   const modePillLabel = () => modePill().label;
-  const modePillBg = () => toneColor(ui.theme(), modePill().tone);
-  const modePillFg = () => c().accentSurfaceForeground;
+  const modePillBg = () => {
+    const tone = modePill().tone;
+    return tone === "unfocused" ? c().surfaceRaised : toneColor(ui.theme(), tone);
+  };
+  const modePillFg = () =>
+    modePill().tone === "unfocused" ? c().textMuted : c().accentSurfaceForeground;
 
   const envLabel = () => {
     const id = threadRef()?.environmentId ?? ui.primaryEnvId();

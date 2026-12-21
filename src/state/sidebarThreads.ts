@@ -6,6 +6,7 @@ import {
 } from "@t3tools/client-runtime/state/models";
 import {
   adjacentGroupMembers,
+  threadGroupCollapsed,
   toggleThreadGroupCollapse,
 } from "@t3tools/client-runtime/state/thread-groups";
 import {
@@ -28,6 +29,7 @@ import {
 import type {
   EnvironmentId,
   OrchestrationV2ThreadShell,
+  ScopedThreadRef,
   ThreadPullRequestLink,
 } from "@t3tools/contracts";
 import {
@@ -402,4 +404,217 @@ export function resolveSidebarRowTimeDescriptor(
     kind: "relative",
     timestampIso: resolveThreadActivityTimestamp(presented),
   };
+}
+
+export type GroupedSectionItem<T extends SidebarThreadEntry> =
+  | {
+      readonly kind: "group";
+      readonly id: string;
+      readonly groupId: string;
+      readonly name: string;
+      readonly count: number;
+      readonly expanded: boolean;
+    }
+  | {
+      readonly kind: "separator";
+      readonly id: string;
+      readonly label: string;
+    }
+  | {
+      readonly kind: "thread";
+      readonly entry: PresentedSidebarThread<T>;
+      readonly indent: 0 | 1;
+    };
+
+/**
+ * Build grouped section rows for a sidebar shelf, inserting a visual separator
+ * whenever ungrouped threads immediately follow a thread group (including across
+ * a preceding Pinned shelf that ended with a group) so group membership is unambiguous.
+ */
+export function buildGroupedSectionItems<T extends SidebarThreadEntry>(
+  section: ThreadListSection,
+  entries: ReadonlyArray<PresentedSidebarThread<T>>,
+  collapsedGroups: ReadonlySet<string>,
+  options?: { readonly precededByGroup?: boolean },
+): GroupedSectionItem<T>[] {
+  const out: GroupedSectionItem<T>[] = [];
+  let prevWasGroup = options?.precededByGroup === true;
+  let i = 0;
+
+  while (i < entries.length) {
+    const entry = entries[i]!;
+    const group = entry.item.thread.group;
+    if (!group) {
+      if (prevWasGroup) {
+        out.push({
+          kind: "separator",
+          id: `sep:${section}:ungrouped:${i}`,
+          label: section === "active" ? "Threads" : "Ungrouped",
+        });
+        prevWasGroup = false;
+      }
+      out.push({
+        kind: "thread",
+        entry,
+        indent: 0,
+      });
+      i += 1;
+      continue;
+    }
+
+    let end = i + 1;
+    while (end < entries.length && entries[end]!.item.thread.group?.id === group.id) {
+      end += 1;
+    }
+    const members = entries.slice(i, end);
+    const expanded = !threadGroupCollapsed(section, group.id, collapsedGroups);
+    out.push({
+      kind: "group",
+      id: `grp:${section}:${group.id}`,
+      groupId: group.id,
+      name: group.name,
+      count: members.length,
+      expanded,
+    });
+    if (expanded) {
+      for (const member of members) {
+        out.push({
+          kind: "thread",
+          entry: member,
+          indent: 1,
+        });
+      }
+    }
+    prevWasGroup = true;
+    i = end;
+  }
+
+  return out;
+}
+
+export function isSelectableSidebarRow(row: { readonly kind: string } | undefined): boolean {
+  return row !== undefined && row.kind !== "separator";
+}
+
+export function findFirstSelectableRowIndex(
+  rows: ReadonlyArray<{ readonly kind: string }>,
+): number {
+  const idx = rows.findIndex((r) => isSelectableSidebarRow(r));
+  return idx >= 0 ? idx : 0;
+}
+
+export function findLastSelectableRowIndex(
+  rows: ReadonlyArray<{ readonly kind: string }>,
+): number {
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    if (isSelectableSidebarRow(rows[i])) return i;
+  }
+  return 0;
+}
+
+/**
+ * Step the Sidebar cursor by `delta` (+1 or -1), skipping non-interactive
+ * separator rows.
+ */
+export function stepSelectableRowIndex(
+  rows: ReadonlyArray<{ readonly kind: string }>,
+  currentIndex: number,
+  delta: 1 | -1,
+): number {
+  if (rows.length === 0) return 0;
+  let next = currentIndex + delta;
+  while (next >= 0 && next < rows.length) {
+    if (isSelectableSidebarRow(rows[next])) return next;
+    next += delta;
+  }
+  return Math.max(0, Math.min(rows.length - 1, currentIndex));
+}
+
+/**
+ * Resolve the next thread to select after archiving `archived`: prefers the next
+ * thread after it in `orderedThreads`, falls back to the immediately preceding
+ * thread when archiving the last entry, or returns `null` if no others remain.
+ */
+export function resolveNextThreadAfterArchive(
+  orderedThreads: ReadonlyArray<ScopedThreadRef>,
+  archived: ScopedThreadRef,
+): ScopedThreadRef | null {
+  const idx = orderedThreads.findIndex(
+    (t) => t.environmentId === archived.environmentId && t.threadId === archived.threadId,
+  );
+  if (idx < 0) return orderedThreads[0] ?? null;
+  return orderedThreads[idx + 1] ?? orderedThreads[idx - 1] ?? null;
+}
+
+export type SidebarUtilityBarMode = "icon-and-label" | "label-only" | "icons-only";
+
+export interface SidebarUtilityBarItem {
+  readonly icon: string;
+  readonly label: string;
+}
+
+/**
+ * Measure total display cells required to render `texts` in a single horizontal row
+ * with at least `minGap` cells between every adjacent pair.
+ */
+export function measureUtilityBarRowWidth(
+  texts: ReadonlyArray<string>,
+  minGap = 1,
+): number {
+  if (texts.length === 0) return 0;
+  let total = 0;
+  for (const text of texts) {
+    total += Bun.stringWidth(text);
+  }
+  return total + minGap * (texts.length - 1);
+}
+
+/**
+ * Choose the Sidebar bottom utility bar presentation given outer `width`, `standalone`
+ * status, and the actual icon+label items (accounting for wide Unicode glyphs like `⚡`).
+ * Always reserves 1ch left + 1ch right horizontal padding plus >= 1 cell gap between
+ * every adjacent pair so items never collide or touch the vertical border.
+ */
+export function resolveSidebarUtilityBarMode(
+  width: number,
+  standalone: boolean,
+  items: ReadonlyArray<SidebarUtilityBarItem>,
+): SidebarUtilityBarMode {
+  const borderCells = standalone ? 0 : 1;
+  const horizontalPadding = 2; // 1ch left + 1ch right
+  const innerWidth = width - borderCells - horizontalPadding;
+
+  const iconAndLabelWidth = measureUtilityBarRowWidth(
+    items.map((item) => `${item.icon} ${item.label}`),
+    1,
+  );
+  if (innerWidth >= iconAndLabelWidth) {
+    return "icon-and-label";
+  }
+
+  // On narrow sidebars (< 28ch), use crisp icon-only rail; at wide widths (e.g. 30ch)
+  // where icon+label would jam items together, render clean text-only labels with generous gaps.
+  const labelOnlyWidth = measureUtilityBarRowWidth(
+    items.map((item) => item.label),
+    1,
+  );
+  if (width >= 28 && innerWidth >= labelOnlyWidth) {
+    return "label-only";
+  }
+
+  return "icons-only";
+}
+
+export function formatSidebarUtilityBarItem(
+  item: SidebarUtilityBarItem,
+  mode: SidebarUtilityBarMode,
+): string {
+  switch (mode) {
+    case "icon-and-label":
+      return `${item.icon} ${item.label}`;
+    case "label-only":
+      return item.label;
+    case "icons-only":
+      return item.icon;
+  }
 }

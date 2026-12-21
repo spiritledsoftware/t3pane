@@ -111,3 +111,37 @@ export function resolveIssueIdentity(
   if (!issue) return null;
   return `${issue.projectId}:${issue.tracker}:${issue.scope}:${issue.key}`;
 }
+
+// ---------------------------------------------------------------------------
+// Single-pane sidebar focus / toggle routing
+// ---------------------------------------------------------------------------
+
+export interface SinglePaneSidebarState {
+  readonly sidebarVisible: boolean;
+  readonly focusedRegion: "sidebar" | "main" | "right";
+  readonly rightPanelMaximized: boolean;
+}
+
+/**
+ * Pure routing helper for toggling or focusing the Sidebar in single-pane mode:
+ * - Opening a hidden (or maximized-right-obscured) Sidebar immediately focuses it.
+ * - Toggling a visible Sidebar hides it and returns focus to `main` if Sidebar was focused.
+ * - Focusing the Sidebar guarantees it is visible and focused.
+ */
+export function resolveSinglePaneSidebarAction(
+  state: SinglePaneSidebarState,
+  action: "toggle" | "focus",
+): SinglePaneSidebarState {
+  if (action === "focus" || !state.sidebarVisible || state.rightPanelMaximized) {
+    return {
+      sidebarVisible: true,
+      focusedRegion: "sidebar",
+      rightPanelMaximized: false,
+    };
+  }
+  return {
+    sidebarVisible: false,
+    focusedRegion: state.focusedRegion === "sidebar" ? "main" : state.focusedRegion,
+    rightPanelMaximized: false,
+  };
+}

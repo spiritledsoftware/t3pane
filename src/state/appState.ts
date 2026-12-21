@@ -34,6 +34,7 @@ import {
   type KeybindingDiagnostic,
   type RawUserKeybindingRule,
 } from "./keybindings.ts";
+import { cycleEnvironmentFilterScope } from "./projectScope.ts";
 
 export type SurfaceKind =
   | "single-shell"
@@ -379,7 +380,15 @@ export function createAppState(options?: CreateAppStateOptions) {
 
   // Sidebar filtering & search
   const [sidebarSearch, setSidebarSearch] = createSignal("");
-  const [selectedProjectRef, setSelectedProjectRef] = createSignal<ScopedProjectRef | null>(null);
+  const [selectedProjectRef, setSelectedProjectRefRaw] = createSignal<ScopedProjectRef | null>(null);
+  const [savedProjectRefForEnvCycle, setSavedProjectRefForEnvCycle] =
+    createSignal<ScopedProjectRef | null>(null);
+  const setSelectedProjectRef = (next: ScopedProjectRef | null) => {
+    batch(() => {
+      setSelectedProjectRefRaw(next);
+      setSavedProjectRefForEnvCycle(null);
+    });
+  };
   const selectedProjectId = () => selectedProjectRef()?.projectId ?? null;
   const setSelectedProjectId = (projectId: ProjectId | null) => {
     if (projectId === null) {
@@ -393,6 +402,24 @@ export function createAppState(options?: CreateAppStateOptions) {
     }
   };
   const [selectedEnvFilter, setSelectedEnvFilter] = createSignal<EnvironmentId | null>(null);
+  const cycleEnvironmentFilter = (
+    environmentIds: ReadonlyArray<EnvironmentId>,
+  ): EnvironmentId | null => {
+    const next = cycleEnvironmentFilterScope(
+      {
+        selectedEnvFilter: selectedEnvFilter(),
+        selectedProjectRef: selectedProjectRef(),
+        savedProjectRef: savedProjectRefForEnvCycle(),
+      },
+      environmentIds,
+    );
+    batch(() => {
+      setSelectedEnvFilter(next.selectedEnvFilter);
+      setSelectedProjectRefRaw(next.selectedProjectRef);
+      setSavedProjectRefForEnvCycle(next.savedProjectRef);
+    });
+    return next.selectedEnvFilter;
+  };
   const [pendingLaunchCwd, setPendingLaunchCwd] = createSignal<string | null>(
     options?.launchCwd?.trim() ? options.launchCwd.trim() : null,
   );
@@ -402,6 +429,25 @@ export function createAppState(options?: CreateAppStateOptions) {
   };
   const clearPendingLaunchCwd = () => {
     if (pendingLaunchCwd() !== null) setPendingLaunchCwd(null);
+  };
+  const [archivingThreadKeys, setArchivingThreadKeys] = createSignal<ReadonlySet<string>>(
+    new Set(),
+  );
+  const markThreadArchiving = (key: string) => {
+    setArchivingThreadKeys((prev) => {
+      if (prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  };
+  const clearThreadArchiving = (key: string) => {
+    setArchivingThreadKeys((prev) => {
+      if (!prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.delete(key);
+      return next;
+    });
   };
   const [collapsedGroups, setCollapsedGroups] = createSignal<ReadonlySet<string>>(new Set());
   const [collapsedProjects, setCollapsedProjects] = createSignal<ReadonlySet<string>>(new Set());
@@ -902,9 +948,13 @@ export function createAppState(options?: CreateAppStateOptions) {
     setSelectedProjectId,
     selectedEnvFilter,
     setSelectedEnvFilter,
+    cycleEnvironmentFilter,
     pendingLaunchCwd,
     requestLaunchCwdFilter,
     clearPendingLaunchCwd,
+    archivingThreadKeys,
+    markThreadArchiving,
+    clearThreadArchiving,
     collapsedGroups,
     setCollapsedGroups,
     collapsedProjects,

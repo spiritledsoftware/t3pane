@@ -28,6 +28,7 @@ export const TUI_ONLY_KEYBINDING_COMMANDS = [
   "thread.scrollHalfPageUp",
   "composer.togglePlanMode",
   "thread.resumeQueue",
+  "sidebar.focus",
 ] as const;
 
 export type TuiOnlyKeybindingCommand = (typeof TUI_ONLY_KEYBINDING_COMMANDS)[number];
@@ -75,6 +76,7 @@ export const COMMAND_METADATA: Readonly<Record<StaticTuiKeybindingCommand, Comma
   "workspace.focusNext": { label: "Focus Next Pane", shortLabel: "Next Pane", group: "Navigation" },
   "workspace.focusPrevious": { label: "Focus Previous Pane", shortLabel: "Prev Pane", group: "Navigation" },
   "sidebar.toggle": { label: "Toggle Sidebar", shortLabel: "Sidebar", group: "Workspace" },
+  "sidebar.focus": { label: "Focus Sidebar", shortLabel: "Focus Sidebar", group: "Workspace" },
   "navigation.back": { label: "Navigate Back", shortLabel: "Back", group: "Navigation" },
   "navigation.forward": { label: "Navigate Forward", shortLabel: "Forward", group: "Navigation" },
   "rightPanel.toggle": { label: "Toggle Right Panel", shortLabel: "Right Panel", group: "Workspace" },

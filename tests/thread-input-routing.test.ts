@@ -137,6 +137,18 @@ describe("resolveThreadModePill", () => {
       }),
     ).toEqual({ label: " NORMAL z ", tone: "info" });
   });
+
+  test("renders muted NORMAL instead of INSERT when unfocused and no approval or resumable input is active", () => {
+    expect(
+      resolveThreadModePill({
+        focused: false,
+        hasLiveApproval: false,
+        hasResumableUserInput: false,
+        composerFocused: true,
+        pendingMotion: null,
+      }),
+    ).toEqual({ label: " NORMAL ", tone: "unfocused" });
+  });
 });
 
 describe("routeAskQuestionKey", () => {

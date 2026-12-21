@@ -468,3 +468,99 @@ export function resolveProjectSwitchAction(options: {
     projectId: target.projectId,
   };
 }
+
+export interface EnvironmentFilterScopeState {
+  readonly selectedEnvFilter: EnvironmentId | null;
+  readonly selectedProjectRef: ScopedProjectRef | null;
+  readonly savedProjectRef: ScopedProjectRef | null;
+}
+
+/**
+ * Cycle the Sidebar environment filter (`All` -> env[0] -> ... -> `All`) while
+ * preserving the user's selected project filter in `savedProjectRef` and cleanly
+ * restoring it when returning to `All` (or when landing on its owning environment).
+ */
+export function cycleEnvironmentFilterScope(
+  state: EnvironmentFilterScopeState,
+  environmentIds: ReadonlyArray<EnvironmentId>,
+): EnvironmentFilterScopeState {
+  if (environmentIds.length <= 1) return state;
+
+  const curEnv = state.selectedEnvFilter;
+  const curIdx = curEnv ? environmentIds.indexOf(curEnv) : -1;
+  const nextEnv: EnvironmentId | null =
+    curIdx < 0 ? (environmentIds[0] ?? null) : (environmentIds[curIdx + 1] ?? null);
+
+  const remembered = state.selectedProjectRef ?? state.savedProjectRef;
+
+  if (nextEnv === null) {
+    return {
+      selectedEnvFilter: null,
+      selectedProjectRef: remembered,
+      savedProjectRef: null,
+    };
+  }
+
+  if (remembered && remembered.environmentId === nextEnv) {
+    return {
+      selectedEnvFilter: nextEnv,
+      selectedProjectRef: remembered,
+      savedProjectRef: state.savedProjectRef ?? (curEnv === null ? remembered : null),
+    };
+  }
+
+  return {
+    selectedEnvFilter: nextEnv,
+    selectedProjectRef: null,
+    savedProjectRef: remembered,
+  };
+}
+
+export type InitialWorkspaceScopeResolution =
+  | { readonly status: "wait" }
+  | { readonly status: "matched"; readonly match: DirectoryProjectMatch }
+  | { readonly status: "no-match" };
+
+/**
+ * Resolve whether a pending launch/reattach working directory (`pendingLaunchCwd`)
+ * can be matched against loaded environment snapshots now, should wait for snapshots,
+ * or has definitively no matching project across all connected environments.
+ */
+export function resolveInitialWorkspaceProjectScope(options: {
+  readonly pendingLaunchCwd: string | null;
+  readonly environmentIds: ReadonlyArray<EnvironmentId>;
+  readonly preferredEnvironmentId: EnvironmentId | null;
+  readonly loadedEnvironmentIds: ReadonlySet<EnvironmentId>;
+  readonly projects: ReadonlyArray<ProjectMatchCandidate>;
+  readonly threads?: ReadonlyArray<ThreadWorktreeCandidate>;
+  readonly realpath?: (targetPath: string) => string;
+  readonly resolveRepoRoot?: (targetPath: string) => GitRepoRootInfo | null;
+}): InitialWorkspaceScopeResolution {
+  const cwd = options.pendingLaunchCwd?.trim();
+  if (!cwd) return { status: "no-match" };
+
+  const preferred = options.preferredEnvironmentId;
+  const primaryLoaded = preferred !== null && options.loadedEnvironmentIds.has(preferred);
+  if (!primaryLoaded) {
+    return { status: "wait" };
+  }
+
+  if (options.projects.length > 0) {
+    const match = matchProjectForDirectory({
+      cwd,
+      projects: options.projects,
+      threads: options.threads,
+      preferredEnvironmentId: preferred,
+      realpath: options.realpath,
+      resolveRepoRoot: options.resolveRepoRoot,
+    });
+    if (match) {
+      return { status: "matched", match };
+    }
+  }
+
+  const allEnvsLoaded =
+    options.environmentIds.length > 0 &&
+    options.environmentIds.every((eid) => options.loadedEnvironmentIds.has(eid));
+  return allEnvsLoaded ? { status: "no-match" } : { status: "wait" };
+}
