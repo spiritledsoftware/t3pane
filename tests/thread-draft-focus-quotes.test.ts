@@ -8,6 +8,7 @@ import {
   ProjectId,
   RunId,
   ThreadId,
+  type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -27,6 +28,7 @@ import {
   makeProjectShell,
   makeRuntimeCommand,
   makeShellSnapshot,
+  makeThreadProjection,
   makeThreadShell,
 } from "./helpers/mockRuntime.ts";
 
@@ -85,10 +87,15 @@ async function createThreadSurfaceFixture(options: {
     updatedAt: now,
   });
 
-  const visibleItems = options.items.map((item) => ({
-    sourceThreadId: threadId,
-    item,
-  }));
+  const visibleItems: OrchestrationV2ThreadProjection["visibleTurnItems"] = options.items.map(
+    (item, position) => ({
+      position,
+      visibility: "local" as const,
+      sourceThreadId: threadId,
+      sourceItemId: item.id,
+      item,
+    }),
+  );
 
   const runtime = createStubRuntime({
     environments: [
@@ -107,16 +114,18 @@ async function createThreadSurfaceFixture(options: {
       threadAtom: () =>
         Atom.make({
           environmentId: envId,
-          projection: {
-            thread: threadShell,
-            providerThreads: [],
-            providerSessions: [],
-            providerTurns: [],
-            runs: [],
+          projection: makeThreadProjection({
+            thread: {
+              id: threadId,
+              projectId,
+              title: options.title ?? "Fixture thread",
+              createdAt: now,
+              updatedAt: now,
+            },
             turnItems: [...options.items],
             visibleTurnItems: visibleItems,
-            subagents: [],
-          },
+            updatedAt: now,
+          }),
         }),
       isolatedTimelineVisibleTurnItemsAtom: () => Atom.make(visibleItems),
       ...(options.reasoningTextAtom

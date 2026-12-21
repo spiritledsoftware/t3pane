@@ -21,6 +21,7 @@ import {
   type ExecutionEnvironmentCapabilities,
   type ExecutionEnvironmentDescriptor,
   type ExecutionEnvironmentPlatform,
+  type ModelSelection,
   type OrchestrationProjectShell,
   type OrchestrationV2AppThread,
   type OrchestrationV2AppThreadLineage,
@@ -45,6 +46,37 @@ export const DEFAULT_TEST_ISO = "2026-12-20T12:00:00.000Z";
 export const DEFAULT_TEST_ENV_ID = EnvironmentId.make("env-local");
 export const DEFAULT_TEST_PROJECT_ID = ProjectId.make("proj-1");
 export const DEFAULT_TEST_PROVIDER_ID = ProviderInstanceId.make("antigravity");
+
+const DEFAULT_TEST_MODEL = "gemini-4-neon";
+
+function omitUndefined<T extends object>(obj: T | undefined): Partial<T> {
+  if (!obj) return {};
+  const result: Partial<T> = {};
+  for (const key of Object.keys(obj) as Array<keyof T>) {
+    if (obj[key] !== undefined) {
+      result[key] = obj[key];
+    }
+  }
+  return result;
+}
+
+function resolveTestModelSelection(overrides: {
+  readonly providerInstanceId?: ProviderInstanceId | undefined;
+  readonly modelSelection?: ModelSelection | undefined;
+}): {
+  readonly providerInstanceId: ProviderInstanceId;
+  readonly modelSelection: ModelSelection;
+} {
+  const providerInstanceId =
+    overrides.providerInstanceId ??
+    overrides.modelSelection?.instanceId ??
+    DEFAULT_TEST_PROVIDER_ID;
+  const modelSelection = overrides.modelSelection ?? {
+    instanceId: providerInstanceId,
+    model: DEFAULT_TEST_MODEL,
+  };
+  return { providerInstanceId, modelSelection };
+}
 
 type RuntimeAtoms = T3ClientRuntime["atoms"];
 
@@ -216,10 +248,7 @@ export function makeThreadShell(
   const status = overrides.status ?? "idle";
   const createdAt = overrides.createdAt ?? DateTime.makeUnsafe("2026-12-20T11:00:00.000Z");
   const updatedAt = overrides.updatedAt ?? DateTime.makeUnsafe("2026-12-20T11:30:00.000Z");
-  const providerInstanceId =
-    overrides.providerInstanceId ??
-    overrides.modelSelection?.instanceId ??
-    DEFAULT_TEST_PROVIDER_ID;
+  const { providerInstanceId, modelSelection } = resolveTestModelSelection(overrides);
   const hasRun = status !== "idle";
   const isTerminal =
     status === "completed" ||
@@ -234,10 +263,7 @@ export function makeThreadShell(
     projectId: DEFAULT_TEST_PROJECT_ID,
     title: `Thread ${id}`,
     providerInstanceId,
-    modelSelection: overrides.modelSelection ?? {
-      instanceId: providerInstanceId,
-      model: "gemini-4-neon",
-    },
+    modelSelection,
     runtimeMode: "full-access",
     interactionMode: "default",
     branch: null,
@@ -282,14 +308,12 @@ export function makeThreadShell(
 }
 
 export function makeRun(overrides: Partial<OrchestrationV2Run> = {}): OrchestrationV2Run {
-  const id = overrides.id ?? RunId.make("run-1");
-  const threadId = overrides.threadId ?? ThreadId.make("thread-1");
-  const status = overrides.status ?? "completed";
-  const providerInstanceId =
-    overrides.providerInstanceId ??
-    overrides.modelSelection?.instanceId ??
-    DEFAULT_TEST_PROVIDER_ID;
-  const requestedAt = overrides.requestedAt ?? DateTime.makeUnsafe(DEFAULT_TEST_ISO);
+  const cleanOverrides = omitUndefined(overrides);
+  const id = cleanOverrides.id ?? RunId.make("run-1");
+  const threadId = cleanOverrides.threadId ?? ThreadId.make("thread-1");
+  const status = cleanOverrides.status ?? "completed";
+  const { providerInstanceId, modelSelection } = resolveTestModelSelection(cleanOverrides);
+  const requestedAt = cleanOverrides.requestedAt ?? DateTime.makeUnsafe(DEFAULT_TEST_ISO);
   const isPreStart = status === "preparing" || status === "queued";
   const isTerminal =
     status === "completed" ||
@@ -298,10 +322,14 @@ export function makeRun(overrides: Partial<OrchestrationV2Run> = {}): Orchestrat
     status === "cancelled" ||
     status === "rolled_back";
   const startedAt =
-    overrides.startedAt !== undefined ? overrides.startedAt : isPreStart ? null : requestedAt;
+    cleanOverrides.startedAt !== undefined
+      ? cleanOverrides.startedAt
+      : isPreStart
+        ? null
+        : requestedAt;
   const completedAt =
-    overrides.completedAt !== undefined
-      ? overrides.completedAt
+    cleanOverrides.completedAt !== undefined
+      ? cleanOverrides.completedAt
       : isTerminal
         ? (startedAt ?? requestedAt)
         : null;
@@ -311,10 +339,7 @@ export function makeRun(overrides: Partial<OrchestrationV2Run> = {}): Orchestrat
     threadId,
     ordinal: 1,
     providerInstanceId,
-    modelSelection: overrides.modelSelection ?? {
-      instanceId: providerInstanceId,
-      model: "gemini-4-neon",
-    },
+    modelSelection,
     providerThreadId: null,
     userMessageId: MessageId.make(`msg-${id}`),
     rootNodeId: null,
@@ -325,7 +350,7 @@ export function makeRun(overrides: Partial<OrchestrationV2Run> = {}): Orchestrat
     completedAt,
     checkpointId: null,
     contextHandoffId: null,
-    ...overrides,
+    ...cleanOverrides,
   };
 }
 
@@ -342,21 +367,21 @@ export interface MakeThreadProjectionOverrides
 export function makeThreadProjection(
   overrides: MakeThreadProjectionOverrides = {},
 ): OrchestrationV2ThreadProjection {
-  const { thread: threadOverrides = {}, ...projectionRest } = overrides;
-  const { lineage: lineageOverrides, ...threadRest } = threadOverrides;
+  const { thread: threadOverrides, ...rawProjectionRest } = overrides;
+  const projectionRest = omitUndefined(rawProjectionRest);
+  const { lineage: rawLineageOverrides, ...rawThreadRest } = threadOverrides ?? {};
+  const threadRest = omitUndefined(rawThreadRest);
+  const lineageOverrides = omitUndefined(rawLineageOverrides);
 
   const id = threadRest.id ?? ThreadId.make("thread-1");
   const createdAt = threadRest.createdAt ?? DateTime.makeUnsafe(DEFAULT_TEST_ISO);
   const updatedAt = threadRest.updatedAt ?? projectionRest.updatedAt ?? createdAt;
-  const providerInstanceId =
-    threadRest.providerInstanceId ??
-    threadRest.modelSelection?.instanceId ??
-    DEFAULT_TEST_PROVIDER_ID;
+  const { providerInstanceId, modelSelection } = resolveTestModelSelection(threadRest);
 
   const lineage: OrchestrationV2AppThreadLineage = {
     parentThreadId: null,
     relationshipToParent: null,
-    rootThreadId: id,
+    rootThreadId: lineageOverrides.rootThreadId ?? lineageOverrides.parentThreadId ?? id,
     ...lineageOverrides,
   };
 
@@ -367,10 +392,7 @@ export function makeThreadProjection(
     projectId: DEFAULT_TEST_PROJECT_ID,
     title: `Thread ${id}`,
     providerInstanceId,
-    modelSelection: threadRest.modelSelection ?? {
-      instanceId: providerInstanceId,
-      model: "gemini-4-neon",
-    },
+    modelSelection,
     runtimeMode: "full-access",
     interactionMode: "default",
     branch: null,

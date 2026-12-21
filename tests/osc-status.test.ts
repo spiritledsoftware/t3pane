@@ -47,6 +47,31 @@ import {
 const ENV_LOCAL = EnvironmentId.make("env-local");
 const ENV_REMOTE = EnvironmentId.make("env-remote");
 const NOW_ISO = "2026-12-20T12:00:00.000Z";
+
+function makeLinkedProjection(options: {
+  readonly threadId: ThreadId;
+  readonly title: string;
+  readonly runId: RunId;
+}) {
+  return makeThreadProjection({
+    thread: {
+      id: options.threadId,
+      title: options.title,
+      providerInstanceId: ProviderInstanceId.make("prov-1"),
+      creationSource: "mcp",
+    },
+    runs: [
+      makeRun({
+        id: options.runId,
+        threadId: options.threadId,
+        status: "running",
+        requestedAt: DateTime.makeUnsafe(NOW_ISO),
+        startedAt: DateTime.makeUnsafe(NOW_ISO),
+      }),
+    ],
+    updatedAt: DateTime.makeUnsafe(NOW_ISO),
+  });
+}
 const NOW_MS = Date.parse(NOW_ISO);
 
 function makeThreadShell(
@@ -1325,23 +1350,10 @@ describe("OSC 7501 Program Status Protocol state derivation and diffing", () => 
       { state: "working", app: "t3pane", msg: "Thread B (+1 more)" },
     ]);
 
-    const linkedProjection = makeThreadProjection({
-      thread: {
-        id: ThreadId.make("remote-1"),
-        title: "Remote worker",
-        providerInstanceId: ProviderInstanceId.make("prov-1"),
-        creationSource: "mcp",
-      },
-      runs: [
-        makeRun({
-          id: RunId.make("r-1"),
-          threadId: ThreadId.make("remote-1"),
-          status: "running",
-          requestedAt: DateTime.makeUnsafe(NOW_ISO),
-          startedAt: DateTime.makeUnsafe(NOW_ISO),
-        }),
-      ],
-      updatedAt: DateTime.makeUnsafe(NOW_ISO),
+    const linkedProjection = makeLinkedProjection({
+      threadId: ThreadId.make("remote-1"),
+      title: "Remote worker",
+      runId: RunId.make("r-1"),
     });
 
     expect(buildProjectionProgramStatusReport(linkedProjection)).toEqual({
@@ -1555,23 +1567,10 @@ describe("T3UiProvider OSC 7501 Program Status emission & SurfaceManager teardow
     });
     const project = makeProjectShell({ id: projectId, title: "t3pane", workspaceRoot: "/t3pane" });
 
-    const linkedProjection = makeThreadProjection({
-      thread: {
-        id: linkedId,
-        title: "Peer subagent",
-        providerInstanceId: ProviderInstanceId.make("prov-1"),
-        creationSource: "mcp",
-      },
-      runs: [
-        makeRun({
-          id: RunId.make("r-peer"),
-          threadId: linkedId,
-          status: "running",
-          requestedAt: DateTime.makeUnsafe(NOW_ISO),
-          startedAt: DateTime.makeUnsafe(NOW_ISO),
-        }),
-      ],
-      updatedAt: DateTime.makeUnsafe(NOW_ISO),
+    const linkedProjection = makeLinkedProjection({
+      threadId: linkedId,
+      title: "Peer subagent",
+      runId: RunId.make("r-peer"),
     });
     const linkedAtom = Atom.make(
       AsyncResult.success({

@@ -1,7 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import { presentThreadShell } from "@t3tools/client-runtime/state/models";
-import { EnvironmentId, ProjectId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  OrchestrationV2Run,
+  OrchestrationV2ThreadProjection,
+  ProjectId,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import { mSource } from "gt-i18n";
 import fs from "node:fs";
 import os from "node:os";
@@ -408,26 +417,46 @@ describe("shared live TUI harness & typed mock factories", () => {
   });
 
   test("makeRun produces coherent defaults across pre-start, active, and terminal statuses", () => {
+    const isRun = Schema.is(OrchestrationV2Run);
+
     const completed = makeRun();
+    expect(isRun(completed)).toBe(true);
     expect(completed.status).toBe("completed");
     expect(completed.startedAt).not.toBeNull();
     expect(completed.completedAt).not.toBeNull();
 
     const running = makeRun({ id: RunId.make("run-active"), status: "running" });
+    expect(isRun(running)).toBe(true);
     expect(running.id).toBe(RunId.make("run-active"));
     expect(running.startedAt).not.toBeNull();
     expect(running.completedAt).toBeNull();
 
     const queued = makeRun({ status: "queued" });
+    expect(isRun(queued)).toBe(true);
     expect(queued.startedAt).toBeNull();
     expect(queued.completedAt).toBeNull();
 
-    const explicitNull = makeRun({ status: "failed", completedAt: null });
+    const explicitNull = makeRun({ status: "failed", startedAt: null, completedAt: null });
+    expect(isRun(explicitNull)).toBe(true);
+    expect(explicitNull.startedAt).toBeNull();
     expect(explicitNull.completedAt).toBeNull();
+
+    const explicitUndefined = makeRun({
+      status: undefined,
+      startedAt: undefined,
+      completedAt: undefined,
+    });
+    expect(isRun(explicitUndefined)).toBe(true);
+    expect(explicitUndefined.status).toBe("completed");
+    expect(explicitUndefined.startedAt).not.toBeNull();
+    expect(explicitUndefined.completedAt).not.toBeNull();
   });
 
   test("makeThreadProjection populates all 18 fields and merges nested thread/lineage overrides", () => {
+    const isProjection = Schema.is(OrchestrationV2ThreadProjection);
+
     const base = makeThreadProjection();
+    expect(isProjection(base)).toBe(true);
     expect(base.thread.lineage.rootThreadId).toBe(base.thread.id);
     expect(base.thread.creationSource).toBe("web");
     expect(base.runs).toEqual([]);
@@ -450,7 +479,10 @@ describe("shared live TUI harness & typed mock factories", () => {
 
     const parentId = ThreadId.make("parent-1");
     const childId = ThreadId.make("child-1");
+    const grandParentId = ThreadId.make("grandparent-1");
     const run = makeRun({ id: RunId.make("run-child"), threadId: childId, status: "running" });
+
+    // Partial child lineage without rootThreadId defaults rootThreadId to parentThreadId
     const custom = makeThreadProjection({
       thread: {
         id: childId,
@@ -460,11 +492,11 @@ describe("shared live TUI harness & typed mock factories", () => {
         lineage: {
           parentThreadId: parentId,
           relationshipToParent: "subagent",
-          rootThreadId: parentId,
         },
       },
       runs: [run],
     });
+    expect(isProjection(custom)).toBe(true);
     expect(custom.thread.id).toBe(childId);
     expect(custom.thread.title).toBe("Subagent worker");
     expect(custom.thread.creationSource).toBe("provider");
@@ -476,5 +508,34 @@ describe("shared live TUI harness & typed mock factories", () => {
       rootThreadId: parentId,
     });
     expect(custom.runs).toEqual([run]);
+
+    // Deeper tree honors explicit rootThreadId
+    const deepChild = makeThreadProjection({
+      thread: {
+        id: childId,
+        lineage: {
+          parentThreadId: parentId,
+          relationshipToParent: "subagent",
+          rootThreadId: grandParentId,
+        },
+      },
+    });
+    expect(isProjection(deepChild)).toBe(true);
+    expect(deepChild.thread.lineage.rootThreadId).toBe(grandParentId);
+
+    // Explicit undefined overrides do not clobber required defaults
+    const explicitUndefined = makeThreadProjection({
+      thread: {
+        id: undefined,
+        lineage: {
+          rootThreadId: undefined,
+        },
+      },
+      updatedAt: undefined,
+    });
+    expect(isProjection(explicitUndefined)).toBe(true);
+    expect(explicitUndefined.thread.id).toBe(ThreadId.make("thread-1"));
+    expect(explicitUndefined.thread.lineage.rootThreadId).toBe(ThreadId.make("thread-1"));
+    expect(explicitUndefined.updatedAt).toBe(explicitUndefined.thread.updatedAt);
   });
 });
