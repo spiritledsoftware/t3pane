@@ -93,37 +93,63 @@ const EFFORT_LEVELS = [
   { id: "xhigh", label: "Extra High (xhigh)", detail: "Maximum reasoning depth for hard problems" },
 ] as const;
 
-function formatDisplayPath(rawPath: string): string {
-  const home = os.homedir();
-  if (home && (rawPath === home || rawPath.startsWith(`${home}/`))) {
-    return `~${rawPath.slice(home.length)}`;
+function formatDisplayPath(rawPath: string, shortenHome = true): string {
+  if (shortenHome) {
+    const home = os.homedir();
+    if (home && (rawPath === home || rawPath.startsWith(`${home}/`))) {
+      return `~${rawPath.slice(home.length)}`;
+    }
   }
   return rawPath;
 }
 
+function truncatePathKeepLeaf(rawPath: string, maxCols: number): string {
+  if (maxCols <= 3 || rawPath.length <= maxCols) return truncateText(rawPath, maxCols);
+  const sepIdx = rawPath.lastIndexOf("/");
+  if (sepIdx > 0 && rawPath.length - sepIdx < maxCols - 2) {
+    const tail = rawPath.slice(sepIdx);
+    const prefixBudget = Math.max(1, maxCols - tail.length - 1);
+    return `${rawPath.slice(0, prefixBudget)}…${tail}`;
+  }
+  return `…${rawPath.slice(-(maxCols - 1))}`;
+}
+
 function ProjectLivePreview(props: {
   readonly summary: ProjectSwitchSummary<ScopedProject, ScopedThread>;
+  readonly previewCols: number;
 }) {
   const ui = useT3Ui();
   const c = () => ui.theme().colors;
   const proj = () => props.summary.project;
   const multiEnv = () => ui.environmentIds().length > 1;
-  const isSelected = () => ui.appState.selectedProjectId() === proj().project.id;
+  const isLocalEnv = () =>
+    ui.runtime.discovered?.source === "local-runtime" &&
+    proj().environmentId === ui.environmentIds()[0];
+  const isSelected = () => {
+    const envFilter = ui.appState.selectedEnvFilter();
+    return (
+      ui.appState.selectedProjectId() === proj().project.id &&
+      (!envFilter || envFilter === proj().environmentId)
+    );
+  };
+  const cols = () => Math.max(20, props.previewCols);
 
   return (
     <box flexDirection="column" gap={1} width="100%">
-      <box flexDirection="row" justifyContent="space-between" width="100%">
-        <text fg={c().text}>
-          <strong>{proj().project.title}</strong>
+      <box flexDirection="row" justifyContent="space-between" gap={1} width="100%" overflow="hidden">
+        <text fg={c().text} flexShrink={1} wrapMode="none">
+          <strong>
+            {truncateText(proj().project.title, Math.max(10, cols() - (isSelected() ? 16 : 2)))}
+          </strong>
         </text>
         <Show when={isSelected()}>
-          <text fg={c().accent} flexShrink={0}>
+          <text fg={c().accent} flexShrink={0} wrapMode="none">
             {`${ui.icons().done} active filter`}
           </text>
         </Show>
       </box>
       <text fg={c().textMuted} wrapMode="none">
-        {truncateText(formatDisplayPath(proj().project.workspaceRoot), 56)}
+        {truncatePathKeepLeaf(formatDisplayPath(proj().project.workspaceRoot, isLocalEnv()), cols())}
       </text>
       <box flexDirection="row" gap={2} flexWrap="wrap">
         <text fg={props.summary.activeCount > 0 ? c().accent : c().textMuted}>
@@ -154,18 +180,20 @@ function ProjectLivePreview(props: {
           <For each={props.summary.recentThreads.slice(0, 6)}>
             {(entry) => {
               const badge = () => ui.resolveThreadBadge(entry.item);
+              const relTime = () =>
+                formatRelativeTime(entry.item.thread.updatedAt, ui.snoozeWakeClock());
               return (
-                <box flexDirection="row" justifyContent="space-between" width="100%" height={1}>
+                <box flexDirection="row" justifyContent="space-between" gap={1} width="100%" height={1}>
                   <box flexDirection="row" gap={1} flexShrink={1} overflow="hidden">
                     <text fg={toneColor(ui.theme(), badge().tone)} flexShrink={0} wrapMode="none">
                       {badge().icon}
                     </text>
                     <text fg={c().text} wrapMode="none">
-                      {truncateText(entry.item.thread.title, 34)}
+                      {truncateText(entry.item.thread.title, Math.max(10, cols() - relTime().length - 4))}
                     </text>
                   </box>
                   <text fg={c().textMuted} flexShrink={0} wrapMode="none">
-                    {formatRelativeTime(entry.item.thread.updatedAt, ui.snoozeWakeClock())}
+                    {relTime()}
                   </text>
                 </box>
               );
@@ -179,11 +207,14 @@ function ProjectLivePreview(props: {
           <text fg={c().textMuted}>
             <strong>Scripts</strong>
           </text>
-          <text fg={c().text}>
-            {proj()
-              .project.scripts.slice(0, 5)
-              .map((s) => s.name)
-              .join(" · ")}
+          <text fg={c().text} wrapMode="none">
+            {truncateText(
+              proj()
+                .project.scripts.slice(0, 5)
+                .map((s) => s.name)
+                .join(" · "),
+              cols(),
+            )}
           </text>
         </box>
       </Show>
@@ -194,9 +225,11 @@ function ProjectLivePreview(props: {
 function AllProjectsLivePreview(props: {
   readonly summaries: ReadonlyArray<ProjectSwitchSummary<ScopedProject, ScopedThread>>;
   readonly totalThreads: number;
+  readonly previewCols: number;
 }) {
   const ui = useT3Ui();
   const c = () => ui.theme().colors;
+  const cols = () => Math.max(20, props.previewCols);
   const activeTotal = () => props.summaries.reduce((acc, s) => acc + s.activeCount, 0);
   const workingTotal = () => props.summaries.reduce((acc, s) => acc + s.workingCount, 0);
 
@@ -222,16 +255,20 @@ function AllProjectsLivePreview(props: {
             <strong>Most recent</strong>
           </text>
           <For each={props.summaries.slice(0, 6)}>
-            {(s) => (
-              <box flexDirection="row" justifyContent="space-between" width="100%" height={1}>
-                <text fg={c().text} wrapMode="none">
-                  {truncateText(s.project.project.title, 30)}
-                </text>
-                <text fg={c().textMuted} flexShrink={0} wrapMode="none">
-                  {s.activeCount > 0 ? `${s.activeCount} active` : `${s.totalCount} threads`}
-                </text>
-              </box>
-            )}
+            {(s) => {
+              const countStr = () =>
+                s.activeCount > 0 ? `${s.activeCount} active` : `${s.totalCount} threads`;
+              return (
+                <box flexDirection="row" justifyContent="space-between" gap={1} width="100%" height={1}>
+                  <text fg={c().text} flexShrink={1} wrapMode="none">
+                    {truncateText(s.project.project.title, Math.max(10, cols() - countStr().length - 2))}
+                  </text>
+                  <text fg={c().textMuted} flexShrink={0} wrapMode="none">
+                    {countStr()}
+                  </text>
+                </box>
+              );
+            }}
           </For>
         </box>
       </Show>
@@ -740,40 +777,56 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
     void ui.surfaceManager.closeOverlay();
   };
 
+  // Memoize project-picker aggregation independently of `query()` so typing stays O(P)
+  const projectPickerData = createMemo(() => {
+    if (mode().kind !== "project-picker") {
+      return {
+        summaries: [] as ProjectSwitchSummary<ScopedProject, ScopedThread>[],
+        totalThreads: 0,
+        multiEnv: false,
+      };
+    }
+    const envFilter = ui.appState.selectedEnvFilter();
+    const visibleProjects = envFilter
+      ? ui.allProjects().filter((p) => p.environmentId === envFilter)
+      : ui.allProjects();
+    const allListedForPicker = partitionPresentedSidebarThreads(
+      presentSidebarThreads(
+        filterListedThreads(ui.allThreads(), { environmentId: envFilter }),
+        ui.threadStatusContext(),
+      ),
+      {
+        nowMs: ui.snoozeWakeClock(),
+        boringSidebar: ui.appState.preferences().boringSidebar,
+      },
+    ).ordered;
+    const summaries = rankProjectsForSwitcher(
+      visibleProjects,
+      allListedForPicker,
+      ui.snoozeWakeClock(),
+    );
+    return {
+      summaries,
+      totalThreads: allListedForPicker.length,
+      multiEnv: ui.environmentIds().length > 1 && !envFilter,
+    };
+  });
+
   const entries = createMemo<ReadonlyArray<PickerEntry>>(() => {
     const m = mode();
     const q = query().trim();
 
     if (m.kind === "project-picker") {
+      const { summaries, totalThreads, multiEnv } = projectPickerData();
       const envFilter = ui.appState.selectedEnvFilter();
-      const visibleProjects = envFilter
-        ? ui.allProjects().filter((p) => p.environmentId === envFilter)
-        : ui.allProjects();
-      const allListedForPicker = partitionPresentedSidebarThreads(
-        presentSidebarThreads(
-          filterListedThreads(ui.allThreads(), { environmentId: envFilter }),
-          ui.threadStatusContext(),
-        ),
-        {
-          nowMs: ui.snoozeWakeClock(),
-          boringSidebar: ui.appState.preferences().boringSidebar,
-        },
-      ).ordered;
-      const summaries = rankProjectsForSwitcher(
-        visibleProjects,
-        allListedForPicker,
-        ui.snoozeWakeClock(),
-      );
       const currentPid = ui.appState.selectedProjectId();
-      const multiEnv = ui.environmentIds().length > 1 && !envFilter;
-      const totalThreads = allListedForPicker.length;
       const donePrefix = `${ui.icons().done} `;
 
       const allProjectsEntry: PickerEntry = {
         id: "proj:__all__",
         group: "Scope",
         label: `${currentPid === null ? donePrefix : ""}${ui.icons().projects} All Projects`,
-        detail: `${totalThreads} thread${totalThreads === 1 ? "" : "s"}`,
+        detail: `${totalThreads}`,
         preview: { kind: "all-projects", summaries, totalThreads },
         onSelect: () => {
           ui.switchProject(null);
@@ -782,17 +835,18 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
 
       const projectItems = summaries.map((summary) => {
         const proj = summary.project;
-        const isCurrent = currentPid === proj.project.id;
+        const isCurrent =
+          currentPid === proj.project.id && (!envFilter || envFilter === proj.environmentId);
         const prefix = isCurrent ? donePrefix : "";
         const rawLabel = proj.project.title;
         const countLabel =
           summary.workingCount > 0
-            ? `${summary.workingCount} working · ${summary.totalCount}`
+            ? `${summary.workingCount}● ${summary.totalCount}`
             : summary.activeCount > 0
-              ? `${summary.activeCount} active · ${summary.totalCount}`
+              ? `${summary.activeCount}/${summary.totalCount}`
               : summary.totalCount > 0
-                ? `${summary.totalCount} settled`
-                : "no threads";
+                ? `${summary.totalCount}`
+                : "0";
         const detail = multiEnv ? `${proj.environmentLabel} · ${countLabel}` : countLabel;
         return {
           summary,
@@ -966,6 +1020,9 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
               },
             }));
 
+      const multiEnvPalette = ui.environmentIds().length > 1;
+      const localEnvId =
+        ui.runtime.discovered?.source === "local-runtime" ? (ui.environmentIds()[0] ?? null) : null;
       const projects: PickerEntry[] = actionsOnly
         ? []
         : [
@@ -981,18 +1038,24 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
                   },
                 ]
               : []),
-            ...ui.allProjects().map((p) => ({
-              id: `pr:${p.project.id}`,
-              group: "Projects",
-              label: `Switch Project: ${p.project.title}`,
-              detail: formatDisplayPath(p.project.workspaceRoot),
-              onSelect: () => {
-                ui.switchProject({
-                  environmentId: p.environmentId,
-                  projectId: p.project.id,
-                });
-              },
-            })),
+            ...ui.allProjects().map((p) => {
+              const displayRoot = formatDisplayPath(
+                p.project.workspaceRoot,
+                localEnvId !== null && p.environmentId === localEnvId,
+              );
+              return {
+                id: `pr:${p.environmentId}:${p.project.id}`,
+                group: "Projects",
+                label: `Switch Project: ${p.project.title}`,
+                detail: multiEnvPalette ? `${p.environmentLabel} · ${displayRoot}` : displayRoot,
+                onSelect: () => {
+                  ui.switchProject({
+                    environmentId: p.environmentId,
+                    projectId: p.project.id,
+                  });
+                },
+              };
+            }),
           ];
 
       const combined = [...actions, ...threads, ...projects];
@@ -1448,8 +1511,14 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
     );
   };
 
-  const overlayCols = () => (props.standalone ? dims().width : Math.floor(dims().width * 0.86));
-  const showSplitPreview = () => isTelescopeMode() && shouldUseSplitPicker(overlayCols());
+  const splitCandidateCols = () =>
+    props.standalone ? dims().width : Math.floor(dims().width * 0.86);
+  const showSplitPreview = () => isTelescopeMode() && shouldUseSplitPicker(splitCandidateCols());
+  const overlayCols = () =>
+    props.standalone
+      ? dims().width
+      : Math.floor(dims().width * (showSplitPreview() ? 0.86 : 0.76));
+  const previewCols = () => Math.max(20, Math.floor((overlayCols() - 2) * 0.54) - 4);
 
   // Handle modelPicker.previousProvider / nextProvider / jump.1..9 commands
   let lastModelPickerSeq = untrack(() => ui.appState.modelPickerCommand()?.seq ?? 0);
@@ -1677,9 +1746,9 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
       (key.option || key.meta) &&
       key.name.toLowerCase() === "n"
     ) {
+      key.preventDefault();
       const prev = selectedEntry()?.preview;
       if (prev?.kind === "project") {
-        key.preventDefault();
         const proj = prev.summary.project;
         ui.switchProject(
           { environmentId: proj.environmentId, projectId: proj.project.id },
@@ -1688,6 +1757,12 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
         close();
         return;
       }
+      if (prev?.kind === "all-projects") {
+        close();
+        void ui.dispatchCommand("chat.new");
+        return;
+      }
+      return;
     }
     if (key.name === "return") {
       key.preventDefault();
@@ -1775,16 +1850,18 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
         <box
           flexDirection="row"
           justifyContent="space-between"
+          gap={1}
           height={1}
           flexShrink={0}
           paddingLeft={1}
           paddingRight={1}
           backgroundColor={c().toolbar}
+          overflow="hidden"
         >
-          <text fg={c().accent}>
-            <strong>{titleForMode()}</strong>
+          <text fg={c().accent} flexShrink={1} wrapMode="none">
+            <strong>{truncateText(titleForMode(), Math.max(12, overlayCols() - 8))}</strong>
           </text>
-          <text fg={c().textMuted} onMouseDown={close}>
+          <text fg={c().textMuted} flexShrink={0} wrapMode="none" onMouseDown={close}>
             Esc
           </text>
         </box>
@@ -1881,6 +1958,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
                   <text fg={c().text}>{"a        Archive"}</text>
                   <text fg={c().text}>{"f        Filter triage"}</text>
                   <text fg={c().text}>{"F / P    Switch project"}</text>
+                  <text fg={c().text}>{"Bksp     All projects"}</text>
                   <text fg={c().text}>{"n        New thread"}</text>
                 </box>
               </RailBlock>
@@ -2009,7 +2087,9 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
                     <text fg={c().textMuted}>
                       {mode().kind === "content-search" && query().trim().length < 2
                         ? "Type at least 2 characters to search across project files…"
-                        : "No matching items."}
+                        : mode().kind === "thread-switcher" && ui.appState.selectedProjectId()
+                          ? `No matching threads in ${ui.allProjects().find((p) => p.project.id === ui.appState.selectedProjectId())?.project.title ?? "this project"}. Press Alt+O to switch projects or view All Projects.`
+                          : "No matching items."}
                     </text>
                   </box>
                 }
@@ -2053,9 +2133,14 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
                           />
                         </box>
                         <box flexDirection="row" gap={1} flexShrink={0}>
-                          <Show when={entry.detail && !showSplitPreview()}>
+                          <Show
+                            when={
+                              entry.detail &&
+                              (!showSplitPreview() || mode().kind === "project-picker")
+                            }
+                          >
                             <text fg={c().textMuted} wrapMode="none">
-                              {truncateText(entry.detail!, 22)}
+                              {truncateText(entry.detail!, showSplitPreview() ? 16 : 22)}
                             </text>
                           </Show>
                           <Show when={entry.shortcut}>
@@ -2098,12 +2183,15 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
                   >
                     {(p) => {
                       if (p.kind === "thread") return <ThreadLivePreview scoped={p.scoped} />;
-                      if (p.kind === "project") return <ProjectLivePreview summary={p.summary} />;
+                      if (p.kind === "project") {
+                        return <ProjectLivePreview summary={p.summary} previewCols={previewCols()} />;
+                      }
                       if (p.kind === "all-projects") {
                         return (
                           <AllProjectsLivePreview
                             summaries={p.summaries}
                             totalThreads={p.totalThreads}
+                            previewCols={previewCols()}
                           />
                         );
                       }
@@ -2153,7 +2241,10 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
                 mode().kind === "model-picker"
                   ? "↑↓ Select · Alt+[/] Provider · Alt+1–9 Jump · Enter Apply · Esc Close"
                   : mode().kind === "project-picker"
-                    ? "↑↓ Select · Enter Switch · Alt+N New thread · Esc Close"
+                    ? selectedEntry()?.preview?.kind === "project" ||
+                      selectedEntry()?.preview?.kind === "all-projects"
+                      ? "↑↓ Select · Enter Switch · Alt+N New thread · Esc Close"
+                      : "↑↓ Select · Enter Open · Esc Close"
                     : mode().kind === "environment-picker" && ui.environmentIds().length <= 1
                       ? "Enter Select · Alt+Shift+C Pair more hosts · Esc Close"
                       : selectedEntry()?.preview?.kind === "file"

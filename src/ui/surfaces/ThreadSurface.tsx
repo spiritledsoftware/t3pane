@@ -185,6 +185,7 @@ function StreamingReasoningTrace(props: {
 }
 
 const SLASH_SUGGESTIONS = [
+  { cmd: "/project", desc: "Switch project" },
   { cmd: "/model", desc: "Switch model & provider" },
   { cmd: "/theme", desc: "Preview & switch color theme" },
   { cmd: "/clear", desc: "Start a fresh draft thread" },
@@ -2175,7 +2176,11 @@ export function ThreadSurface(props: {
                     </text>
                   </box>
                   <box flexDirection="row" gap={2} flexWrap="wrap">
-                    <text fg={c().text} wrapMode="none">
+                    <text
+                      fg={ui.appState.activeDraft() ? c().accent : c().text}
+                      wrapMode="none"
+                      onMouseDown={() => void ui.dispatchCommand("projectPicker.toggle")}
+                    >
                       {headerProjectTitle()}
                     </text>
                     <Show when={branchBadge()}>
