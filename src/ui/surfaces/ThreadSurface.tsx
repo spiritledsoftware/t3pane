@@ -152,15 +152,14 @@ function StreamingAssistantMarkdown(props: {
   readonly threadRef: ScopedThreadRef;
   readonly itemId: string;
   readonly fallbackText: string;
-  readonly findQuery: string | null;
-  readonly liveStream: boolean;
+  readonly subscribeLiveText: boolean;
   readonly isStreaming: boolean;
 }) {
   const ui = useT3Ui();
   const liveText = useDynamicAtom<string | null>(
     ui.runtime.registry,
     () =>
-      props.liveStream
+      props.subscribeLiveText
         ? ui.runtime.atoms.threadDetails.assistantMessageTextAtom(props.threadRef, props.itemId)
         : null,
     null,
@@ -2922,9 +2921,8 @@ export function ThreadSurface(props: {
                           threadRef={ref}
                           itemId={item.id}
                           fallbackText={item.text}
-                          findQuery={ui.appState.threadFindQuery()}
-                          liveStream={!isLinkedReadOnly()}
-                          isStreaming={!isLinkedReadOnly() && isOrchestrationV2WorkActive(item.status)}
+                          subscribeLiveText={!isLinkedReadOnly()}
+                          isStreaming={!isLinkedReadOnly() && Boolean(item.streaming)}
                         />
                       </box>
                     );
@@ -2961,7 +2959,10 @@ export function ThreadSurface(props: {
                           </box>
                         </box>
                         <Show when={isOpen()}>
-                          <MarkdownView content={item.markdown ?? ""} />
+                          <MarkdownView
+                            content={item.markdown ?? ""}
+                            streaming={!isLinkedReadOnly() && Boolean(item.streaming)}
+                          />
                         </Show>
                       </RailBlock>
                     );
