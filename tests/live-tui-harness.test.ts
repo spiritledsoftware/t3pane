@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { presentThreadShell } from "@t3tools/client-runtime/state/models";
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { mSource } from "gt-i18n";
 import fs from "node:fs";
@@ -25,10 +25,12 @@ import {
 import {
   createStubRuntime,
   makeProjectShell,
+  makeRun,
   makeRuntimeCommand,
   makeServerConfig,
   makeServerProvider,
   makeShellSnapshot,
+  makeThreadProjection,
   makeThreadShell,
 } from "./helpers/mockRuntime.ts";
 
@@ -403,5 +405,76 @@ describe("shared live TUI harness & typed mock factories", () => {
     expect(process.env.T3_HOME).toBe(prevT3Home);
     expect(process.env.XDG_CONFIG_HOME).toBe(prevXdgConfig);
     expect(process.env.XDG_STATE_HOME).toBe(prevXdgState);
+  });
+
+  test("makeRun produces coherent defaults across pre-start, active, and terminal statuses", () => {
+    const completed = makeRun();
+    expect(completed.status).toBe("completed");
+    expect(completed.startedAt).not.toBeNull();
+    expect(completed.completedAt).not.toBeNull();
+
+    const running = makeRun({ id: RunId.make("run-active"), status: "running" });
+    expect(running.id).toBe(RunId.make("run-active"));
+    expect(running.startedAt).not.toBeNull();
+    expect(running.completedAt).toBeNull();
+
+    const queued = makeRun({ status: "queued" });
+    expect(queued.startedAt).toBeNull();
+    expect(queued.completedAt).toBeNull();
+
+    const explicitNull = makeRun({ status: "failed", completedAt: null });
+    expect(explicitNull.completedAt).toBeNull();
+  });
+
+  test("makeThreadProjection populates all 18 fields and merges nested thread/lineage overrides", () => {
+    const base = makeThreadProjection();
+    expect(base.thread.lineage.rootThreadId).toBe(base.thread.id);
+    expect(base.thread.creationSource).toBe("web");
+    expect(base.runs).toEqual([]);
+    expect(base.attempts).toEqual([]);
+    expect(base.nodes).toEqual([]);
+    expect(base.subagents).toEqual([]);
+    expect(base.providerSessions).toEqual([]);
+    expect(base.providerThreads).toEqual([]);
+    expect(base.providerTurns).toEqual([]);
+    expect(base.runtimeRequests).toEqual([]);
+    expect(base.messages).toEqual([]);
+    expect(base.plans).toEqual([]);
+    expect(base.turnItems).toEqual([]);
+    expect(base.checkpointScopes).toEqual([]);
+    expect(base.checkpoints).toEqual([]);
+    expect(base.contextHandoffs).toEqual([]);
+    expect(base.contextTransfers).toEqual([]);
+    expect(base.visibleTurnItems).toEqual([]);
+    expect(base.updatedAt).toBe(base.thread.updatedAt);
+
+    const parentId = ThreadId.make("parent-1");
+    const childId = ThreadId.make("child-1");
+    const run = makeRun({ id: RunId.make("run-child"), threadId: childId, status: "running" });
+    const custom = makeThreadProjection({
+      thread: {
+        id: childId,
+        title: "Subagent worker",
+        creationSource: "provider",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        lineage: {
+          parentThreadId: parentId,
+          relationshipToParent: "subagent",
+          rootThreadId: parentId,
+        },
+      },
+      runs: [run],
+    });
+    expect(custom.thread.id).toBe(childId);
+    expect(custom.thread.title).toBe("Subagent worker");
+    expect(custom.thread.creationSource).toBe("provider");
+    expect(custom.thread.providerInstanceId).toBe(ProviderInstanceId.make("codex"));
+    expect(custom.thread.modelSelection.instanceId).toBe(ProviderInstanceId.make("codex"));
+    expect(custom.thread.lineage).toEqual({
+      parentThreadId: parentId,
+      relationshipToParent: "subagent",
+      rootThreadId: parentId,
+    });
+    expect(custom.runs).toEqual([run]);
   });
 });

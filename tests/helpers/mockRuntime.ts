@@ -12,6 +12,7 @@ import type { ThreadQueueWorkflowState } from "@t3tools/client-runtime/state/thr
 import {
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
+  MessageId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -21,7 +22,11 @@ import {
   type ExecutionEnvironmentDescriptor,
   type ExecutionEnvironmentPlatform,
   type OrchestrationProjectShell,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2AppThreadLineage,
+  type OrchestrationV2Run,
   type OrchestrationV2ShellSnapshot,
+  type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
   type ScopedThreadRef,
   type ServerAuthDescriptor,
@@ -273,6 +278,137 @@ export function makeThreadShell(
     lastVisitedAt: updatedAt,
     deletedAt: null,
     ...overrides,
+  };
+}
+
+export function makeRun(overrides: Partial<OrchestrationV2Run> = {}): OrchestrationV2Run {
+  const id = overrides.id ?? RunId.make("run-1");
+  const threadId = overrides.threadId ?? ThreadId.make("thread-1");
+  const status = overrides.status ?? "completed";
+  const providerInstanceId =
+    overrides.providerInstanceId ??
+    overrides.modelSelection?.instanceId ??
+    DEFAULT_TEST_PROVIDER_ID;
+  const requestedAt = overrides.requestedAt ?? DateTime.makeUnsafe(DEFAULT_TEST_ISO);
+  const isPreStart = status === "preparing" || status === "queued";
+  const isTerminal =
+    status === "completed" ||
+    status === "interrupted" ||
+    status === "failed" ||
+    status === "cancelled" ||
+    status === "rolled_back";
+  const startedAt =
+    overrides.startedAt !== undefined ? overrides.startedAt : isPreStart ? null : requestedAt;
+  const completedAt =
+    overrides.completedAt !== undefined
+      ? overrides.completedAt
+      : isTerminal
+        ? (startedAt ?? requestedAt)
+        : null;
+
+  return {
+    id,
+    threadId,
+    ordinal: 1,
+    providerInstanceId,
+    modelSelection: overrides.modelSelection ?? {
+      instanceId: providerInstanceId,
+      model: "gemini-4-neon",
+    },
+    providerThreadId: null,
+    userMessageId: MessageId.make(`msg-${id}`),
+    rootNodeId: null,
+    activeAttemptId: null,
+    status,
+    requestedAt,
+    startedAt,
+    completedAt,
+    checkpointId: null,
+    contextHandoffId: null,
+    ...overrides,
+  };
+}
+
+export interface MakeThreadProjectionThreadOverrides
+  extends Omit<Partial<OrchestrationV2AppThread>, "lineage"> {
+  readonly lineage?: Partial<OrchestrationV2AppThreadLineage>;
+}
+
+export interface MakeThreadProjectionOverrides
+  extends Omit<Partial<OrchestrationV2ThreadProjection>, "thread"> {
+  readonly thread?: MakeThreadProjectionThreadOverrides;
+}
+
+export function makeThreadProjection(
+  overrides: MakeThreadProjectionOverrides = {},
+): OrchestrationV2ThreadProjection {
+  const { thread: threadOverrides = {}, ...projectionRest } = overrides;
+  const { lineage: lineageOverrides, ...threadRest } = threadOverrides;
+
+  const id = threadRest.id ?? ThreadId.make("thread-1");
+  const createdAt = threadRest.createdAt ?? DateTime.makeUnsafe(DEFAULT_TEST_ISO);
+  const updatedAt = threadRest.updatedAt ?? projectionRest.updatedAt ?? createdAt;
+  const providerInstanceId =
+    threadRest.providerInstanceId ??
+    threadRest.modelSelection?.instanceId ??
+    DEFAULT_TEST_PROVIDER_ID;
+
+  const lineage: OrchestrationV2AppThreadLineage = {
+    parentThreadId: null,
+    relationshipToParent: null,
+    rootThreadId: id,
+    ...lineageOverrides,
+  };
+
+  const thread: OrchestrationV2AppThread = {
+    createdBy: "user",
+    creationSource: "web",
+    id,
+    projectId: DEFAULT_TEST_PROJECT_ID,
+    title: `Thread ${id}`,
+    providerInstanceId,
+    modelSelection: threadRest.modelSelection ?? {
+      instanceId: providerInstanceId,
+      model: "gemini-4-neon",
+    },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    pullRequests: [],
+    activeProviderThreadId: null,
+    forkedFrom: null,
+    createdAt,
+    updatedAt,
+    archivedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    lastVisitedAt: updatedAt,
+    deletedAt: null,
+    ...threadRest,
+    lineage,
+  };
+
+  return {
+    thread,
+    runs: [],
+    attempts: [],
+    nodes: [],
+    subagents: [],
+    providerSessions: [],
+    providerThreads: [],
+    providerTurns: [],
+    runtimeRequests: [],
+    messages: [],
+    plans: [],
+    turnItems: [],
+    checkpointScopes: [],
+    checkpoints: [],
+    contextHandoffs: [],
+    contextTransfers: [],
+    visibleTurnItems: [],
+    updatedAt,
+    ...projectionRest,
   };
 }
 

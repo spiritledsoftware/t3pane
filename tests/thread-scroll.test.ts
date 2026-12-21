@@ -25,8 +25,10 @@ import { createVirtualTtyHarness } from "./helpers/liveTuiHarness.ts";
 import {
   createStubRuntime,
   makeProjectShell,
+  makeRun,
   makeRuntimeCommand,
   makeShellSnapshot,
+  makeThreadProjection,
   makeThreadShell,
 } from "./helpers/mockRuntime.ts";
 
@@ -132,42 +134,30 @@ function makeStreamingProjection(
   items: ReadonlyArray<VisibleItem>,
   status: "running" | "completed" = "running",
 ): OrchestrationV2ThreadProjection {
-  return {
+  return makeThreadProjection({
     thread: {
       id: threadId,
       projectId: PROJ_1,
       title: `Thread ${threadId}`,
       runtimeMode: "auto",
       interactionMode: "default",
-      modelSelection: null,
       branch: "main",
-      worktreePath: null,
-      activeProviderThreadId: null,
       createdAt: NOW,
       updatedAt: NOW,
     },
     runs: [
-      {
+      makeRun({
         id: runId,
+        threadId,
         status,
         requestedAt: NOW,
         startedAt: NOW,
-        completedAt: status === "completed" ? NOW : null,
-      },
+      }),
     ],
-    messages: [],
     turnItems: items.map((entry) => entry.item),
     visibleTurnItems: [...items],
-    activities: [],
-    subagents: [],
-    providerThreads: [],
-    providerSessions: [],
-    providerTurns: [],
-    approvals: [],
-    userInputRequests: [],
-    checkpoints: [],
-    checkpointScopes: [],
-  } as unknown as OrchestrationV2ThreadProjection;
+    updatedAt: NOW,
+  });
 }
 
 function findScrollBox(root: Renderable): ScrollBoxRenderable | null {
