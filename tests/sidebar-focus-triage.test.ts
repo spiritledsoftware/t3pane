@@ -4,18 +4,22 @@ import * as DateTime from "effect/DateTime";
 import { createComponent } from "solid-js";
 import {
   buildGroupedSectionItems,
+  formatSidebarUtilityBarItem,
+  measureUtilityBarRowWidth,
   presentSidebarThreads,
   resolveNextThreadAfterArchive,
   resolveSidebarUtilityBarMode,
-  resolveSinglePaneSidebarAction,
-  resolveThreadModeBadge,
   stepSelectableRowIndex,
 } from "../src/state/sidebarThreads.ts";
 import {
   cycleEnvironmentFilterScope,
   resolveInitialWorkspaceProjectScope,
 } from "../src/state/projectScope.ts";
+import { resolveSinglePaneSidebarAction } from "../src/state/workspaceSurfaces.ts";
+import { resolveThreadModePill } from "../src/ui/thread/threadInputRouting.ts";
+import { getIcons } from "../src/ui/theme/icons.ts";
 import { SinglePaneShell } from "../src/ui/surfaces/SinglePaneShell.tsx";
+import { ThreadSurface } from "../src/ui/surfaces/ThreadSurface.tsx";
 import { createVirtualTtyHarness, makeKeyEvent } from "./helpers/liveTuiHarness.ts";
 import {
   createStubRuntime,
@@ -69,7 +73,6 @@ describe("issue #87: single-pane sidebar focus & toggle routing", () => {
       rightPanelMaximized: false,
     });
 
-    // When right panel was focused, hiding sidebar preserves right focus
     expect(
       resolveSinglePaneSidebarAction(
         { sidebarVisible: true, focusedRegion: "right", rightPanelMaximized: false },
@@ -123,42 +126,45 @@ describe("issue #87: single-pane sidebar focus & toggle routing", () => {
 describe("issue #87: unfocused Thread Surface mode badge", () => {
   test("does not show INSERT when Thread Surface is unfocused", () => {
     expect(
-      resolveThreadModeBadge({
+      resolveThreadModePill({
         focused: false,
         composerFocused: true,
-        hasPendingApproval: false,
+        hasLiveApproval: false,
+        hasResumableUserInput: false,
         pendingMotion: null,
       }),
     ).toEqual({ label: " NORMAL ", tone: "unfocused" });
   });
 
-  test("shows INSERT when focused with composerFocused, NORMAL when focused in normal mode, APPROVE when pending", () => {
+  test("prioritizes APPROVE and INPUT even when unfocused, and defaults focused to true", () => {
     expect(
-      resolveThreadModeBadge({
-        focused: true,
-        composerFocused: true,
-        hasPendingApproval: false,
-        pendingMotion: null,
-      }),
-    ).toEqual({ label: " INSERT ", tone: "insert" });
-
-    expect(
-      resolveThreadModeBadge({
-        focused: true,
-        composerFocused: false,
-        hasPendingApproval: false,
-        pendingMotion: "g",
-      }),
-    ).toEqual({ label: " NORMAL g ", tone: "normal" });
-
-    expect(
-      resolveThreadModeBadge({
+      resolveThreadModePill({
         focused: false,
         composerFocused: true,
-        hasPendingApproval: true,
+        hasLiveApproval: true,
+        hasResumableUserInput: false,
         pendingMotion: null,
       }),
-    ).toEqual({ label: " APPROVE ", tone: "approve" });
+    ).toEqual({ label: " APPROVE ", tone: "warning" });
+
+    expect(
+      resolveThreadModePill({
+        focused: false,
+        composerFocused: true,
+        hasLiveApproval: false,
+        hasResumableUserInput: true,
+        pendingMotion: null,
+      }),
+    ).toEqual({ label: " INPUT ", tone: "indigo" });
+
+    expect(
+      resolveThreadModePill({
+        composerFocused: true,
+        hasLiveApproval: false,
+        hasResumableUserInput: false,
+        pendingMotion: null,
+      }),
+    ).toEqual({ label: " INSERT ", tone: "success" });
   });
 });
 
@@ -254,6 +260,19 @@ describe("issue #87: shelves-mode ungrouped thread boundary separator", () => {
     }
   });
 
+  test("separates ungrouped active threads when preceded by a Pinned thread group", () => {
+    const entries = presentSidebarThreads([
+      { environmentId: ENV_LOCAL, thread: makeThread("u1") },
+      { environmentId: ENV_LOCAL, thread: makeThread("u2") },
+    ]);
+
+    const items = buildGroupedSectionItems("active", entries, new Set(), {
+      precededByGroup: true,
+    });
+    expect(items.map((item) => item.kind)).toEqual(["separator", "thread", "thread"]);
+    expect(items[0]?.kind === "separator" ? items[0].label : null).toBe("Threads");
+  });
+
   test("also separates ungrouped threads when the preceding group is collapsed", () => {
     const entries = presentSidebarThreads([
       {
@@ -314,11 +333,37 @@ describe("issue #87: archive-and-advance selection", () => {
 });
 
 describe("issue #87: sidebar bottom utility bar padding layout", () => {
-  test("selects compact labels at 30ch single-pane, icons-only at 24ch, spaced labels at 32ch standalone", () => {
-    expect(resolveSidebarUtilityBarMode(30, false)).toBe("compact-labels");
-    expect(resolveSidebarUtilityBarMode(24, false)).toBe("icons-only");
-    expect(resolveSidebarUtilityBarMode(32, true)).toBe("spaced-labels");
-  });
+  for (const nerdFontIcons of [false, true]) {
+    test(`guarantees >= 1 cell gap between all 5 items at 30ch, 24ch, and 32ch (nerdFontIcons=${String(nerdFontIcons)})`, () => {
+      const ic = getIcons(nerdFontIcons);
+      const items = [
+        { icon: ic.settings, label: "Set" },
+        { icon: ic.pullRequest, label: "PRs" },
+        { icon: ic.issue, label: "Iss" },
+        { icon: ic.usage, label: "Use" },
+        { icon: ic.workflow, label: "Wf" },
+      ];
+
+      // 30ch single-pane (inner width = 27 after 1ch border + 2ch padding)
+      const mode30 = resolveSidebarUtilityBarMode(30, false, items);
+      const rendered30 = items.map((item) => formatSidebarUtilityBarItem(item, mode30));
+      expect(measureUtilityBarRowWidth(rendered30, 1)).toBeLessThanOrEqual(27);
+      expect(rendered30).toContain("PRs");
+
+      // 24ch narrow single-pane (inner width = 21)
+      const mode24 = resolveSidebarUtilityBarMode(24, false, items);
+      expect(mode24).toBe("icons-only");
+      const rendered24 = items.map((item) => formatSidebarUtilityBarItem(item, mode24));
+      expect(measureUtilityBarRowWidth(rendered24, 1)).toBeLessThanOrEqual(21);
+
+      // 32ch standalone (inner width = 30) fits full icon + label including PRs
+      const mode32 = resolveSidebarUtilityBarMode(32, true, items);
+      expect(mode32).toBe("icon-and-label");
+      const rendered32 = items.map((item) => formatSidebarUtilityBarItem(item, mode32));
+      expect(measureUtilityBarRowWidth(rendered32, 1)).toBeLessThanOrEqual(30);
+      expect(rendered32[1]).toContain("PRs");
+    });
+  }
 });
 
 describe("issue #87: initial workspace project scope resolution", () => {
@@ -377,7 +422,7 @@ describe("issue #87: initial workspace project scope resolution", () => {
 });
 
 describe("issue #87: live TUI integration checks", () => {
-  test("Ctrl+B open focuses Sidebar, Alt+B focuses visible Sidebar, unfocused Thread hides INSERT, and bottom bar has padding", async () => {
+  test("Ctrl+B open focuses Sidebar, Alt+B focuses visible Sidebar, e restores project, archive advances without cursor double-advance or last-thread re-selection", async () => {
     const pAlpha = makeProjectShell({ id: PROJ_A, title: "Alpha", workspaceRoot: "/workspace/alpha" });
     const pBeta = makeProjectShell({ id: PROJ_B, title: "Beta", workspaceRoot: "/workspace/beta" });
     const tGroup = makeThread("t-grp", {
@@ -386,10 +431,15 @@ describe("issue #87: live TUI integration checks", () => {
       group: { id: "grp-1", name: "Launch" },
       updatedAt: DateTime.makeUnsafe("2026-12-20T12:00:00.000Z"),
     });
-    const tUngrouped = makeThread("t-ungrouped", {
+    const tUngrouped1 = makeThread("t-u1", {
       projectId: PROJ_A,
-      title: "Standalone Thread",
+      title: "Standalone One",
       updatedAt: DateTime.makeUnsafe("2026-12-20T11:50:00.000Z"),
+    });
+    const tUngrouped2 = makeThread("t-u2", {
+      projectId: PROJ_A,
+      title: "Standalone Two",
+      updatedAt: DateTime.makeUnsafe("2026-12-20T11:45:00.000Z"),
     });
     const tRemote = makeThread("t-remote", {
       projectId: PROJ_B,
@@ -397,13 +447,16 @@ describe("issue #87: live TUI integration checks", () => {
       updatedAt: DateTime.makeUnsafe("2026-12-20T11:40:00.000Z"),
     });
 
+    let localThreads: OrchestrationV2ThreadShell[] = [tGroup, tUngrouped1, tUngrouped2];
     const archivedInputs: Array<{ threadId: string }> = [];
+    let deferRemoval = false;
+
     const runtime = createStubRuntime({
       environments: [
         {
           environmentId: ENV_LOCAL,
           label: "Local",
-          snapshot: makeShellSnapshot({ projects: [pAlpha], threads: [tGroup, tUngrouped] }),
+          snapshot: makeShellSnapshot({ projects: [pAlpha], threads: localThreads }),
         },
         {
           environmentId: ENV_REMOTE,
@@ -416,6 +469,13 @@ describe("issue #87: live TUI integration checks", () => {
           "test:archive",
           (arg) => {
             archivedInputs.push(arg.input);
+            if (!deferRemoval) {
+              localThreads = localThreads.filter((t) => t.id !== arg.input.threadId);
+              runtime.stub.setSnapshot(
+                ENV_LOCAL,
+                makeShellSnapshot({ projects: [pAlpha], threads: localThreads }),
+              );
+            }
             return undefined;
           },
         ),
@@ -439,16 +499,17 @@ describe("issue #87: live TUI integration checks", () => {
         renderChild: () => createComponent(SinglePaneShell, {}),
       });
 
-      // Synchronous initial workspace project scope applied before/at mount without flashing All projects
+      // Synchronous initial workspace project scope applied BEFORE first child render
       expect(h.appState.selectedProjectId()).toBe(PROJ_A);
       expect(h.appState.activeThread()?.threadId).toBe(ThreadId.make("t-grp"));
 
       await shell.waitForText("Grouped Thread");
-      await shell.waitForText("Standalone Thread");
+      await shell.waitForText("Standalone One");
       await shell.waitForText("Threads");
 
-      // Bottom utility bar at 130 cols (30ch sidebar) has clean right padding before │
+      // Bottom utility bar at 130 cols (30ch sidebar) has clean right padding before │ and keeps PRs
       const bottomLine = shell.getScreen().split("\n").at(-1) ?? "";
+      expect(bottomLine).toContain("PRs");
       expect(bottomLine).toContain("Wf │");
 
       // Initially main is focused -> Thread Surface shows INSERT
@@ -498,17 +559,140 @@ describe("issue #87: live TUI integration checks", () => {
         { description: "third e returns to All and restores Alpha project scope" },
       );
 
-      // Move cursor to Grouped Thread (index 1, after group header index 0) and press `a` to archive active thread
+      // Move cursor to Grouped Thread (index 1, after group header index 0) and press `a` to archive active thread.
+      // When snapshot removes Grouped Thread, active thread AND cursor must land on Standalone One (not double-advance to Standalone Two).
       shell.renderer.keyInput.emit("keypress", makeKeyEvent({ name: "j" }));
       await Bun.sleep(15);
       shell.renderer.keyInput.emit("keypress", makeKeyEvent({ name: "a" }));
       await shell.waitFor(
         () =>
           archivedInputs.length === 1 &&
-          h.appState.activeThread()?.threadId === ThreadId.make("t-ungrouped"),
-        { description: "pressing a on active thread archives it and advances to Standalone Thread" },
+          h.appState.activeThread()?.threadId === ThreadId.make("t-u1"),
+        { description: "pressing a on active thread archives it and advances to Standalone One" },
       );
       expect(archivedInputs[0]?.threadId).toBe("t-grp");
+
+      // Pressing `a` again immediately (without moving cursor) must archive Standalone One (proving cursor landed on t-u1, not t-u2!)
+      shell.renderer.keyInput.emit("keypress", makeKeyEvent({ name: "a" }));
+      await shell.waitFor(
+        () =>
+          archivedInputs.length === 2 &&
+          h.appState.activeThread()?.threadId === ThreadId.make("t-u2"),
+        { description: "second a archives Standalone One and advances to Standalone Two" },
+      );
+      expect(archivedInputs[1]?.threadId).toBe("t-u1");
+
+      // Archiving the LAST remaining thread while async removal is still in flight must NOT re-select t-u2
+      deferRemoval = true;
+      shell.renderer.keyInput.emit("keypress", makeKeyEvent({ name: "a" }));
+      await Bun.sleep(30);
+      expect(archivedInputs[2]?.threadId).toBe("t-u2");
+      expect(h.appState.activeThread()).toBeNull();
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  test("native split standalone ThreadSurface drops active INSERT when Sidebar Native Pane is focused", async () => {
+    const pAlpha = makeProjectShell({ id: PROJ_A, title: "Alpha", workspaceRoot: "/workspace/alpha" });
+    const t1 = makeThread("t-native", { projectId: PROJ_A, title: "Native Split Thread" });
+
+    const runtime = createStubRuntime({
+      environments: [
+        {
+          environmentId: ENV_LOCAL,
+          label: "Local",
+          snapshot: makeShellSnapshot({ projects: [pAlpha], threads: [t1] }),
+        },
+      ],
+    });
+
+    const h = await createVirtualTtyHarness({ runtime });
+    try {
+      const threadPane = await h.mountWithUi({
+        id: "main-thread",
+        kind: "thread",
+        primary: true,
+        cols: 100,
+        rows: 30,
+        renderChild: () => createComponent(ThreadSurface, { standalone: true }),
+      });
+
+      await threadPane.waitForText(" INSERT ");
+
+      // Switching focusedSurfaceId to "sidebar" switches the Thread Native Pane badge to muted NORMAL
+      h.appState.setFocusedSurfaceId("sidebar");
+      await threadPane.waitFor(
+        () =>
+          !threadPane.getScreen().includes(" INSERT ") &&
+          threadPane.getScreen().includes(" NORMAL "),
+        { description: "standalone ThreadSurface to drop INSERT when sidebar pane is focused" },
+      );
+
+      // Returning focus to "main-thread" restores INSERT
+      h.appState.setFocusedSurfaceId("main-thread");
+      await threadPane.waitForText(" INSERT ");
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  test("multi-env startup defers All projects and unrelated thread selection while primary snapshot is pending", async () => {
+    const pAlpha = makeProjectShell({ id: PROJ_A, title: "Alpha", workspaceRoot: "/workspace/alpha" });
+    const pBeta = makeProjectShell({ id: PROJ_B, title: "Beta", workspaceRoot: "/workspace/beta" });
+    const tLocal = makeThread("t-local", { projectId: PROJ_A, title: "Local Alpha Thread" });
+    const tRemote = makeThread("t-remote", { projectId: PROJ_B, title: "Remote Beta Thread" });
+
+    const runtime = createStubRuntime({
+      environments: [
+        {
+          environmentId: ENV_LOCAL,
+          label: "Local",
+          // Primary env has NOT loaded its snapshot yet!
+        },
+        {
+          environmentId: ENV_REMOTE,
+          label: "Remote",
+          snapshot: makeShellSnapshot({ projects: [pBeta], threads: [tRemote] }),
+        },
+      ],
+    });
+
+    const h = await createVirtualTtyHarness({
+      runtime,
+      configureAppState: (appState) => {
+        appState.requestLaunchCwdFilter("/workspace/alpha/src");
+      },
+    });
+
+    try {
+      const shell = await h.mountWithUi({
+        id: "main",
+        kind: "single-shell",
+        primary: true,
+        cols: 120,
+        rows: 34,
+        renderChild: () => createComponent(SinglePaneShell, {}),
+      });
+
+      await Bun.sleep(30);
+      // Must NOT flash "All projects" or select the unrelated remote thread while primary env is pending
+      expect(h.appState.activeThread()).toBeNull();
+      expect(shell.getScreen()).not.toContain("All projects");
+      expect(shell.getScreen()).not.toContain("Remote Beta Thread");
+
+      // Once primary env snapshot arrives, it immediately scopes to Alpha and selects Local Alpha Thread
+      runtime.stub.setSnapshot(
+        ENV_LOCAL,
+        makeShellSnapshot({ projects: [pAlpha], threads: [tLocal] }),
+      );
+      await shell.waitFor(
+        () =>
+          h.appState.selectedProjectId() === PROJ_A &&
+          h.appState.activeThread()?.threadId === ThreadId.make("t-local"),
+        { description: "primary snapshot arrival to scope to Alpha and select Local Alpha Thread" },
+      );
+      await shell.waitForText("Local Alpha Thread");
     } finally {
       await h.cleanup();
     }

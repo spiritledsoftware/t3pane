@@ -15,7 +15,7 @@ import { buildEditorArgv, resolveEditorCommand } from "../runtime/editor.ts";
 import { buildOscProgramStatusClear } from "../runtime/osc.ts";
 import { buildSelfArgv } from "../runtime/paths.ts";
 import type { AppState, OverlayMode, SurfaceKind } from "../state/appState.ts";
-import { resolveSinglePaneSidebarAction } from "../state/sidebarThreads.ts";
+import { resolveSinglePaneSidebarAction } from "../state/workspaceSurfaces.ts";
 import { supportsProgramStatusSurface } from "../state/programStatus.ts";
 import { computeSinglePaneFocusRegions } from "../ui/paneLayout.ts";
 import { createSocketRenderer, type VirtualTtyConnection } from "./virtualTty.ts";

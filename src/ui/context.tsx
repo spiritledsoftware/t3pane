@@ -275,7 +275,10 @@ export interface T3UiContextValue extends SurfaceManagerContext {
   readonly unsnoozeThread: (presented: EnvironmentThreadShell) => void;
   readonly archiveThread: (
     presented: EnvironmentThreadShell,
-    options?: { readonly candidates?: ReadonlyArray<ScopedThreadRef> },
+    options?: {
+      readonly candidates?: ReadonlyArray<ScopedThreadRef>;
+      readonly onAdvance?: (nextTarget: ScopedThreadRef | null) => void;
+    },
   ) => boolean;
   readonly activeThreadShell: Accessor<ScopedThread | null>;
   readonly selectedProject: Accessor<ScopedProject | null>;
@@ -388,11 +391,10 @@ export const T3UiProvider: ParentComponent<{
   const isPrimaryStatusOwner = props.surface.primary && hasProgramStatus;
   const hasShellSnapshotStatusAtom = runtime.atoms.allShellSnapshotStatusesAtom != null;
 
-  const shellSnapshotsByEnv = useDynamicAtom<ReadonlyMap<EnvironmentId, OrchestrationV2ShellSnapshot>>(
-    runtime.registry,
-    () => runtime.atoms.allShellSnapshotsAtom ?? null,
-    new Map(),
-  );
+  const shellSnapshotsByEnv: Accessor<ReadonlyMap<EnvironmentId, OrchestrationV2ShellSnapshot>> =
+    runtime.atoms.allShellSnapshotsAtom
+      ? useAtom(runtime.registry, runtime.atoms.allShellSnapshotsAtom)
+      : () => new Map();
 
   const shellSnapshotStatusesByEnv = useDynamicAtom<
     ReadonlyMap<EnvironmentId, EnvironmentShellState["status"]>
@@ -512,12 +514,15 @@ export const T3UiProvider: ParentComponent<{
       nowMs: snoozeWakeClock(),
     });
 
-  const listedThreads = createMemo<ReadonlyArray<ScopedThread>>(() =>
-    partitionPresentedSidebarThreads(scopedPresentedListedThreads(), {
+  const listedThreads = createMemo<ReadonlyArray<ScopedThread>>(() => {
+    if (appState.pendingLaunchCwd() !== null && appState.selectedProjectRef() === null) {
+      return [];
+    }
+    return partitionPresentedSidebarThreads(scopedPresentedListedThreads(), {
       nowMs: snoozeWakeClock(),
       boringSidebar: appState.preferences().boringSidebar,
-    }).ordered.map((entry) => entry.item),
-  );
+    }).ordered.map((entry) => entry.item);
+  });
 
   const snoozeThread = (
     presented: EnvironmentThreadShell,
@@ -549,9 +554,26 @@ export const T3UiProvider: ParentComponent<{
     appState.pushToast("Thread woken", "info");
   };
 
+  // Prune pending-archive keys once the archived thread disappears from allThreads()
+  createEffect(() => {
+    const pending = appState.archivingThreadKeys();
+    if (pending.size === 0) return;
+    const liveKeys = new Set(
+      allThreads().map((t) => threadKey({ environmentId: t.environmentId, threadId: t.thread.id })),
+    );
+    for (const key of pending) {
+      if (!liveKeys.has(key)) {
+        appState.clearThreadArchiving(key);
+      }
+    }
+  });
+
   const archiveThread = (
     presented: EnvironmentThreadShell,
-    options?: { readonly candidates?: ReadonlyArray<ScopedThreadRef> },
+    options?: {
+      readonly candidates?: ReadonlyArray<ScopedThreadRef>;
+      readonly onAdvance?: (nextTarget: ScopedThreadRef | null) => void;
+    },
   ): boolean => {
     const state = resolveArchiveActionState(presented);
     if (!state.canArchive) {
@@ -562,6 +584,12 @@ export const T3UiProvider: ParentComponent<{
       environmentId: presented.environmentId,
       threadId: presented.id,
     };
+    const archivedKey = threadKey(archivedRef);
+    const ordered =
+      options?.candidates ??
+      listedThreads().map((t) => ({ environmentId: t.environmentId, threadId: t.thread.id }));
+    const nextTarget = resolveNextThreadAfterArchive(ordered, archivedRef);
+
     const active = appState.activeThread();
     const activeListed = active ? resolveListedAncestorRef(active, allThreads()) : null;
     const isArchivingActive =
@@ -572,16 +600,17 @@ export const T3UiProvider: ParentComponent<{
         activeListed.environmentId === archivedRef.environmentId &&
         activeListed.threadId === archivedRef.threadId);
 
+    appState.markThreadArchiving(archivedKey);
     void runAtomCommand(runtime.registry, runtime.atoms.threadCommands.archive, {
       environmentId: presented.environmentId,
       input: { threadId: presented.id },
+    }).then((res) => {
+      if (res._tag === "Failure") {
+        appState.clearThreadArchiving(archivedKey);
+      }
     });
 
     if (isArchivingActive) {
-      const ordered =
-        options?.candidates ??
-        listedThreads().map((t) => ({ environmentId: t.environmentId, threadId: t.thread.id }));
-      const nextTarget = resolveNextThreadAfterArchive(ordered, archivedRef);
       if (nextTarget) {
         appState.selectThread(nextTarget.environmentId, nextTarget.threadId, false);
       } else {
@@ -591,6 +620,7 @@ export const T3UiProvider: ParentComponent<{
     } else {
       appState.pushToast("Archived thread", "info");
     }
+    options?.onAdvance?.(nextTarget);
     return true;
   };
 
@@ -661,15 +691,17 @@ export const T3UiProvider: ParentComponent<{
 
   const applyInitialThreadSelection = () => {
     if (appState.activeThread() || appState.activeDraft()) return;
-    // Wait for the primary environment snapshot when launchCwd scoping is still pending
-    // so we never briefly select an unrelated thread from All Projects or another env.
-    if (appState.pendingLaunchCwd() !== null) {
-      const preferredEnv = launchPreferredEnvId();
-      if (preferredEnv === null || !shellSnapshotsByEnv().has(preferredEnv)) {
-        return;
-      }
-    }
-    const candidates = listedThreads();
+    // Wait until launchCwd project scoping has resolved so we never briefly select
+    // an unrelated thread from All Projects or a secondary environment.
+    if (appState.pendingLaunchCwd() !== null) return;
+
+    const archiving = appState.archivingThreadKeys();
+    const candidates =
+      archiving.size === 0
+        ? listedThreads()
+        : listedThreads().filter(
+            (t) => !archiving.has(threadKey({ environmentId: t.environmentId, threadId: t.thread.id })),
+          );
     const firstActive = candidates.find((t) => !isThreadSettled(t.thread)) ?? candidates[0];
     if (firstActive) {
       appState.selectThread(firstActive.environmentId, firstActive.thread.id, false);

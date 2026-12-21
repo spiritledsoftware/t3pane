@@ -20,11 +20,11 @@ import {
   buildGroupedSectionItems,
   findFirstSelectableRowIndex,
   findLastSelectableRowIndex,
+  formatSidebarUtilityBarItem,
   isSelectableSidebarRow,
   pageSettledThreads,
   partitionPresentedSidebarThreads,
   presentSidebarThreads,
-  resolveNextThreadAfterArchive,
   resolveSidebarRowTimeDescriptor,
   resolveSidebarUtilityBarMode,
   resolveSnoozeActionState,
@@ -32,6 +32,7 @@ import {
   stepSelectableRowIndex,
   toggleSidebarGroupCollapsed,
   type PresentedSidebarThread,
+  type SidebarUtilityBarItem,
 } from "../../state/sidebarThreads.ts";
 import {
   formatThreadStatusBadge,
@@ -63,6 +64,10 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
   const [renamingThread, setRenamingThread] = createSignal<ScopedThreadRef | null>(null);
   const [renameDraft, setRenameDraft] = createSignal("");
   const [cursorIndex, setCursorIndex] = createSignal(0);
+  const [pendingArchiveCursor, setPendingArchiveCursor] = createSignal<{
+    readonly archived: ScopedThreadRef;
+    readonly target: ScopedThreadRef;
+  } | null>(null);
 
   const paneWidth = usePaneWidth();
   const width = () => Math.max(16, paneWidth());
@@ -108,9 +113,13 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     },
   );
 
-  const scopedListedThreads = createMemo<ReadonlyArray<ScopedThread>>(() =>
-    filterListedThreads(ui.allThreads(), effectiveScope()),
-  );
+  const isAwaitingLaunchScope = () =>
+    ui.appState.pendingLaunchCwd() !== null && ui.selectedProject() === null;
+
+  const scopedListedThreads = createMemo<ReadonlyArray<ScopedThread>>(() => {
+    if (isAwaitingLaunchScope()) return [];
+    return filterListedThreads(ui.allThreads(), effectiveScope());
+  });
 
   // Present scoped listed threads once so filters, shelves, timers, and rows reuse the same shells.
   const presentedScopedThreads = createMemo<ReadonlyArray<PresentedSidebarThread<ScopedThread>>>(
@@ -175,8 +184,9 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     const appendGroupedSection = (
       section: ThreadListSection,
       entries: ReadonlyArray<PresentedSidebarThread<ScopedThread>>,
+      options?: { readonly precededByGroup?: boolean },
     ) => {
-      for (const desc of buildGroupedSectionItems(section, entries, collapsedGroups)) {
+      for (const desc of buildGroupedSectionItems(section, entries, collapsedGroups, options)) {
         if (desc.kind === "group") {
           out.push({
             kind: "group",
@@ -296,7 +306,10 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
         }
       }
     } else {
-      appendGroupedSection("active", partition.active);
+      const pinnedEndsWithGroup = Boolean(partition.pinned.at(-1)?.item.thread.group);
+      appendGroupedSection("active", partition.active, {
+        precededByGroup: pinnedEndsWithGroup,
+      });
 
       // Working shelf (shelves mode only)
       if (partition.working.length > 0) {
@@ -401,6 +414,28 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
   createEffect(() => {
     const list = rows();
     const len = list.length;
+    const pending = pendingArchiveCursor();
+    if (pending) {
+      const archivedStillPresent = list.some(
+        (r) =>
+          r.kind === "thread" &&
+          r.item.environmentId === pending.archived.environmentId &&
+          r.item.thread.id === pending.archived.threadId,
+      );
+      const targetIdx = list.findIndex(
+        (r) =>
+          r.kind === "thread" &&
+          r.item.environmentId === pending.target.environmentId &&
+          r.item.thread.id === pending.target.threadId,
+      );
+      if (targetIdx >= 0) {
+        setCursorIndex(targetIdx);
+      }
+      if (!archivedStillPresent || targetIdx < 0) {
+        setPendingArchiveCursor(null);
+      }
+      return;
+    }
     if (len === 0) return;
     const cur = cursorIndex();
     if (cur >= len) {
@@ -499,16 +534,19 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     const total = currentRows.length;
     if (noModifiers && (key.name === "down" || key.name === "j")) {
       key.preventDefault();
+      setPendingArchiveCursor(null);
       if (total > 0) setCursorIndex((i) => stepSelectableRowIndex(currentRows, i, 1));
       return;
     }
     if (noModifiers && (key.name === "up" || key.name === "k")) {
       key.preventDefault();
+      setPendingArchiveCursor(null);
       if (total > 0) setCursorIndex((i) => stepSelectableRowIndex(currentRows, i, -1));
       return;
     }
     if (noModifiers && key.name === "g" && key.shift) {
       key.preventDefault();
+      setPendingArchiveCursor(null);
       if (total > 0) setCursorIndex(findLastSelectableRowIndex(currentRows));
       return;
     }
@@ -687,21 +725,14 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
         .filter((r): r is Extract<SidebarRow, { kind: "thread" }> => r.kind === "thread")
         .map((r) => ({ environmentId: r.item.environmentId, threadId: r.item.thread.id }));
       const archivedRef = { environmentId, threadId: thread.id };
-      const archived = ui.archiveThread(row.presented, { candidates: renderedThreads });
-      if (archived) {
-        const nextTarget = resolveNextThreadAfterArchive(renderedThreads, archivedRef);
-        if (nextTarget) {
-          const nextRowIdx = currentRows.findIndex(
-            (r) =>
-              r.kind === "thread" &&
-              r.item.environmentId === nextTarget.environmentId &&
-              r.item.thread.id === nextTarget.threadId,
-          );
-          if (nextRowIdx >= 0) {
-            setCursorIndex(nextRowIdx);
+      ui.archiveThread(row.presented, {
+        candidates: renderedThreads,
+        onAdvance: (nextTarget) => {
+          if (nextTarget) {
+            setPendingArchiveCursor({ archived: archivedRef, target: nextTarget });
           }
-        }
-      }
+        },
+      });
       return;
     }
     if (noModifiers && key.name === "d") {
@@ -725,7 +756,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
   const activeFilterProject = createMemo(() => {
     const selected = ui.selectedProject();
     if (selected) return selected.project.title;
-    if (!ui.activeShellSnapshot() && ui.appState.pendingLaunchCwd() !== null) {
+    if (isAwaitingLaunchScope()) {
       return "…";
     }
     return "All projects";
@@ -919,11 +950,13 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
               <text fg={c().sidebarMutedForeground}>
                 {!ui.activeShellSnapshot()
                   ? "Connecting to T3 Code…"
-                  : ui.appState.selectedProjectId() !== null
-                    ? scopedListedThreads().length === 0
-                      ? `No threads in ${truncateText(activeFilterProject(), Math.max(8, width() - 16))}.`
-                      : `No matching threads in ${truncateText(activeFilterProject(), Math.max(8, width() - 24))}.`
-                    : "No matching threads."}
+                  : isAwaitingLaunchScope()
+                    ? "Scoping workspace…"
+                    : ui.appState.selectedProjectId() !== null
+                      ? scopedListedThreads().length === 0
+                        ? `No threads in ${truncateText(activeFilterProject(), Math.max(8, width() - 16))}.`
+                        : `No matching threads in ${truncateText(activeFilterProject(), Math.max(8, width() - 24))}.`
+                      : "No matching threads."}
               </text>
               <Show when={ui.activeShellSnapshot()}>
                 <box flexDirection="column" gap={0}>
@@ -970,10 +1003,16 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
 
               if (row.kind === "separator") {
                 const sepLabel = row.label ? ` ${row.label} ` : "";
-                const innerW = Math.max(4, width() - (props.standalone ? 2 : 3));
-                const dashTotal = Math.max(2, innerW - sepLabel.length);
-                const leftDash = "─".repeat(Math.max(1, Math.min(2, Math.floor(dashTotal / 2))));
-                const rightDash = "─".repeat(Math.max(1, dashTotal - leftDash.length));
+                const dashes = () => {
+                  const innerW = Math.max(4, width() - (props.standalone ? 2 : 3));
+                  const dashTotal = Math.max(2, innerW - sepLabel.length);
+                  const leftLen = Math.max(1, Math.min(2, Math.floor(dashTotal / 2)));
+                  const rightLen = Math.max(1, dashTotal - leftLen);
+                  return {
+                    left: "─".repeat(leftLen),
+                    right: "─".repeat(rightLen),
+                  };
+                };
                 return (
                   <box
                     flexDirection="row"
@@ -984,7 +1023,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
                     overflow="hidden"
                   >
                     <text fg={c().sidebarBorder} wrapMode="none">
-                      {leftDash}
+                      {dashes().left}
                     </text>
                     <Show when={row.label}>
                       <text fg={c().sidebarMutedForeground} wrapMode="none">
@@ -992,7 +1031,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
                       </text>
                     </Show>
                     <text fg={c().sidebarBorder} wrapMode="none">
-                      {rightDash}
+                      {dashes().right}
                     </text>
                   </box>
                 );
@@ -1234,13 +1273,20 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
       {/* Bottom Utility Navigation Rail (collapses automatically on short compact panes) */}
       <Show when={!shortPane()}>
         {(() => {
-          const barMode = () => resolveSidebarUtilityBarMode(width(), Boolean(props.standalone));
-          const formatItem = (icon: string, label: string, compactLabel = label) => {
-            const mode = barMode();
-            if (mode === "icons-only") return icon;
-            if (mode === "compact-labels") return `${icon} ${compactLabel}`;
-            return `${icon} ${label}`;
+          const utilityItems = (): ReadonlyArray<SidebarUtilityBarItem> => {
+            const ic = ui.icons();
+            return [
+              { icon: ic.settings, label: "Set" },
+              { icon: ic.pullRequest, label: "PRs" },
+              { icon: ic.issue, label: "Iss" },
+              { icon: ic.usage, label: "Use" },
+              { icon: ic.workflow, label: "Wf" },
+            ];
           };
+          const barMode = () =>
+            resolveSidebarUtilityBarMode(width(), Boolean(props.standalone), utilityItems());
+          const labelFor = (index: number) =>
+            formatSidebarUtilityBarItem(utilityItems()[index]!, barMode());
           return (
             <box
               flexDirection="row"
@@ -1260,35 +1306,35 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
                 wrapMode="none"
                 onMouseDown={() => void ui.dispatchCommand("settings.open")}
               >
-                {formatItem(ui.icons().settings, "Set")}
+                {labelFor(0)}
               </text>
               <text
                 fg={c().sidebarMutedForeground}
                 wrapMode="none"
                 onMouseDown={() => void ui.dispatchCommand("pullRequests.open")}
               >
-                {formatItem(ui.icons().pullRequest, "PRs", "PR")}
+                {labelFor(1)}
               </text>
               <text
                 fg={c().sidebarMutedForeground}
                 wrapMode="none"
                 onMouseDown={() => void ui.dispatchCommand("issues.open")}
               >
-                {formatItem(ui.icons().issue, "Iss")}
+                {labelFor(2)}
               </text>
               <text
                 fg={c().sidebarMutedForeground}
                 wrapMode="none"
                 onMouseDown={() => void ui.dispatchCommand("usage.open")}
               >
-                {formatItem(ui.icons().usage, "Use")}
+                {labelFor(3)}
               </text>
               <text
                 fg={c().sidebarMutedForeground}
                 wrapMode="none"
                 onMouseDown={() => void ui.dispatchCommand("workflows.open")}
               >
-                {formatItem(ui.icons().workflow, "Wf")}
+                {labelFor(4)}
               </text>
             </box>
           );

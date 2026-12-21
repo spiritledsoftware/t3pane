@@ -430,6 +430,25 @@ export function createAppState(options?: CreateAppStateOptions) {
   const clearPendingLaunchCwd = () => {
     if (pendingLaunchCwd() !== null) setPendingLaunchCwd(null);
   };
+  const [archivingThreadKeys, setArchivingThreadKeys] = createSignal<ReadonlySet<string>>(
+    new Set(),
+  );
+  const markThreadArchiving = (key: string) => {
+    setArchivingThreadKeys((prev) => {
+      if (prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  };
+  const clearThreadArchiving = (key: string) => {
+    setArchivingThreadKeys((prev) => {
+      if (!prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.delete(key);
+      return next;
+    });
+  };
   const [collapsedGroups, setCollapsedGroups] = createSignal<ReadonlySet<string>>(new Set());
   const [collapsedProjects, setCollapsedProjects] = createSignal<ReadonlySet<string>>(new Set());
   const [settledVisibleCount, setSettledVisibleCount] = createSignal(25);
@@ -933,6 +952,9 @@ export function createAppState(options?: CreateAppStateOptions) {
     pendingLaunchCwd,
     requestLaunchCwdFilter,
     clearPendingLaunchCwd,
+    archivingThreadKeys,
+    markThreadArchiving,
+    clearThreadArchiving,
     collapsedGroups,
     setCollapsedGroups,
     collapsedProjects,

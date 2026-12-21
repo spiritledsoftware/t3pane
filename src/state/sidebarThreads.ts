@@ -406,65 +406,6 @@ export function resolveSidebarRowTimeDescriptor(
   };
 }
 
-export interface SinglePaneSidebarState {
-  readonly sidebarVisible: boolean;
-  readonly focusedRegion: "sidebar" | "main" | "right";
-  readonly rightPanelMaximized: boolean;
-}
-
-/**
- * Pure routing helper for toggling or focusing the Sidebar in single-pane mode:
- * - Opening a hidden (or maximized-right-obscured) Sidebar immediately focuses it.
- * - Toggling a visible Sidebar hides it and returns focus to `main` if Sidebar was focused.
- * - Focusing the Sidebar guarantees it is visible and focused.
- */
-export function resolveSinglePaneSidebarAction(
-  state: SinglePaneSidebarState,
-  action: "toggle" | "focus",
-): SinglePaneSidebarState {
-  if (action === "focus" || !state.sidebarVisible || state.rightPanelMaximized) {
-    return {
-      sidebarVisible: true,
-      focusedRegion: "sidebar",
-      rightPanelMaximized: false,
-    };
-  }
-  return {
-    sidebarVisible: false,
-    focusedRegion: state.focusedRegion === "sidebar" ? "main" : state.focusedRegion,
-    rightPanelMaximized: false,
-  };
-}
-
-export interface ThreadModeBadgeDescriptor {
-  readonly label: string;
-  readonly tone: "approve" | "insert" | "normal" | "unfocused";
-}
-
-/**
- * Resolve the Thread Surface statusline mode badge label and semantic tone.
- * When unfocused (e.g. while navigating the Sidebar), never show an active green
- * `INSERT` badge; render a muted `NORMAL` badge unless an approval is pending.
- */
-export function resolveThreadModeBadge(options: {
-  readonly focused: boolean;
-  readonly composerFocused: boolean;
-  readonly hasPendingApproval: boolean;
-  readonly pendingMotion: string | null;
-}): ThreadModeBadgeDescriptor {
-  if (options.hasPendingApproval) {
-    return { label: " APPROVE ", tone: "approve" };
-  }
-  if (!options.focused) {
-    return { label: " NORMAL ", tone: "unfocused" };
-  }
-  if (options.composerFocused) {
-    return { label: " INSERT ", tone: "insert" };
-  }
-  const m = options.pendingMotion;
-  return { label: m ? ` NORMAL ${m} ` : " NORMAL ", tone: "normal" };
-}
-
 export type GroupedSectionItem<T extends SidebarThreadEntry> =
   | {
       readonly kind: "group";
@@ -487,16 +428,17 @@ export type GroupedSectionItem<T extends SidebarThreadEntry> =
 
 /**
  * Build grouped section rows for a sidebar shelf, inserting a visual separator
- * whenever ungrouped threads immediately follow a thread group so group
- * membership is unambiguous.
+ * whenever ungrouped threads immediately follow a thread group (including across
+ * a preceding Pinned shelf that ended with a group) so group membership is unambiguous.
  */
 export function buildGroupedSectionItems<T extends SidebarThreadEntry>(
   section: ThreadListSection,
   entries: ReadonlyArray<PresentedSidebarThread<T>>,
   collapsedGroups: ReadonlySet<string>,
+  options?: { readonly precededByGroup?: boolean },
 ): GroupedSectionItem<T>[] {
   const out: GroupedSectionItem<T>[] = [];
-  let prevWasGroup = false;
+  let prevWasGroup = options?.precededByGroup === true;
   let i = 0;
 
   while (i < entries.length) {
@@ -600,31 +542,79 @@ export function resolveNextThreadAfterArchive(
   const idx = orderedThreads.findIndex(
     (t) => t.environmentId === archived.environmentId && t.threadId === archived.threadId,
   );
-  if (idx < 0) {
-    return (
-      orderedThreads.find(
-        (t) => !(t.environmentId === archived.environmentId && t.threadId === archived.threadId),
-      ) ?? null
-    );
-  }
+  if (idx < 0) return orderedThreads[0] ?? null;
   return orderedThreads[idx + 1] ?? orderedThreads[idx - 1] ?? null;
 }
 
-export type SidebarUtilityBarMode = "spaced-labels" | "compact-labels" | "icons-only";
+export type SidebarUtilityBarMode = "icon-and-label" | "label-only" | "icons-only";
+
+export interface SidebarUtilityBarItem {
+  readonly icon: string;
+  readonly label: string;
+}
 
 /**
- * Choose label density for the Sidebar bottom utility rail given the outer
- * sidebar width and whether it is standalone (no right border), always reserving
- * 1ch left + 1ch right horizontal padding so items never sit flush against the border.
+ * Measure total display cells required to render `texts` in a single horizontal row
+ * with at least `minGap` cells between every adjacent pair.
+ */
+export function measureUtilityBarRowWidth(
+  texts: ReadonlyArray<string>,
+  minGap = 1,
+): number {
+  if (texts.length === 0) return 0;
+  let total = 0;
+  for (const text of texts) {
+    total += Bun.stringWidth(text);
+  }
+  return total + minGap * (texts.length - 1);
+}
+
+/**
+ * Choose the Sidebar bottom utility bar presentation given outer `width`, `standalone`
+ * status, and the actual icon+label items (accounting for wide Unicode glyphs like `⚡`).
+ * Always reserves 1ch left + 1ch right horizontal padding plus >= 1 cell gap between
+ * every adjacent pair so items never collide or touch the vertical border.
  */
 export function resolveSidebarUtilityBarMode(
   width: number,
   standalone: boolean,
+  items: ReadonlyArray<SidebarUtilityBarItem>,
 ): SidebarUtilityBarMode {
   const borderCells = standalone ? 0 : 1;
   const horizontalPadding = 2; // 1ch left + 1ch right
   const innerWidth = width - borderCells - horizontalPadding;
-  if (innerWidth >= 28) return "spaced-labels";
-  if (innerWidth >= 27) return "compact-labels";
+
+  const iconAndLabelWidth = measureUtilityBarRowWidth(
+    items.map((item) => `${item.icon} ${item.label}`),
+    1,
+  );
+  if (innerWidth >= iconAndLabelWidth) {
+    return "icon-and-label";
+  }
+
+  // On narrow sidebars (< 28ch), use crisp icon-only rail; at wide widths (e.g. 30ch)
+  // where icon+label would jam items together, render clean text-only labels with generous gaps.
+  const labelOnlyWidth = measureUtilityBarRowWidth(
+    items.map((item) => item.label),
+    1,
+  );
+  if (width >= 28 && innerWidth >= labelOnlyWidth) {
+    return "label-only";
+  }
+
   return "icons-only";
+}
+
+export function formatSidebarUtilityBarItem(
+  item: SidebarUtilityBarItem,
+  mode: SidebarUtilityBarMode,
+): string {
+  switch (mode) {
+    case "icon-and-label":
+      return `${item.icon} ${item.label}`;
+    case "label-only":
+      return item.label;
+    case "icons-only":
+      return item.icon;
+  }
 }
