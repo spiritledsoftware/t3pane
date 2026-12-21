@@ -88,6 +88,26 @@ function ctx(overrides: Partial<TuiKeyContextInput> = {}, leaderKey = "space") {
   );
 }
 
+async function waitForCondition(
+  predicate: () => boolean,
+  describeState: () => string,
+  options: { readonly timeoutMs?: number; readonly intervalMs?: number } = {},
+): Promise<void> {
+  const timeoutMs = options.timeoutMs ?? 2000;
+  const intervalMs = options.intervalMs ?? 20;
+  const deadline = Date.now() + timeoutMs;
+
+  while (!predicate()) {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      throw new Error(
+        `Timed out after ${timeoutMs}ms waiting for condition (${describeState()})`,
+      );
+    }
+    await Bun.sleep(Math.min(intervalMs, remainingMs));
+  }
+}
+
 describe("Command ID taxonomy & metadata", () => {
   test("accepts every upstream STATIC_KEYBINDING_COMMANDS entry, script.<id>.run, and TUI-only commands", () => {
     for (const cmd of STATIC_KEYBINDING_COMMANDS) {
@@ -497,11 +517,18 @@ describe("tui-keybindings.json JSONC persistence, migration, comment preservatio
       );
       try {
         fs.writeFileSync(kbPath, `[{ "key": "ctrl+o", "command": "chat.new" }]\n`, "utf8");
-        await Bun.sleep(150);
+        await waitForCondition(
+          () => updates.includes(1),
+          () => `expected updates to contain 1; observed updates=${JSON.stringify(updates)}`,
+        );
         expect(updates).toContain(1);
 
         fs.unlinkSync(kbPath);
-        await Bun.sleep(150);
+        await waitForCondition(
+          () => updates.at(-1) === 0,
+          () =>
+            `expected updates.at(-1) to be 0; observed updates=${JSON.stringify(updates)}, fileExists=${fs.existsSync(kbPath)}`,
+        );
         expect(updates.at(-1)).toBe(0);
         expect(fs.existsSync(kbPath)).toBe(false);
       } finally {
