@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { EnvironmentId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { displayWidth } from "../src/ui/paneLayout.ts";
 import { createVirtualTtyHarness, makeKeyEvent } from "./helpers/liveTuiHarness.ts";
 import { createStubRuntime } from "./helpers/mockRuntime.ts";
 
@@ -312,7 +313,7 @@ describe("SettingsSurface design compliance (#91)", () => {
     const h = await createVirtualTtyHarness({ runtime });
     try {
       h.appState.setSettingsSection("appearance");
-      h.appState.updateTuiSettings({ ansiColors: true });
+      h.appState.updateTuiSettings({ ansiColors: true, nerdFontIcons: false });
 
       const surface = await h.mountSurface({
         id: "settings-appearance",
@@ -333,11 +334,16 @@ describe("SettingsSurface design compliance (#91)", () => {
       expect(screen).toContain("ANSI-16 Terminal Palette is active");
       expectNoRoundedCorners(screen);
 
-      // Every visible theme row containing swatches must place `██ ██ ██` at the exact same column
+      // Every visible theme row containing swatches must place `██ ██ ██` at the exact same
+      // terminal display column (measured via displayWidth, not UTF-16 code units, since left-nav
+      // rows sharing the same Y-coordinate may contain 2-cell 1-code-unit glyphs like `☰` / `⚡`).
       const swatchColumns = screen
         .split("\n")
-        .map((line) => line.indexOf("██ ██ ██"))
-        .filter((idx) => idx >= 0);
+        .map((line) => {
+          const idx = line.indexOf("██ ██ ██");
+          return idx >= 0 ? displayWidth(line.slice(0, idx)) : -1;
+        })
+        .filter((col) => col >= 0);
 
       expect(swatchColumns.length).toBeGreaterThanOrEqual(3);
       const firstCol = swatchColumns[0]!;
