@@ -969,7 +969,7 @@ export const T3UiProvider: ParentComponent<{
       ? threadKey({ environmentId: active.environmentId, threadId: active.thread.id })
       : null;
 
-    const readyPresentedThreads = presentedListedThreads()
+    const readyPresentedThreads = allPresentedListedThreads()
       .filter((entry) => readyEnvs.has(entry.item.environmentId))
       .map((entry) => entry.presented);
 
