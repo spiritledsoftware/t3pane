@@ -13,7 +13,6 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { Atom, AtomRegistry } from "effect/reactivity";
-import { createAppState } from "../src/state/appState.ts";
 import {
   buildThreadStatusContext,
   presentThreadForStatus,
@@ -500,9 +499,12 @@ describe("Surface integration for visit tracking, shared status context, and mul
       },
     });
 
-    const appState = createAppState();
-    appState.setActiveEnvironmentId(ENV_LOCAL);
-    const h = await createVirtualTtyHarness({ runtime, appState });
+    const h = await createVirtualTtyHarness({
+      runtime,
+      configureAppState: (appState) => {
+        appState.setActiveEnvironmentId(ENV_LOCAL);
+      },
+    });
 
     try {
       await h.mountSurface({
@@ -644,9 +646,12 @@ describe("Surface integration for visit tracking, shared status context, and mul
       },
     });
 
-    const appState = createAppState();
-    appState.selectThread(ENV_LOCAL, localThreadId, false);
-    const h = await createVirtualTtyHarness({ runtime, appState });
+    const h = await createVirtualTtyHarness({
+      runtime,
+      configureAppState: (appState) => {
+        appState.selectThread(ENV_LOCAL, localThreadId, false);
+      },
+    });
 
     try {
       const probe = await h.mountWithUi({
@@ -670,12 +675,12 @@ describe("Surface integration for visit tracking, shared status context, and mul
       ]);
 
       // thread.toggleRead on interrupted thread refuses to call markUnread
-      appState.selectThread(ENV_REMOTE, remoteThreadId, false);
+      h.appState.selectThread(ENV_REMOTE, remoteThreadId, false);
       await probe.ui.dispatchCommand("thread.toggleRead");
       expect(markUnreads).toHaveLength(0);
 
       // Reset active thread to ENV_LOCAL so primaryEnvId() === ENV_LOCAL, then rename ENV_REMOTE row in Sidebar
-      appState.selectThread(ENV_LOCAL, localThreadId, false);
+      h.appState.selectThread(ENV_LOCAL, localThreadId, false);
       const sidebar = await h.mountSurface({
         id: "sidebar-rename",
         kind: "sidebar",

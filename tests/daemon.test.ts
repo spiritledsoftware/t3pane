@@ -118,11 +118,11 @@ describe("daemon Unix-socket server & multi-surface attach", () => {
     const onUnhandled = (reason: unknown) => {
       unhandled.push(reason);
     };
-    process.on("unhandledRejection", onUnhandled);
 
     const h = await startLiveDaemonHarness({ mountFn: async () => {} });
 
     try {
+      process.on("unhandledRejection", onUnhandled);
       // 1. Malformed HELLO closes the offending connection cleanly without crashing daemon
       await new Promise<void>((resolve, reject) => {
         const sock = net.createConnection(h.socketPath);

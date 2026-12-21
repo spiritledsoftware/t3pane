@@ -9,7 +9,6 @@ import {
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-import { createAppState } from "../src/state/appState.ts";
 import {
   createOscTrackerState,
   deriveThreadOscStatus,
@@ -732,9 +731,12 @@ describe("T3UiProvider OSC emission integration", () => {
       ],
     });
 
-    const appState = createAppState();
-    appState.selectThread(ENV_LOCAL, runningId, false);
-    const h = await createVirtualTtyHarness({ runtime, appState });
+    const h = await createVirtualTtyHarness({
+      runtime,
+      configureAppState: (appState) => {
+        appState.selectThread(ENV_LOCAL, runningId, false);
+      },
+    });
 
     try {
       const primary = await h.mountSurface({
@@ -763,7 +765,7 @@ describe("T3UiProvider OSC emission integration", () => {
       );
 
       // Switch primary pane from running thread to idle thread: updates title, zero Turn completed
-      appState.selectThread(ENV_LOCAL, idleId, false);
+      h.appState.selectThread(ENV_LOCAL, idleId, false);
       await primary.waitFor(
         () => primary.rawWrites.some((w) => w.includes("Idle notes — t3pane")),
         { description: "primary pane OSC 2 title to update to Idle notes" },

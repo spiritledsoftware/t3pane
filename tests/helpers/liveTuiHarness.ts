@@ -1,4 +1,4 @@
-import type { CliRenderer, KeyEvent } from "@opentui/core";
+import { KeyEvent, type CliRenderer, type ParsedKey } from "@opentui/core";
 import { render } from "@opentui/solid";
 import fs from "node:fs";
 import net from "node:net";
@@ -67,6 +67,31 @@ function isOutputBusyError(err: unknown): boolean {
     err.message.includes("OutputBusy") ||
     (err as { status?: number }).status === -13
   );
+}
+
+/**
+ * Constructs a real OpenTUI `KeyEvent` instance from partial key fields (zero unsafe casts).
+ */
+export function makeKeyEvent(partial: Partial<ParsedKey> & { readonly name: string }): KeyEvent {
+  return new KeyEvent({
+    name: partial.name,
+    ctrl: partial.ctrl ?? false,
+    meta: partial.meta ?? false,
+    shift: partial.shift ?? false,
+    option: partial.option ?? false,
+    sequence: partial.sequence ?? "",
+    number: partial.number ?? false,
+    raw: partial.raw ?? partial.sequence ?? "",
+    eventType: partial.eventType ?? "press",
+    source: partial.source ?? "raw",
+    ...(partial.code !== undefined ? { code: partial.code } : {}),
+    ...(partial.super !== undefined ? { super: partial.super } : {}),
+    ...(partial.hyper !== undefined ? { hyper: partial.hyper } : {}),
+    ...(partial.capsLock !== undefined ? { capsLock: partial.capsLock } : {}),
+    ...(partial.numLock !== undefined ? { numLock: partial.numLock } : {}),
+    ...(partial.baseCode !== undefined ? { baseCode: partial.baseCode } : {}),
+    ...(partial.repeated !== undefined ? { repeated: partial.repeated } : {}),
+  });
 }
 
 export interface ShortSocketAllocation {
@@ -185,9 +210,14 @@ export interface AttachSurfaceOptions {
 export interface AttachedSurfaceHandle {
   readonly surfaceId: string;
   readonly socket: net.Socket;
+  readonly socketErrors: ReadonlyArray<Error>;
   readonly sendKeys: (data: string | Buffer) => void;
   readonly resize: (cols: number, rows: number) => void;
   readonly getRawOutput: () => string;
+  /**
+   * Returns the cumulative ANSI-stripped `FrameType.OUTPUT` stream received since attach
+   * or the last `clearOutput()` call.
+   */
   readonly getScreen: () => string;
   readonly clearOutput: () => void;
   readonly waitFor: (
@@ -204,10 +234,15 @@ export interface AttachedSurfaceHandle {
 export interface LiveDaemonHarnessOptions {
   readonly runtime?: T3ClientRuntime;
   readonly appState?: AppState;
+  readonly configureAppState?: (appState: AppState) => void;
   readonly mux?: MuxProvider;
   readonly sessionName?: string;
   readonly mountFn?: SurfaceMountFn;
   readonly createRendererFn?: typeof createSocketRenderer;
+  /**
+   * Isolates `T3_HOME`, `XDG_CONFIG_HOME`, and `XDG_STATE_HOME` under the harness temp dir.
+   * Defaults to `true` so tests never touch host session files or preferences.
+   */
   readonly isolateHome?: boolean;
   readonly beforeStart?: (ctx: { readonly tempDir: string }) => void | Promise<void>;
 }
@@ -231,21 +266,26 @@ let daemonSeq = 0;
 /**
  * Starts a real `startDaemonServer` over a short, `sun_path`-safe Unix socket with
  * `NoneMuxProvider` and `mountSurface` by default, supporting attaching one or more surfaces
- * via `FrameType.HELLO` and deterministic cleanup.
+ * via `FrameType.HELLO` and deterministic teardown of both client sockets and server-side renderers.
  */
 export async function startLiveDaemonHarness(
   options: LiveDaemonHarnessOptions = {},
 ): Promise<LiveDaemonHarness> {
   const socketAlloc = allocateShortSocketPath("t3p-");
-  const envGuard = options.isolateHome ? isolateTestEnv(socketAlloc.dir) : null;
+  const isolateHome = options.isolateHome ?? true;
+  const envGuard = isolateHome ? isolateTestEnv(socketAlloc.dir) : null;
   const attachedSockets = new Set<net.Socket>();
   let daemon: DaemonServerHandle | null = null;
-  let runtime: T3ClientRuntime | null = null;
+  let runtime: T3ClientRuntime | null = options.runtime ?? null;
   let cleanedUp = false;
 
   const cleanup = async () => {
     if (cleanedUp) return;
     cleanedUp = true;
+    if (daemon) {
+      // Tear down and await all server-side OpenTUI renderers before closing client sockets.
+      await daemon.surfaceManager.detachAll().catch(() => {});
+    }
     for (const sock of attachedSockets) {
       try {
         sock.destroy();
@@ -253,6 +293,7 @@ export async function startLiveDaemonHarness(
     }
     attachedSockets.clear();
     if (daemon) {
+      await daemon.surfaceManager.quitAll().catch(() => {});
       await daemon.close().catch(() => {});
     }
     if (runtime) {
@@ -266,8 +307,9 @@ export async function startLiveDaemonHarness(
     if (options.beforeStart) {
       await options.beforeStart({ tempDir: socketAlloc.dir });
     }
-    runtime = options.runtime ?? createStubRuntime();
+    runtime = runtime ?? createStubRuntime();
     const appState = options.appState ?? createAppState();
+    options.configureAppState?.(appState);
     const mux = options.mux ?? new NoneMuxProvider();
     const sessionName = options.sessionName ?? `t3p-${process.pid}-${++daemonSeq}`;
 
@@ -290,6 +332,7 @@ export async function startLiveDaemonHarness(
       const rows = attachOpts.rows ?? 36;
       const env = { TERM: "xterm-256color", ...attachOpts.env };
       let rawOutput = "";
+      const socketErrors: Error[] = [];
 
       const socket = net.createConnection(socketAlloc.socketPath);
       attachedSockets.add(socket);
@@ -304,7 +347,8 @@ export async function startLiveDaemonHarness(
       });
 
       await new Promise<void>((resolve, reject) => {
-        socket.once("connect", () => {
+        const onConnect = () => {
+          socket.off("error", onError);
           socket.write(
             encodeJsonFrame(FrameType.HELLO, {
               surfaceId,
@@ -315,8 +359,19 @@ export async function startLiveDaemonHarness(
             }),
           );
           resolve();
-        });
-        socket.once("error", reject);
+        };
+        const onError = (err: Error) => {
+          socket.off("connect", onConnect);
+          attachedSockets.delete(socket);
+          socket.destroy();
+          reject(err);
+        };
+        socket.once("connect", onConnect);
+        socket.once("error", onError);
+      });
+
+      socket.on("error", (err: Error) => {
+        socketErrors.push(err);
       });
 
       const getScreen = () => stripAnsi(rawOutput);
@@ -324,6 +379,7 @@ export async function startLiveDaemonHarness(
       return {
         surfaceId,
         socket,
+        socketErrors,
         sendKeys(data: string | Buffer) {
           socket.write(
             encodeFrame(
@@ -413,7 +469,12 @@ export async function startLiveTuiSurface(
 export interface VirtualTtyHarnessOptions {
   readonly runtime?: T3ClientRuntime;
   readonly appState?: AppState;
+  readonly configureAppState?: (appState: AppState) => void;
   readonly mux?: MuxProvider;
+  /**
+   * Isolates `T3_HOME`, `XDG_CONFIG_HOME`, and `XDG_STATE_HOME` under a temp dir.
+   * Defaults to `true` so tests never read host preferences (e.g., `boringSidebar`).
+   */
   readonly isolateHome?: boolean;
   readonly beforeStart?: (ctx: { readonly tempDir: string }) => void | Promise<void>;
 }
@@ -435,12 +496,13 @@ export interface MountedVirtualSurface {
   readonly tty: VirtualTtyConnection;
   readonly renderer: CliRenderer;
   readonly rawWrites: string[];
+  /**
+   * Returns the current rendered cell buffer text from `renderer.currentRenderBuffer`
+   * (unlike Pattern A's `AttachedSurfaceHandle.getScreen()`, which returns cumulative stripped ANSI).
+   */
   readonly getScreen: () => string;
-  readonly getRawOutput: () => string;
-  readonly getStrippedOutput: () => string;
-  readonly renderFrame: (settleMs?: number) => Promise<string>;
   readonly sendKeys: (data: string | Buffer) => void;
-  readonly emitKey: (partial: Partial<KeyEvent> & { readonly name: string }) => void;
+  readonly emitKey: (partial: Partial<ParsedKey> & { readonly name: string }) => void;
   readonly resize: (cols: number, rows: number) => void;
   readonly waitFor: (
     predicate: () => boolean,
@@ -472,25 +534,6 @@ export interface VirtualTtyHarness {
   readonly cleanup: () => Promise<void>;
 }
 
-function makeFakeKeyEvent(partial: Partial<KeyEvent> & { readonly name: string }): KeyEvent {
-  let prevented = false;
-  return {
-    name: partial.name,
-    sequence: partial.sequence ?? "",
-    ctrl: partial.ctrl ?? false,
-    meta: partial.meta ?? false,
-    shift: partial.shift ?? false,
-    option: partial.option ?? false,
-    super: partial.super ?? false,
-    get defaultPrevented() {
-      return prevented;
-    },
-    preventDefault() {
-      prevented = true;
-    },
-  } as unknown as KeyEvent;
-}
-
 /**
  * Creates a direct `SurfaceManager` + `createSocketRenderer` virtual-TTY harness for fast,
  * deterministic in-process Surface integration tests without spinning up a Unix-socket server.
@@ -498,13 +541,15 @@ function makeFakeKeyEvent(partial: Partial<KeyEvent> & { readonly name: string }
 export async function createVirtualTtyHarness(
   options: VirtualTtyHarnessOptions = {},
 ): Promise<VirtualTtyHarness> {
-  const tempDir = options.isolateHome
+  const isolateHome = options.isolateHome ?? true;
+  const needsTempDir = isolateHome || options.beforeStart !== undefined;
+  const tempDir = needsTempDir
     ? fs.mkdtempSync(path.join(os.tmpdir(), "t3p-vtty-"))
     : null;
-  const envGuard = tempDir ? isolateTestEnv(tempDir) : null;
+  const envGuard = isolateHome && tempDir ? isolateTestEnv(tempDir) : null;
 
   const mounted = new Set<MountedVirtualSurface>();
-  let runtime: T3ClientRuntime | null = null;
+  let runtime: T3ClientRuntime | null = options.runtime ?? null;
   let cleanedUp = false;
 
   const cleanup = async () => {
@@ -524,12 +569,13 @@ export async function createVirtualTtyHarness(
   };
 
   try {
-    if (options.beforeStart && tempDir) {
-      await options.beforeStart({ tempDir });
+    if (options.beforeStart) {
+      await options.beforeStart({ tempDir: tempDir! });
     }
 
-    runtime = options.runtime ?? createStubRuntime();
+    runtime = runtime ?? createStubRuntime();
     const appState = options.appState ?? createAppState();
+    options.configureAppState?.(appState);
     const mux = options.mux ?? new NoneMuxProvider();
     const surfaceManager = new SurfaceManager({
       runtime,
@@ -550,7 +596,6 @@ export async function createVirtualTtyHarness(
     const createSurfaceShell = async (mountOpts: MountVirtualSurfaceOptions) => {
       const id = mountOpts.id ?? mountOpts.kind;
       const rawWrites: string[] = [];
-      let rawOutput = "";
       const decoder = new FrameDecoder();
 
       const fakeSocket = {
@@ -558,13 +603,7 @@ export async function createVirtualTtyHarness(
         writable: true,
         write(chunk: string | Uint8Array) {
           const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : Buffer.from(chunk);
-          try {
-            for (const frame of decoder.push(buf)) {
-              if (frame.type === FrameType.OUTPUT) {
-                rawOutput += frame.payload.toString("utf8");
-              }
-            }
-          } catch {}
+          decoder.push(buf);
           return true;
         },
       } as unknown as net.Socket;
@@ -614,20 +653,11 @@ export async function createVirtualTtyHarness(
         renderer: tty.renderer,
         rawWrites,
         getScreen,
-        getRawOutput: () => rawOutput,
-        getStrippedOutput: () => stripAnsi(rawOutput),
-        async renderFrame(settleMs = 20) {
-          tty.renderer.requestRender();
-          if (settleMs > 0) {
-            await Bun.sleep(settleMs);
-          }
-          return getScreen();
-        },
         sendKeys(data: string | Buffer) {
           tty.feedInput(typeof data === "string" ? Buffer.from(data, "utf8") : data);
         },
         emitKey(partial) {
-          tty.renderer.keyInput.emit("keypress", makeFakeKeyEvent(partial));
+          tty.renderer.keyInput.emit("keypress", makeKeyEvent(partial));
         },
         resize(cols: number, rows: number) {
           tty.resize(cols, rows);

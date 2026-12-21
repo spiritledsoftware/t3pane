@@ -46,24 +46,9 @@ import {
   type RawUserKeybindingRule,
   type TuiKeyContextInput,
 } from "../src/state/keybindings.ts";
-import { startLiveTuiSurface, waitFor } from "./helpers/liveTuiHarness.ts";
+import { makeKeyEvent, startLiveTuiSurface, waitFor } from "./helpers/liveTuiHarness.ts";
 
-function fakeKey(partial: Partial<KeyEvent> & { name: string }): KeyEvent {
-  const ev = {
-    name: partial.name,
-    ctrl: partial.ctrl ?? false,
-    meta: partial.meta ?? false,
-    option: partial.option ?? false,
-    shift: partial.shift ?? false,
-    super: partial.super ?? false,
-    sequence: partial.sequence ?? "",
-    defaultPrevented: false,
-    preventDefault() {
-      ev.defaultPrevented = true;
-    },
-  };
-  return ev as unknown as KeyEvent;
-}
+const fakeKey = makeKeyEvent;
 
 function ctx(overrides: Partial<TuiKeyContextInput> = {}, leaderKey = "space") {
   return createTuiKeyContext(
@@ -1117,7 +1102,9 @@ describe("Live OpenTUI prependListener dispatch, combo leaderKey WhichKeyBar, & 
       // Dismiss overlay with Esc, then open Settings -> Keybindings and verify Leader Key row renders
       h.clearOutput();
       h.sendKeys(Buffer.from([0x1b]));
-      await Bun.sleep(60);
+      await h.waitFor(() => h.appState.overlay().kind === "none", {
+        description: "keymap overlay to dismiss on Esc",
+      });
       h.appState.setSettingsSection("keybindings");
       h.appState.setSingleMainView("settings");
       await h.waitForText("Leader Key (<leader>)");

@@ -12,7 +12,6 @@ import {
   type ThreadPullRequestLink,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-import { createAppState } from "../src/state/appState.ts";
 import {
   MAX_TIMER_DELAY_MS,
   computeNextSnoozeWakeDelayMs,
@@ -949,10 +948,10 @@ describe("SidebarSurface, DetailsSurface, and context parity", () => {
       recordedCommands,
     );
 
-    const h = await createVirtualTtyHarness({ runtime, isolateHome: true });
-    h.appState.updatePreferences({ settledExpanded: true });
+    const h = await createVirtualTtyHarness({ runtime });
 
     try {
+      h.appState.updatePreferences({ settledExpanded: true });
       const sidebar = await h.mountWithUi({
         id: "sidebar",
         kind: "sidebar",
@@ -1082,9 +1081,12 @@ describe("SidebarSurface, DetailsSurface, and context parity", () => {
       }),
     ]);
 
-    const appState = createAppState();
-    appState.selectThread(ENV_LOCAL, ThreadId.make("t-details"));
-    const h = await createVirtualTtyHarness({ runtime, appState, isolateHome: true });
+    const h = await createVirtualTtyHarness({
+      runtime,
+      configureAppState: (appState) => {
+        appState.selectThread(ENV_LOCAL, ThreadId.make("t-details"));
+      },
+    });
 
     try {
       const details = await h.mountSurface({

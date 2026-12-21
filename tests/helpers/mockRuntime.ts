@@ -23,6 +23,7 @@ import {
   type OrchestrationProjectShell,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadShell,
+  type ScopedThreadRef,
   type ServerAuthDescriptor,
   type ServerConfig,
   type ServerObservability,
@@ -40,16 +41,29 @@ export const DEFAULT_TEST_ENV_ID = EnvironmentId.make("env-local");
 export const DEFAULT_TEST_PROJECT_ID = ProjectId.make("proj-1");
 export const DEFAULT_TEST_PROVIDER_ID = ProviderInstanceId.make("antigravity");
 
+type RuntimeAtoms = T3ClientRuntime["atoms"];
+
+const DEFAULT_ALLOWED_ATOM = Atom.make(true);
+
+export interface StubRuntimeCommand<W = unknown, A = undefined, E = never>
+  extends AtomCommand<W, A, E> {
+  readonly requiredScopes: (input?: unknown) => ReadonlyArray<never>;
+  readonly permissionAtom: (environmentId: EnvironmentId | null, input?: unknown) => Atom.Atom<boolean>;
+}
+
 /**
- * Creates a schema-valid `AtomCommand` (`{ label, run }`) matching `createRuntimeCommand`.
+ * Creates a schema-valid `AtomCommand` (`{ label, run }`) matching `createRuntimeCommand`
+ * and guarded RPC commands (`requiredScopes`, `permissionAtom`).
  * The optional `execute` callback may return either an `Effect` or a plain synchronous value.
  */
 export function makeRuntimeCommand<W = unknown, A = undefined, E = never>(
   label: string,
   execute?: (input: W, registry: AtomRegistry.AtomRegistry) => Effect.Effect<A, E> | A,
-): AtomCommand<W, A, E> {
+): StubRuntimeCommand<W, A, E> {
   return {
     label,
+    requiredScopes: () => [],
+    permissionAtom: () => DEFAULT_ALLOWED_ATOM,
     run: (registry, input) =>
       Effect.suspend(() => {
         if (!execute) {
@@ -343,51 +357,53 @@ export interface StubRuntimeOptions {
   readonly connectionStatesAtom?: Atom.Writable<
     ReadonlyMap<EnvironmentId, SupervisorConnectionState>
   >;
-  readonly catalog?: Record<string, unknown>;
-  readonly server?: Record<string, unknown>;
-  readonly shell?: Record<string, unknown>;
+  readonly catalog?: Partial<RuntimeAtoms["catalog"]>;
+  readonly server?: Partial<RuntimeAtoms["server"]>;
+  readonly shell?: Partial<RuntimeAtoms["shell"]>;
+  readonly shellCommands?: Partial<RuntimeAtoms["shellCommands"]>;
   readonly providerWorkspaceSnapshotRefresh?: (target: {
     readonly environmentId: EnvironmentId;
     readonly instanceId: ProviderInstanceId;
     readonly cwd: string;
   }) => Atom.Atom<ProviderWorkspaceSnapshotRefreshState>;
   readonly threadDetails?: {
-    readonly threadAtom?: (ref: {
-      readonly environmentId: EnvironmentId;
-      readonly threadId: ThreadId;
-    }) => Atom.Atom<unknown>;
-    readonly isolatedTimelineVisibleTurnItemsAtom?: (ref: {
-      readonly environmentId: EnvironmentId;
-      readonly threadId: ThreadId;
-    }) => Atom.Atom<ReadonlyArray<unknown>>;
-    readonly pendingRequestsAtom?: (ref: {
-      readonly environmentId: EnvironmentId;
-      readonly threadId: ThreadId;
-    }) => Atom.Atom<PendingThreadRequests | null>;
-    readonly queueWorkflowAtom?: (ref: {
-      readonly environmentId: EnvironmentId;
-      readonly threadId: ThreadId;
-    }) => Atom.Atom<ThreadQueueWorkflowState | null>;
-    readonly runStopAtom?: (ref: {
-      readonly environmentId: EnvironmentId;
-      readonly threadId: ThreadId;
-    }) => Atom.Atom<unknown>;
-    readonly checkpointSummariesAtom?: (ref: {
-      readonly environmentId: EnvironmentId;
-      readonly threadId: ThreadId;
-    }) => Atom.Atom<ReadonlyArray<unknown>>;
-    readonly turnSubagentsAtom?: (ref: {
-      readonly environmentId: EnvironmentId;
-      readonly threadId: ThreadId;
-    }) => Atom.Atom<unknown>;
-    readonly assistantMessageTextAtom?: (ref: unknown) => Atom.Atom<string>;
-    readonly reasoningTextAtom?: (ref: unknown) => Atom.Atom<string>;
+    readonly threadAtom?: (ref: ScopedThreadRef) => Atom.Atom<unknown>;
+    readonly isolatedTimelineVisibleTurnItemsAtom?: (
+      ref: ScopedThreadRef,
+    ) => Atom.Atom<ReadonlyArray<unknown>>;
+    readonly pendingRequestsAtom?: (
+      ref: ScopedThreadRef,
+    ) => Atom.Atom<PendingThreadRequests | null>;
+    readonly queueWorkflowAtom?: (
+      ref: ScopedThreadRef,
+    ) => Atom.Atom<ThreadQueueWorkflowState | null>;
+    readonly runStopAtom?: (ref: ScopedThreadRef) => Atom.Atom<unknown>;
+    readonly checkpointSummariesAtom?: (
+      ref: ScopedThreadRef,
+    ) => Atom.Atom<ReadonlyArray<unknown>>;
+    readonly turnSubagentsAtom?: (ref: ScopedThreadRef) => Atom.Atom<unknown>;
+    readonly assistantMessageTextAtom?: (
+      ref: ScopedThreadRef,
+      itemId: string,
+    ) => Atom.Atom<string | null>;
+    readonly reasoningTextAtom?: (
+      ref: ScopedThreadRef,
+      itemId: string,
+    ) => Atom.Atom<string | null>;
   };
   readonly threadCommands?: Record<string, AtomCommand<any, any, any>>;
   readonly orchestration?: Record<string, unknown>;
   readonly vcs?: Record<string, unknown>;
   readonly projects?: Record<string, unknown>;
+  readonly projectContentSearch?: RuntimeAtoms["projectContentSearch"];
+  readonly pullRequests?: Record<string, unknown>;
+  readonly issues?: Record<string, unknown>;
+  readonly terminal?: Record<string, unknown>;
+  readonly preview?: Record<string, unknown>;
   readonly peerLinks?: Record<string, unknown>;
+  readonly handoff?: Record<string, unknown>;
+  readonly auth?: Record<string, unknown>;
+  readonly pairRemoteEnvironment?: AtomCommand<any, any, any>;
 }
 
 export interface StubRuntimeStateControls {
@@ -403,6 +419,7 @@ export interface StubRuntimeStateControls {
   readonly setSnapshot: (
     environmentId: EnvironmentId,
     snapshot: OrchestrationV2ShellSnapshot,
+    status?: EnvironmentShellState["status"],
   ) => void;
   readonly setServerConfig: (environmentId: EnvironmentId, config: ServerConfig) => void;
   readonly setConnectionState: (
@@ -427,11 +444,124 @@ const DEFAULT_REFRESH_STATE: ProviderWorkspaceSnapshotRefreshState = {
   snapshotPending: false,
 };
 
+const DEFAULT_CONNECTED_STATE: SupervisorConnectionState = makeConnectionState({
+  phase: "connected",
+});
+
+// Compile-time contract guards for the runtime slices used by Surfaces and T3UiProvider.
+type CatalogSurfaceSlice = Pick<
+  RuntimeAtoms["catalog"],
+  "catalogValueAtom" | "sessionGenerationAtom" | "stateAtom" | "retryNow" | "setEnabled"
+>;
+type ServerSurfaceSlice = Pick<
+  RuntimeAtoms["server"],
+  | "configValueAtom"
+  | "providersValueAtom"
+  | "usageModelFilterAtom"
+  | "usageSummary"
+  | "refreshProviders"
+  | "workflowsLive"
+  | "scheduledTasksLive"
+  | "setScheduledTaskEnabled"
+  | "runScheduledTaskNow"
+  | "deleteScheduledTask"
+  | "upsertScheduledTask"
+  | "updateSettings"
+  | "resourceTelemetry"
+>;
+type ShellSurfaceSlice = Pick<RuntimeAtoms["shell"], "stateValueAtom">;
+type ShellCommandsSurfaceSlice = Pick<RuntimeAtoms["shellCommands"], "openInEditor">;
+type ThreadDetailsSurfaceSlice = Pick<
+  RuntimeAtoms["threadDetails"],
+  | "threadAtom"
+  | "isolatedTimelineVisibleTurnItemsAtom"
+  | "pendingRequestsAtom"
+  | "queueWorkflowAtom"
+  | "runStopAtom"
+  | "checkpointSummariesAtom"
+  | "turnSubagentsAtom"
+  | "assistantMessageTextAtom"
+  | "reasoningTextAtom"
+>;
+type ThreadCommandsSurfaceSlice = Pick<
+  RuntimeAtoms["threadCommands"],
+  | "startTurn"
+  | "interruptTurn"
+  | "setRuntimeMode"
+  | "setInteractionMode"
+  | "setModelSelection"
+  | "revertCheckpoint"
+  | "promoteQueuedRun"
+  | "cancelQueuedRun"
+  | "resumeThreadQueue"
+  | "visit"
+  | "markUnread"
+  | "updateMetadata"
+  | "snooze"
+  | "unsnooze"
+  | "archive"
+  | "unarchive"
+  | "settle"
+  | "unsettle"
+  | "pin"
+  | "unpin"
+  | "delete"
+  | "regenerateTitle"
+  | "armTitleRegeneration"
+  | "respondToApproval"
+  | "respondToUserInput"
+  | "dismissUserInput"
+  | "forkFromRun"
+  | "linkPullRequest"
+>;
+type OrchestrationSurfaceSlice = Pick<
+  RuntimeAtoms["orchestration"],
+  "forceStopThread" | "fullThreadDiff" | "archivedShellSnapshot"
+>;
+type VcsSurfaceSlice = Pick<
+  RuntimeAtoms["vcs"],
+  "status" | "readRefs" | "listRefs" | "refreshStatus" | "createRef" | "createWorktree" | "removeWorktree"
+>;
+type ProjectsSurfaceSlice = Pick<
+  RuntimeAtoms["projects"],
+  "searchEntries" | "readFile" | "create" | "update" | "openScratch"
+>;
+type PullRequestsSurfaceSlice = Pick<
+  RuntimeAtoms["pullRequests"],
+  | "list"
+  | "detail"
+  | "activity"
+  | "diff"
+  | "reviewGuide"
+  | "comment"
+  | "replyToThread"
+  | "setThreadResolution"
+  | "submitReview"
+  | "runAction"
+  | "generateReviewGuide"
+  | "invalidate"
+>;
+type IssuesSurfaceSlice = Pick<RuntimeAtoms["issues"], "list" | "detail" | "comment">;
+type TerminalSurfaceSlice = Pick<
+  RuntimeAtoms["terminal"],
+  "attach" | "resize" | "write" | "close" | "clear"
+>;
+type PreviewSurfaceSlice = Pick<RuntimeAtoms["preview"], "list">;
+type PeerLinksSurfaceSlice = Pick<
+  RuntimeAtoms["peerLinks"],
+  "names" | "refreshNamesLacking" | "threadView" | "list" | "link" | "unlink"
+>;
+type HandoffSurfaceSlice = Pick<RuntimeAtoms["handoff"], "options" | "start">;
+type AuthSurfaceSlice = Pick<
+  RuntimeAtoms["auth"],
+  "accessChanges" | "createPairingCredential" | "revokeClient"
+>;
+
 /**
  * Builds a complete stub `T3ClientRuntime` backed by a real `AtomRegistry` and reactive atoms.
- * All default commands use real `AtomCommand` (`{ label, run }`) shapes, and `stub.*` mutators
- * keep `allShellSnapshotsAtom` / `shell.stateValueAtom` and `allServerConfigsAtom` /
- * `server.configValueAtom` / `server.providersValueAtom` synchronized automatically.
+ * All default commands use real `AtomCommand` (`{ label, run }`) shapes, every Surface-used
+ * namespace is populated and checked against `T3ClientRuntime["atoms"]`, and `all*` maps are
+ * derived from `catalogAtom` + per-env backing atoms (matching `createT3ClientRuntime`).
  */
 export function createStubRuntime(options: StubRuntimeOptions = {}): StubT3ClientRuntime {
   const registry = options.registry ?? AtomRegistry.make();
@@ -471,35 +601,35 @@ export function createStubRuntime(options: StubRuntimeOptions = {}): StubT3Clien
       isReady: true,
       entries: catalogEntries,
     });
-  const snapshotsAtom =
+  const snapshotsByEnvAtom =
     options.snapshotsAtom ??
     Atom.make<ReadonlyMap<EnvironmentId, OrchestrationV2ShellSnapshot>>(initialSnapshots);
-  const snapshotStatusesAtom =
+  const snapshotStatusesByEnvAtom =
     options.snapshotStatusesAtom ??
     Atom.make<ReadonlyMap<EnvironmentId, EnvironmentShellState["status"]>>(initialStatuses);
-  const serverConfigsAtom =
+  const serverConfigsByEnvAtom =
     options.serverConfigsAtom ??
     Atom.make<ReadonlyMap<EnvironmentId, ServerConfig>>(initialConfigs);
-  const connectionStatesAtom =
+  const connectionStatesByEnvAtom =
     options.connectionStatesAtom ??
     Atom.make<ReadonlyMap<EnvironmentId, SupervisorConnectionState>>(initialConnStates);
 
   const sessionGenerationAtom = Atom.family((_envId: EnvironmentId) => Atom.make(1));
   const connectionStateAtom = Atom.family((envId: EnvironmentId) =>
     Atom.make((get) =>
-      AsyncResult.success(get(connectionStatesAtom).get(envId) ?? makeConnectionState()),
+      AsyncResult.success(get(connectionStatesByEnvAtom).get(envId) ?? DEFAULT_CONNECTED_STATE),
     ),
   );
-  const configValueAtom = Atom.family((envId: EnvironmentId) =>
-    Atom.make((get) => get(serverConfigsAtom).get(envId) ?? null),
+  const configValueAtom = Atom.family((envId: EnvironmentId | null) =>
+    Atom.make((get) => (envId === null ? null : (get(serverConfigsByEnvAtom).get(envId) ?? null))),
   );
-  const providersValueAtom = Atom.family((envId: EnvironmentId) =>
-    Atom.make((get) => get(serverConfigsAtom).get(envId)?.providers ?? []),
+  const providersValueAtom = Atom.family((envId: EnvironmentId | null) =>
+    Atom.make((get) => (envId === null ? [] : (get(serverConfigsByEnvAtom).get(envId)?.providers ?? []))),
   );
   const shellStateValueAtom = Atom.family((envId: EnvironmentId) =>
     Atom.make((get): EnvironmentShellState => {
-      const snap = get(snapshotsAtom).get(envId) ?? null;
-      const status = get(snapshotStatusesAtom).get(envId) ?? (snap ? "live" : "empty");
+      const snap = get(snapshotsByEnvAtom).get(envId) ?? null;
+      const status = get(snapshotStatusesByEnvAtom).get(envId) ?? (snap ? "live" : "empty");
       return {
         snapshot: Option.fromNullishOr(snap),
         status,
@@ -510,139 +640,339 @@ export function createStubRuntime(options: StubRuntimeOptions = {}): StubT3Clien
     }),
   );
 
+  // Derived multi-environment aggregation atoms matching `src/runtime/clientRuntime.ts`
+  const allShellSnapshotsAtom: RuntimeAtoms["allShellSnapshotsAtom"] = Atom.make((get) => {
+    const cat = get(catalogAtom);
+    const out = new Map<EnvironmentId, OrchestrationV2ShellSnapshot>();
+    for (const [envId, entry] of cat.entries) {
+      if (!entry.enabled || entry.unsupportedReason !== undefined) continue;
+      const snap = Option.getOrNull(get(shellStateValueAtom(envId)).snapshot);
+      if (snap) out.set(envId, snap);
+    }
+    return out;
+  });
+
+  const allShellSnapshotStatusesAtom: RuntimeAtoms["allShellSnapshotStatusesAtom"] = Atom.make(
+    (get) => {
+      const cat = get(catalogAtom);
+      const out = new Map<EnvironmentId, EnvironmentShellState["status"]>();
+      for (const [envId, entry] of cat.entries) {
+        if (!entry.enabled || entry.unsupportedReason !== undefined) continue;
+        out.set(envId, get(shellStateValueAtom(envId)).status);
+      }
+      return out;
+    },
+  );
+
+  const allServerConfigsAtom: RuntimeAtoms["allServerConfigsAtom"] = Atom.make((get) => {
+    const cat = get(catalogAtom);
+    const out = new Map<EnvironmentId, ServerConfig>();
+    for (const [envId, entry] of cat.entries) {
+      if (!entry.enabled || entry.unsupportedReason !== undefined) continue;
+      const cfg = get(configValueAtom(envId));
+      if (cfg) out.set(envId, cfg);
+    }
+    return out;
+  });
+
+  const allConnectionStatesAtom: RuntimeAtoms["allConnectionStatesAtom"] = Atom.make((get) => {
+    const cat = get(catalogAtom);
+    const out = new Map<EnvironmentId, SupervisorConnectionState>();
+    for (const [envId, entry] of cat.entries) {
+      if (!entry.enabled || entry.unsupportedReason !== undefined) continue;
+      const res = get(connectionStateAtom(envId));
+      out.set(envId, AsyncResult.isSuccess(res) ? res.value : DEFAULT_CONNECTED_STATE);
+    }
+    return out;
+  });
+
   const defaultRefreshAtom = Atom.make<ProviderWorkspaceSnapshotRefreshState>(
     DEFAULT_REFRESH_STATE,
   );
-  const defaultVcsStatusAtom = Atom.make(AsyncResult.initial());
-  const defaultNullAtom = Atom.make(null);
+  const initialAsyncAtom = <A = never, E = never>() =>
+    Atom.make<AsyncResult.AsyncResult<A, E>>(AsyncResult.initial());
+  const defaultInitialAsyncAtom = initialAsyncAtom<any, any>();
+  const defaultNullAtom = Atom.make<null>(null);
+  const defaultUndefinedAtom = Atom.make<undefined>(undefined);
   const defaultEmptyArrayAtom = Atom.make<ReadonlyArray<never>>([]);
-  const defaultEmptyStringAtom = Atom.make("");
+  const defaultNullStringAtom = Atom.make<string | null>(null);
 
-  const defaultThreadCommands: Record<string, AtomCommand<any, any, any>> = {
-    startTurn: makeRuntimeCommand("stub:thread:startTurn"),
-    interruptTurn: makeRuntimeCommand("stub:thread:interruptTurn"),
-    setRuntimeMode: makeRuntimeCommand("stub:thread:setRuntimeMode"),
-    setInteractionMode: makeRuntimeCommand("stub:thread:setInteractionMode"),
-    setModelSelection: makeRuntimeCommand("stub:thread:setModelSelection"),
-    revertCheckpoint: makeRuntimeCommand("stub:thread:revertCheckpoint"),
-    promoteQueuedRun: makeRuntimeCommand("stub:thread:promoteQueuedRun"),
-    cancelQueuedRun: makeRuntimeCommand("stub:thread:cancelQueuedRun"),
-    resumeThreadQueue: makeRuntimeCommand("stub:thread:resumeThreadQueue"),
-    visit: makeRuntimeCommand("stub:thread:visit"),
-    markUnread: makeRuntimeCommand("stub:thread:markUnread"),
-    updateMetadata: makeRuntimeCommand("stub:thread:updateMetadata"),
-    snooze: makeRuntimeCommand("stub:thread:snooze"),
-    unsnooze: makeRuntimeCommand("stub:thread:unsnooze"),
-    archive: makeRuntimeCommand("stub:thread:archive"),
-    settle: makeRuntimeCommand("stub:thread:settle"),
-    unsettle: makeRuntimeCommand("stub:thread:unsettle"),
-    pin: makeRuntimeCommand("stub:thread:pin"),
-    unpin: makeRuntimeCommand("stub:thread:unpin"),
-    delete: makeRuntimeCommand("stub:thread:delete"),
-    regenerateTitle: makeRuntimeCommand("stub:thread:regenerateTitle"),
-    armTitleRegeneration: makeRuntimeCommand("stub:thread:armTitleRegeneration"),
-    respondToApproval: makeRuntimeCommand("stub:thread:respondToApproval"),
-    respondToUserInput: makeRuntimeCommand("stub:thread:respondToUserInput"),
-    dismissUserInput: makeRuntimeCommand("stub:thread:dismissUserInput"),
-    forkFromRun: makeRuntimeCommand("stub:thread:forkFromRun"),
-  };
+  const catalogSlice = {
+    catalogValueAtom: catalogAtom,
+    sessionGenerationAtom,
+    stateAtom: connectionStateAtom,
+    retryNow: makeRuntimeCommand<any, any, any>("stub:catalog:retryNow"),
+    setEnabled: makeRuntimeCommand<any, any, any>("stub:catalog:setEnabled"),
+    ...options.catalog,
+  } satisfies CatalogSurfaceSlice;
+
+  const serverSlice = {
+    configValueAtom,
+    providersValueAtom,
+    usageModelFilterAtom: (_envId: EnvironmentId) => defaultUndefinedAtom,
+    usageSummary: () => defaultInitialAsyncAtom,
+    refreshProviders: makeRuntimeCommand<any, any, any>("stub:server:refreshProviders"),
+    workflowsLive: () => defaultInitialAsyncAtom,
+    scheduledTasksLive: () => defaultInitialAsyncAtom,
+    setScheduledTaskEnabled: makeRuntimeCommand<any, any, any>(
+      "stub:server:setScheduledTaskEnabled",
+    ),
+    runScheduledTaskNow: makeRuntimeCommand<any, any, any>("stub:server:runScheduledTaskNow"),
+    deleteScheduledTask: makeRuntimeCommand<any, any, any>("stub:server:deleteScheduledTask"),
+    upsertScheduledTask: makeRuntimeCommand<any, any, any>("stub:server:upsertScheduledTask"),
+    updateSettings: makeRuntimeCommand<any, any, any>("stub:server:updateSettings"),
+    resourceTelemetry: () => defaultInitialAsyncAtom,
+    ...options.server,
+  } satisfies ServerSurfaceSlice;
+
+  const shellSlice = {
+    stateValueAtom: shellStateValueAtom,
+    ...options.shell,
+  } satisfies ShellSurfaceSlice;
+
+  const shellCommandsSlice = {
+    openInEditor: makeRuntimeCommand<any, any, any>("stub:shellCommands:openInEditor"),
+    ...options.shellCommands,
+  } satisfies ShellCommandsSurfaceSlice;
+
+  const threadDetailsSlice = {
+    threadAtom: (() => defaultNullAtom) as ThreadDetailsSurfaceSlice["threadAtom"],
+    isolatedTimelineVisibleTurnItemsAtom: (() =>
+      defaultEmptyArrayAtom) as ThreadDetailsSurfaceSlice["isolatedTimelineVisibleTurnItemsAtom"],
+    pendingRequestsAtom: (() => defaultNullAtom) as ThreadDetailsSurfaceSlice["pendingRequestsAtom"],
+    queueWorkflowAtom: (() => defaultNullAtom) as ThreadDetailsSurfaceSlice["queueWorkflowAtom"],
+    runStopAtom: (() => defaultNullAtom) as ThreadDetailsSurfaceSlice["runStopAtom"],
+    checkpointSummariesAtom: (() =>
+      defaultEmptyArrayAtom) as ThreadDetailsSurfaceSlice["checkpointSummariesAtom"],
+    turnSubagentsAtom: (() => defaultNullAtom) as ThreadDetailsSurfaceSlice["turnSubagentsAtom"],
+    assistantMessageTextAtom: (_ref: ScopedThreadRef, _itemId: string) => defaultNullStringAtom,
+    reasoningTextAtom: (_ref: ScopedThreadRef, _itemId: string) => defaultNullStringAtom,
+    ...(options.threadDetails as Partial<ThreadDetailsSurfaceSlice>),
+  } satisfies ThreadDetailsSurfaceSlice;
+
+  const threadCommandsSlice = {
+    startTurn: makeRuntimeCommand<any, any, any>("stub:thread:startTurn"),
+    interruptTurn: makeRuntimeCommand<any, any, any>("stub:thread:interruptTurn"),
+    setRuntimeMode: makeRuntimeCommand<any, any, any>("stub:thread:setRuntimeMode"),
+    setInteractionMode: makeRuntimeCommand<any, any, any>("stub:thread:setInteractionMode"),
+    setModelSelection: makeRuntimeCommand<any, any, any>("stub:thread:setModelSelection"),
+    revertCheckpoint: makeRuntimeCommand<any, any, any>("stub:thread:revertCheckpoint"),
+    promoteQueuedRun: makeRuntimeCommand<any, any, any>("stub:thread:promoteQueuedRun"),
+    cancelQueuedRun: makeRuntimeCommand<any, any, any>("stub:thread:cancelQueuedRun"),
+    resumeThreadQueue: makeRuntimeCommand<any, any, any>("stub:thread:resumeThreadQueue"),
+    visit: makeRuntimeCommand<any, any, any>("stub:thread:visit"),
+    markUnread: makeRuntimeCommand<any, any, any>("stub:thread:markUnread"),
+    updateMetadata: makeRuntimeCommand<any, any, any>("stub:thread:updateMetadata"),
+    snooze: makeRuntimeCommand<any, any, any>("stub:thread:snooze"),
+    unsnooze: makeRuntimeCommand<any, any, any>("stub:thread:unsnooze"),
+    archive: makeRuntimeCommand<any, any, any>("stub:thread:archive"),
+    unarchive: makeRuntimeCommand<any, any, any>("stub:thread:unarchive"),
+    settle: makeRuntimeCommand<any, any, any>("stub:thread:settle"),
+    unsettle: makeRuntimeCommand<any, any, any>("stub:thread:unsettle"),
+    pin: makeRuntimeCommand<any, any, any>("stub:thread:pin"),
+    unpin: makeRuntimeCommand<any, any, any>("stub:thread:unpin"),
+    delete: makeRuntimeCommand<any, any, any>("stub:thread:delete"),
+    regenerateTitle: makeRuntimeCommand<any, any, any>("stub:thread:regenerateTitle"),
+    armTitleRegeneration: makeRuntimeCommand<any, any, any>("stub:thread:armTitleRegeneration"),
+    respondToApproval: makeRuntimeCommand<any, any, any>("stub:thread:respondToApproval"),
+    respondToUserInput: makeRuntimeCommand<any, any, any>("stub:thread:respondToUserInput"),
+    dismissUserInput: makeRuntimeCommand<any, any, any>("stub:thread:dismissUserInput"),
+    forkFromRun: makeRuntimeCommand<any, any, any>("stub:thread:forkFromRun"),
+    linkPullRequest: makeRuntimeCommand<any, any, any>("stub:thread:linkPullRequest"),
+    ...options.threadCommands,
+  } satisfies ThreadCommandsSurfaceSlice;
+
+  const orchestrationSlice = {
+    forceStopThread: makeRuntimeCommand<any, any, any>(
+      "stub:orchestration:forceStopThread",
+      () => ({
+        outcome: "stopped" as const,
+        sharedWithThreadIds: [],
+      }),
+    ),
+    fullThreadDiff: () => defaultInitialAsyncAtom,
+    archivedShellSnapshot: () => defaultInitialAsyncAtom,
+    ...options.orchestration,
+  } satisfies OrchestrationSurfaceSlice;
+
+  const vcsSlice = {
+    status: () => defaultInitialAsyncAtom,
+    readRefs: makeRuntimeCommand<any, any, any>("stub:vcs:readRefs", () => ({
+      isRepo: false,
+      refs: [],
+    })),
+    listRefs: () => defaultInitialAsyncAtom,
+    refreshStatus: makeRuntimeCommand<any, any, any>("stub:vcs:refreshStatus"),
+    createRef: makeRuntimeCommand<any, any, any>("stub:vcs:createRef"),
+    createWorktree: makeRuntimeCommand<any, any, any>("stub:vcs:createWorktree"),
+    removeWorktree: makeRuntimeCommand<any, any, any>("stub:vcs:removeWorktree"),
+    ...options.vcs,
+  } satisfies VcsSurfaceSlice;
+
+  const projectsSlice = {
+    searchEntries: () => defaultInitialAsyncAtom,
+    readFile: () => defaultInitialAsyncAtom,
+    create: makeRuntimeCommand<any, any, any>("stub:projects:create"),
+    update: makeRuntimeCommand<any, any, any>("stub:projects:update"),
+    openScratch: makeRuntimeCommand<any, any, any>("stub:projects:openScratch"),
+    ...options.projects,
+  } satisfies ProjectsSurfaceSlice;
+
+  const pullRequestsSlice = {
+    list: () => defaultInitialAsyncAtom,
+    detail: () => defaultInitialAsyncAtom,
+    activity: () => defaultInitialAsyncAtom,
+    diff: () => defaultInitialAsyncAtom,
+    reviewGuide: () => defaultInitialAsyncAtom,
+    comment: makeRuntimeCommand<any, any, any>("stub:pullRequests:comment"),
+    replyToThread: makeRuntimeCommand<any, any, any>("stub:pullRequests:replyToThread"),
+    setThreadResolution: makeRuntimeCommand<any, any, any>(
+      "stub:pullRequests:setThreadResolution",
+    ),
+    submitReview: makeRuntimeCommand<any, any, any>("stub:pullRequests:submitReview"),
+    runAction: makeRuntimeCommand<any, any, any>("stub:pullRequests:runAction"),
+    generateReviewGuide: makeRuntimeCommand<any, any, any>(
+      "stub:pullRequests:generateReviewGuide",
+    ),
+    invalidate: makeRuntimeCommand<any, any, any>("stub:pullRequests:invalidate"),
+    ...options.pullRequests,
+  } satisfies PullRequestsSurfaceSlice;
+
+  const issuesSlice = {
+    list: () => defaultInitialAsyncAtom,
+    detail: () => defaultInitialAsyncAtom,
+    comment: makeRuntimeCommand<any, any, any>("stub:issues:comment"),
+    ...options.issues,
+  } satisfies IssuesSurfaceSlice;
+
+  const terminalSlice = {
+    attach: () => defaultInitialAsyncAtom,
+    resize: makeRuntimeCommand<any, any, any>("stub:terminal:resize"),
+    write: makeRuntimeCommand<any, any, any>("stub:terminal:write"),
+    close: makeRuntimeCommand<any, any, any>("stub:terminal:close"),
+    clear: makeRuntimeCommand<any, any, any>("stub:terminal:clear"),
+    ...options.terminal,
+  } satisfies TerminalSurfaceSlice;
+
+  const previewSlice = {
+    list: () => defaultInitialAsyncAtom,
+    ...options.preview,
+  } satisfies PreviewSurfaceSlice;
+
+  const peerLinksSlice = {
+    names: () => defaultInitialAsyncAtom,
+    refreshNamesLacking: (
+      _registry: AtomRegistry.AtomRegistry,
+      _environmentId: EnvironmentId,
+      _wanted: ReadonlyArray<EnvironmentId>,
+    ) => {},
+    threadView: () => defaultInitialAsyncAtom,
+    list: () => defaultInitialAsyncAtom,
+    link: makeRuntimeCommand<any, any, any>("stub:peerLinks:link"),
+    unlink: makeRuntimeCommand<any, any, any>("stub:peerLinks:unlink"),
+    ...options.peerLinks,
+  } satisfies PeerLinksSurfaceSlice;
+
+  const handoffSlice = {
+    options: () => defaultInitialAsyncAtom,
+    start: makeRuntimeCommand<any, any, any>("stub:handoff:start"),
+    ...options.handoff,
+  } satisfies HandoffSurfaceSlice;
+
+  const authSlice = {
+    accessChanges: () => defaultInitialAsyncAtom,
+    createPairingCredential: makeRuntimeCommand<any, any, any>(
+      "stub:auth:createPairingCredential",
+    ),
+    revokeClient: makeRuntimeCommand<any, any, any>("stub:auth:revokeClient"),
+    ...options.auth,
+  } satisfies AuthSurfaceSlice;
+
+  const pairRemoteEnvironment =
+    options.pairRemoteEnvironment ??
+    makeRuntimeCommand<any, any, any>("stub:environment-catalog:pair-remote");
+  const projectContentSearch =
+    options.projectContentSearch ??
+    ((() => defaultInitialAsyncAtom) as RuntimeAtoms["projectContentSearch"]);
 
   let disposed = false;
 
   const stub: StubRuntimeStateControls = {
     catalogAtom,
-    snapshotsAtom,
-    snapshotStatusesAtom,
-    serverConfigsAtom,
-    connectionStatesAtom,
-    setSnapshot(environmentId, snapshot) {
-      const next = new Map(registry.get(snapshotsAtom));
-      next.set(environmentId, snapshot);
-      registry.set(snapshotsAtom, next);
+    snapshotsAtom: snapshotsByEnvAtom,
+    snapshotStatusesAtom: snapshotStatusesByEnvAtom,
+    serverConfigsAtom: serverConfigsByEnvAtom,
+    connectionStatesAtom: connectionStatesByEnvAtom,
+    setSnapshot(environmentId, snapshot, status = "live") {
+      const nextSnaps = new Map(registry.get(snapshotsByEnvAtom));
+      nextSnaps.set(environmentId, snapshot);
+      registry.set(snapshotsByEnvAtom, nextSnaps);
+
+      const nextStatuses = new Map(registry.get(snapshotStatusesByEnvAtom));
+      nextStatuses.set(environmentId, status);
+      registry.set(snapshotStatusesByEnvAtom, nextStatuses);
     },
     setServerConfig(environmentId, config) {
-      const next = new Map(registry.get(serverConfigsAtom));
+      const next = new Map(registry.get(serverConfigsByEnvAtom));
       next.set(environmentId, config);
-      registry.set(serverConfigsAtom, next);
+      registry.set(serverConfigsByEnvAtom, next);
     },
     setConnectionState(environmentId, state) {
-      const next = new Map(registry.get(connectionStatesAtom));
+      const next = new Map(registry.get(connectionStatesByEnvAtom));
       next.set(environmentId, state);
-      registry.set(connectionStatesAtom, next);
+      registry.set(connectionStatesByEnvAtom, next);
     },
     setSnapshotStatus(environmentId, status) {
-      const next = new Map(registry.get(snapshotStatusesAtom));
+      const next = new Map(registry.get(snapshotStatusesByEnvAtom));
       next.set(environmentId, status);
-      registry.set(snapshotStatusesAtom, next);
+      registry.set(snapshotStatusesByEnvAtom, next);
     },
   };
+
+  // Exhaustive key check against `T3ClientRuntime["atoms"]` so missing top-level namespaces fail tsc.
+  const atoms = {
+    catalog: catalogSlice,
+    pairRemoteEnvironment,
+    allShellSnapshotsAtom,
+    allShellSnapshotStatusesAtom,
+    allServerConfigsAtom,
+    allConnectionStatesAtom,
+    session: {},
+    server: serverSlice,
+    providerWorkspaceSnapshotRefresh:
+      options.providerWorkspaceSnapshotRefresh ?? (() => defaultRefreshAtom),
+    shell: shellSlice,
+    shellCommands: shellCommandsSlice,
+    environmentProjects: {},
+    projects: projectsSlice,
+    projectContentSearch,
+    threadFamilies: {},
+    olderSettledThreads: {},
+    threads: {},
+    threadDetails: threadDetailsSlice,
+    threadCommands: threadCommandsSlice,
+    orchestration: orchestrationSlice,
+    git: {},
+    vcs: vcsSlice,
+    filesystem: {},
+    pullRequests: pullRequestsSlice,
+    issues: issuesSlice,
+    issueTrackers: {},
+    sourceControl: {},
+    terminal: terminalSlice,
+    preview: previewSlice,
+    peerLinks: peerLinksSlice,
+    handoff: handoffSlice,
+    auth: authSlice,
+    review: {},
+  } satisfies Record<keyof RuntimeAtoms, unknown>;
 
   const runtime = {
     discovered: null,
     hasAuth: false,
     registry,
     stub,
-    atoms: {
-      catalog: {
-        catalogValueAtom: catalogAtom,
-        sessionGenerationAtom,
-        stateAtom: connectionStateAtom,
-        ...options.catalog,
-      },
-      allShellSnapshotsAtom: snapshotsAtom,
-      allShellSnapshotStatusesAtom: snapshotStatusesAtom,
-      allServerConfigsAtom: serverConfigsAtom,
-      allConnectionStatesAtom: connectionStatesAtom,
-      server: {
-        configValueAtom,
-        providersValueAtom,
-        ...options.server,
-      },
-      providerWorkspaceSnapshotRefresh:
-        options.providerWorkspaceSnapshotRefresh ?? (() => defaultRefreshAtom),
-      shell: {
-        stateValueAtom: shellStateValueAtom,
-        ...options.shell,
-      },
-      threadDetails: {
-        threadAtom: () => defaultNullAtom,
-        isolatedTimelineVisibleTurnItemsAtom: () => defaultEmptyArrayAtom,
-        pendingRequestsAtom: () => defaultNullAtom,
-        queueWorkflowAtom: () => defaultNullAtom,
-        runStopAtom: () => defaultNullAtom,
-        checkpointSummariesAtom: () => defaultEmptyArrayAtom,
-        turnSubagentsAtom: () => defaultNullAtom,
-        assistantMessageTextAtom: () => defaultEmptyStringAtom,
-        reasoningTextAtom: () => defaultEmptyStringAtom,
-        ...options.threadDetails,
-      },
-      threadCommands: {
-        ...defaultThreadCommands,
-        ...options.threadCommands,
-      },
-      orchestration: {
-        forceStopThread: makeRuntimeCommand("stub:orchestration:forceStopThread", () => ({
-          outcome: "stopped" as const,
-          sharedWithThreadIds: [],
-        })),
-        ...options.orchestration,
-      },
-      vcs: {
-        status: () => defaultVcsStatusAtom,
-        readRefs: makeRuntimeCommand("stub:vcs:readRefs", () => ({ isRepo: false, refs: [] })),
-        ...options.vcs,
-      },
-      projects: {
-        searchEntries: () => defaultVcsStatusAtom,
-        ...options.projects,
-      },
-      peerLinks: {
-        names: () => defaultVcsStatusAtom,
-        refreshNamesLacking: makeRuntimeCommand("stub:peerLinks:refreshNamesLacking"),
-        threadView: () => defaultVcsStatusAtom,
-        ...options.peerLinks,
-      },
-    },
+    atoms,
     notifyWakeup() {},
     async dispose() {
       if (disposed) return;

@@ -602,18 +602,23 @@ describe("live OpenTUI new-thread worktree & server default model flow", () => {
       },
     });
 
-    const appState = createAppState();
-    appState.selectThread(ENV1, T1, false);
-
     const h = await startLiveTuiSurface({
       runtime,
-      appState,
+      isolateHome: false,
+      configureAppState: (appState) => {
+        appState.selectThread(ENV1, T1, false);
+      },
       surfaceId: "main",
       cols: 120,
       rows: 32,
     });
 
-    await h.waitForText("Existing local thread");
+    try {
+      await h.waitForText("Existing local thread");
+    } catch (err) {
+      await h.cleanup();
+      throw err;
+    }
 
     return {
       appState: h.appState,

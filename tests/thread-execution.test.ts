@@ -26,7 +26,6 @@ import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import { Atom, AsyncResult } from "effect/reactivity";
 
-import { createAppState } from "../src/state/appState.ts";
 import {
   BACKGROUND_WORK_STOP_RETRY_AFTER_MS,
   canThreadSteerActiveRun,
@@ -1069,29 +1068,37 @@ async function mountTestProvider(options: {
     },
   });
 
-  const appState = createAppState();
-  appState.selectThread(ENV_LOCAL, THREAD_A);
-  appState.setRuntimeMode("auto");
-  appState.setInteractionMode("default");
-
-  const h = await createVirtualTtyHarness({ runtime, appState });
-  const mounted = await h.mountWithUi({
-    id: "thread-pinned-1",
-    kind: "thread",
-    cols: 100,
-    rows: 30,
-    params: options.surfaceParams ?? {},
-    title: "Pinned Thread",
-    renderChild: () => createComponent(ThreadSurface, { standalone: true }),
+  const h = await createVirtualTtyHarness({
+    runtime,
+    configureAppState: (appState) => {
+      appState.selectThread(ENV_LOCAL, THREAD_A);
+      appState.setRuntimeMode("auto");
+      appState.setInteractionMode("default");
+    },
   });
-  await Bun.sleep(20);
 
-  return {
-    ui: mounted.ui,
-    appState: h.appState,
-    recordedCommands,
-    cleanup: h.cleanup,
-  };
+  try {
+    const mounted = await h.mountWithUi({
+      id: "thread-pinned-1",
+      kind: "thread",
+      cols: 100,
+      rows: 30,
+      params: options.surfaceParams ?? {},
+      title: "Pinned Thread",
+      renderChild: () => createComponent(ThreadSurface, { standalone: true }),
+    });
+    await Bun.sleep(20);
+
+    return {
+      ui: mounted.ui,
+      appState: h.appState,
+      recordedCommands,
+      cleanup: h.cleanup,
+    };
+  } catch (err) {
+    await h.cleanup();
+    throw err;
+  }
 }
 
 describe("Mounted T3UiProvider / ThreadSurface execution & split-pane parity", () => {

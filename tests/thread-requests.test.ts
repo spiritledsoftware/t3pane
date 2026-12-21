@@ -13,7 +13,6 @@ import {
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { createAppState } from "../src/state/appState.ts";
 import {
   APPROVAL_NOT_LIVE_MESSAGE,
   USER_INPUT_NOT_DISMISSIBLE_MESSAGE,
@@ -650,7 +649,7 @@ describe("RPC failure feedback, post-await scope guard, and in-flight duplicate 
 
 async function renderThreadSurfaceWithPendingRequests(
   pending: PendingThreadRequests,
-): Promise<string> {
+): Promise<{ readonly rendered: string; readonly icons: ReturnType<typeof getIcons> }> {
   const envId = EnvironmentId.make("env-local");
   const projectId = ProjectId.make("proj-1");
   const threadId = ThreadId.make("thread-1");
@@ -691,9 +690,12 @@ async function renderThreadSurfaceWithPendingRequests(
     },
   });
 
-  const appState = createAppState();
-  appState.selectThread(envId, threadId);
-  const h = await createVirtualTtyHarness({ runtime, appState });
+  const h = await createVirtualTtyHarness({
+    runtime,
+    configureAppState: (appState) => {
+      appState.selectThread(envId, threadId);
+    },
+  });
 
   try {
     const threadSurface = await h.mountSurface({
@@ -706,7 +708,10 @@ async function renderThreadSurfaceWithPendingRequests(
       title: "Thread",
     });
     await threadSurface.waitForText("Pending requests thread");
-    return threadSurface.getScreen();
+    return {
+      rendered: threadSurface.getScreen(),
+      icons: getIcons(h.appState.tuiSettings().nerdFontIcons),
+    };
   } finally {
     await h.cleanup();
   }
@@ -714,7 +719,7 @@ async function renderThreadSurfaceWithPendingRequests(
 
 describe("ThreadSurface pending request docks", () => {
   test("renders oldest approval and user input first, hides dismiss when non-dismissible", async () => {
-    const rendered = await renderThreadSurfaceWithPendingRequests({
+    const { rendered } = await renderThreadSurfaceWithPendingRequests({
       approvals: [
         makeApproval({
           requestId: "a-new",
@@ -773,7 +778,7 @@ describe("ThreadSurface pending request docks", () => {
   });
 
   test("gates non-live approval controls and pairs non-resumable user input warning with icon", async () => {
-    const rendered = await renderThreadSurfaceWithPendingRequests({
+    const { rendered, icons } = await renderThreadSurfaceWithPendingRequests({
       approvals: [
         makeApproval({
           requestId: "a-stale",
@@ -792,7 +797,6 @@ describe("ThreadSurface pending request docks", () => {
       ],
     });
 
-    const icons = getIcons(createAppState().tuiSettings().nerdFontIcons);
     expect(rendered).toContain("rm -rf /tmp/old");
     expect(rendered).toContain(APPROVAL_NOT_LIVE_MESSAGE);
     expect(rendered).not.toContain("Allow Session");

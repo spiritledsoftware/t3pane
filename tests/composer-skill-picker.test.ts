@@ -8,7 +8,6 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
-import { createAppState } from "../src/state/appState.ts";
 import {
   applyComposerTriggerReplacement,
   computeTriggerDescWidth,
@@ -274,13 +273,11 @@ async function createLiveThreadHarness(options: LiveHarnessOptions) {
     },
   });
 
-  const appState = createAppState();
-  appState.selectThread(envId, threadId, false);
-
   const h = await startLiveTuiSurface({
     runtime,
-    appState,
-    isolateHome: true,
+    configureAppState: (appState) => {
+      appState.selectThread(envId, threadId, false);
+    },
     surfaceId: "main",
     cols: 120,
     rows: 36,
