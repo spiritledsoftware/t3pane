@@ -17,7 +17,10 @@ import {
   TextInput,
   ToastStack,
 } from "../components/Primitives.tsx";
-import { computeConnectionsHeaderLayout } from "../paneLayout.ts";
+import {
+  computeConnectionsHeaderLayout,
+  truncateToDisplayWidth,
+} from "../paneLayout.ts";
 import { usePaneWidth } from "../paneWidth.tsx";
 
 type ConnectionsTab = "environments" | "peers" | "access";
@@ -398,9 +401,15 @@ export function ConnectionsSurface(props: {
         <box flexDirection="column" padding={1} gap={1}>
           {/* ENVIRONMENTS TAB */}
           <Show when={tab() === "environments"}>
-            <box flexDirection="row" justifyContent="space-between" gap={1}>
+            <box
+              flexDirection={headerLayout().stackSubheaderActions ? "column" : "row"}
+              justifyContent="space-between"
+              gap={headerLayout().stackSubheaderActions ? 0 : 1}
+            >
               <text fg={c().text} wrapMode="none">
-                <strong>Connected Environments</strong>
+                <strong>
+                  {truncateToDisplayWidth("Connected Environments", Math.max(16, paneWidth() - 4))}
+                </strong>
               </text>
               <QuietAction
                 keyHint="a"
@@ -433,9 +442,15 @@ export function ConnectionsSurface(props: {
 
           {/* PEER LINKS TAB */}
           <Show when={tab() === "peers"}>
-            <box flexDirection="row" justifyContent="space-between" gap={1}>
+            <box
+              flexDirection={headerLayout().stackSubheaderActions ? "column" : "row"}
+              justifyContent="space-between"
+              gap={headerLayout().stackSubheaderActions ? 0 : 1}
+            >
               <text fg={c().text} wrapMode="none">
-                <strong>Linked Peer Environments</strong>
+                <strong>
+                  {truncateToDisplayWidth("Linked Peer Environments", Math.max(16, paneWidth() - 4))}
+                </strong>
               </text>
               <QuietAction
                 keyHint="l"
@@ -465,10 +480,14 @@ export function ConnectionsSurface(props: {
                       onMouseDown={() => setSelectedIdx(idx())}
                     >
                       <box flexDirection="row" justifyContent="space-between" gap={1} width="100%">
-                        <text fg={c().text} wrapMode="none">
+                        <text fg={c().text} wrapMode="none" flexShrink={1}>
                           <strong>{`${ui.icons().link} ${peer.label}`}</strong>
                         </text>
-                        <text fg={toneColor(ui.theme(), pres().tone)} wrapMode="none">
+                        <text
+                          fg={toneColor(ui.theme(), pres().tone)}
+                          wrapMode="none"
+                          flexShrink={0}
+                        >
                           {`${ui.icons()[pres().icon]} ${pres().label} · ${peer.access}`}
                         </text>
                       </box>
@@ -489,9 +508,18 @@ export function ConnectionsSurface(props: {
 
           {/* ACCESS & PAIRING TAB */}
           <Show when={tab() === "access"}>
-            <box flexDirection="row" justifyContent="space-between" gap={1}>
+            <box
+              flexDirection={headerLayout().stackSubheaderActions ? "column" : "row"}
+              justifyContent="space-between"
+              gap={headerLayout().stackSubheaderActions ? 0 : 1}
+            >
               <text fg={c().text} wrapMode="none">
-                <strong>Authorized Clients &amp; Pairing Links</strong>
+                <strong>
+                  {truncateToDisplayWidth(
+                    "Authorized Clients & Pairing Links",
+                    Math.max(16, paneWidth() - 4),
+                  )}
+                </strong>
               </text>
               <QuietAction
                 keyHint="g"
@@ -533,7 +561,7 @@ export function ConnectionsSurface(props: {
                       wrapMode="none"
                       flexShrink={0}
                     >
-                      {sess.connected ? `${ui.icons().running} online` : `${ui.icons().idle} idle`}
+                      {sess.connected ? `${ui.icons().unread} online` : `${ui.icons().idle} idle`}
                     </text>
                   </box>
                 </RailBlock>

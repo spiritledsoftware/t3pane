@@ -1108,7 +1108,7 @@ describe("Live OpenTUI prependListener dispatch, combo leaderKey WhichKeyBar, & 
       h.appState.setSettingsSection("keybindings");
       h.appState.setSingleMainView("settings");
       await h.waitForText("Leader Key (<leader>)");
-      await h.waitForText("Leader: [ctrl+x]");
+      await h.waitForText("Leader: Ctrl+X");
     } finally {
       await h.cleanup();
     }

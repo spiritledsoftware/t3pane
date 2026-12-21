@@ -946,6 +946,7 @@ export interface ConnectionsHeaderLayout {
   readonly showSubtitle: boolean;
   readonly compactTabs: boolean;
   readonly shortTabLabels: boolean;
+  readonly stackSubheaderActions: boolean;
 }
 
 export function computeConnectionsHeaderLayout(paneWidth: number): ConnectionsHeaderLayout {
@@ -955,6 +956,7 @@ export function computeConnectionsHeaderLayout(paneWidth: number): ConnectionsHe
     showSubtitle: w >= 96,
     compactTabs: w < 78,
     shortTabLabels: w < 64,
+    stackSubheaderActions: w < 64,
   };
 }
 
@@ -962,28 +964,68 @@ export interface SettingsPaneLayout {
   readonly navWidth: number;
   readonly navInnerWidth: number;
   readonly contentWidth: number;
+  /** Unbordered right-pane interior (`contentWidth - 3`: 1ch scrollbar + 2ch outer padding). */
   readonly contentInnerWidth: number;
+  /** Rail-bordered row interior (`contentWidth - 6`: scrollbar + outer padding + left border + row padding). */
+  readonly rowInnerWidth: number;
   readonly showThemeId: boolean;
+  readonly showKeybindingsSubtitle: boolean;
+  readonly stackKeybindingsHeaderActions: boolean;
   readonly showKeybindingsLeaderInline: boolean;
 }
 
 export function computeSettingsLayout(paneWidth: number): SettingsPaneLayout {
   const w = Math.max(20, Math.floor(paneWidth));
-  // 28 cols leaves 25 inner chars (border + 1ch left/right padding = 3),
-  // enough to render the longest section ("▸ ⇄ Connections & Access", 24 chars) cleanly.
-  const navWidth = w >= 72 ? 28 : w >= 56 ? 22 : 18;
-  const navInnerWidth = Math.max(8, navWidth - 3);
+  // 28 cols leaves 24 inner chars (1ch border + 2ch padding + 1ch scrollbar = 4),
+  // enough to render the longest section ("▸ ⇄ Connections & Access", 24 cells) cleanly.
+  // Below 72 cols, keep nav compact (18 / 16) so right-pane SettingRows stay readable at 80x24 single-pane (56 cols).
+  const navWidth = w >= 72 ? 28 : w >= 52 ? 18 : 16;
+  const navInnerWidth = Math.max(8, navWidth - 4);
   const contentWidth = Math.max(16, w - navWidth);
-  const contentInnerWidth = Math.max(12, contentWidth - 4);
+  const contentInnerWidth = Math.max(12, contentWidth - 3);
+  const rowInnerWidth = Math.max(10, contentWidth - 6);
 
   return {
     navWidth,
     navInnerWidth,
     contentWidth,
     contentInnerWidth,
-    showThemeId: contentInnerWidth >= 46,
+    rowInnerWidth,
+    showThemeId: rowInnerWidth >= 46,
+    showKeybindingsSubtitle: contentInnerWidth >= 50,
+    stackKeybindingsHeaderActions: contentInnerWidth < 36,
     showKeybindingsLeaderInline: contentInnerWidth >= 60,
   };
+}
+
+export interface SettingRowLayout {
+  readonly showBadge: boolean;
+  readonly labelMaxChars: number;
+}
+
+/**
+ * Allocates horizontal space inside a `SettingRow` so primary setting labels
+ * never collapse to 0-1 chars when a secondary badge (e.g. `(tui-settings.json)`) is present.
+ */
+export function computeSettingRowLayout(input: {
+  readonly rowInnerWidth: number;
+  readonly label: string;
+  readonly valueText: string;
+  readonly badge?: string;
+}): SettingRowLayout {
+  const inner = Math.max(10, Math.floor(input.rowInnerWidth));
+  const valueWidth = displayWidth(input.valueText);
+  const labelWidth = displayWidth(input.label);
+  // Reserve 2ch gap between left label column and right value column, plus 2ch cursor prefix
+  const availableForLabelAndBadge = Math.max(6, inner - valueWidth - 4);
+  const badgeWidth = input.badge ? displayWidth(input.badge) + 3 : 0; // " (" + badge + ")"
+  const showBadge =
+    Boolean(input.badge) && labelWidth + badgeWidth <= availableForLabelAndBadge;
+  const labelMaxChars = Math.max(
+    6,
+    availableForLabelAndBadge - (showBadge ? badgeWidth : 0),
+  );
+  return { showBadge, labelMaxChars };
 }
 
 /**
@@ -992,27 +1034,26 @@ export function computeSettingsLayout(paneWidth: number): SettingsPaneLayout {
  */
 export function computeThemeSwatchLabelWidth(
   labels: ReadonlyArray<string>,
-  contentInnerWidth: number,
+  rowInnerWidth: number,
   showThemeId: boolean,
 ): number {
-  const longest = labels.reduce((max, label) => Math.max(max, label.length), 12);
-  // Reserve: 4ch prefix ("▸ ● "), 1ch gap, 8ch swatches ("██ ██ ██"), 1ch trailing gap,
-  // plus 18ch for theme id column when visible.
-  const reserved = 4 + 1 + 8 + 1 + (showThemeId ? 18 : 0);
-  const maxAllowed = Math.max(10, Math.floor(contentInnerWidth) - reserved);
+  const longest = labels.reduce((max, label) => Math.max(max, displayWidth(label)), 12);
+  // Inside rowInnerWidth (already excludes outer padding, scrollbar, left rail, and row padding):
+  // reserve 4ch prefix ("▸ ● "), 1ch gap, 8ch swatches ("██ ██ ██"), plus 19ch (1ch gap + 18ch id) when visible.
+  const reserved = 4 + 1 + 8 + (showThemeId ? 19 : 0);
+  const maxAllowed = Math.max(8, Math.floor(rowInnerWidth) - reserved);
   return Math.min(longest, maxAllowed);
 }
 
 /**
- * Truncates (with ellipsis) or right-pads a label to an exact character width
+ * Truncates (with ellipsis) or right-pads a label to an exact terminal cell width
  * for crisp columnar alignment in monospace terminal grids.
  */
 export function formatFixedWidthLabel(label: string, width: number): string {
   const target = Math.max(1, Math.floor(width));
-  if (label.length > target) {
-    return target === 1 ? label.slice(0, 1) : `${label.slice(0, target - 1)}…`;
-  }
-  return label.padEnd(target, " ");
+  const truncated = truncateToDisplayWidth(label, target);
+  const pad = Math.max(0, target - displayWidth(truncated));
+  return `${truncated}${" ".repeat(pad)}`;
 }
 
 /**
@@ -1029,16 +1070,17 @@ export interface KeybindingRowLayout {
 }
 
 export function computeKeybindingRowLayout(input: {
-  readonly contentInnerWidth: number;
+  readonly rowInnerWidth: number;
   readonly keyText: string;
   readonly originBadge: string | null;
 }): KeybindingRowLayout {
-  const inner = Math.max(12, Math.floor(input.contentInnerWidth));
-  const badgeLen = input.originBadge ? input.originBadge.length : 0;
+  const inner = Math.max(10, Math.floor(input.rowInnerWidth));
+  const badgeWidth = input.originBadge ? displayWidth(input.originBadge) : 0;
+  const keyWidth = displayWidth(input.keyText);
   const showOriginBadge =
-    badgeLen > 0 && inner >= input.keyText.length + badgeLen + 18;
-  const rightWidth = input.keyText.length + (showOriginBadge ? badgeLen + 1 : 0);
-  // Reserve 2ch cursor prefix + 2ch gap between label and key column + 2ch row padding/border slack
-  const labelMaxChars = Math.max(8, inner - rightWidth - 6);
+    badgeWidth > 0 && inner >= keyWidth + badgeWidth + 18;
+  const rightWidth = keyWidth + (showOriginBadge ? badgeWidth + 1 : 0);
+  // Inside rowInnerWidth: reserve 2ch cursor prefix ("▸ ") + 2ch gap between label and right column
+  const labelMaxChars = Math.max(8, inner - rightWidth - 4);
   return { labelMaxChars, showOriginBadge };
 }

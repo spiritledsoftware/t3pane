@@ -133,14 +133,14 @@ describe("ConnectionsSurface design compliance (#91)", () => {
     }
   });
 
-  test("compacts header tabs cleanly on narrow pane width without bracket pills", async () => {
+  test("compacts header tabs and stacks Tab 3 subheader cleanly at 56 cols without clipping", async () => {
     const runtime = createStubRuntime();
     const h = await createVirtualTtyHarness({ runtime });
     try {
       const surface = await h.mountSurface({
         id: "connections-narrow",
         kind: "connections",
-        cols: 58,
+        cols: 56,
         rows: 22,
         title: "Connections",
       });
@@ -156,6 +156,16 @@ describe("ConnectionsSurface design compliance (#91)", () => {
       const screen = surface.getScreen();
       expect(screen).not.toContain("[1:");
       expectNoRoundedCorners(screen);
+
+      // Switch to Tab 3 (Access & Pairing) at 56 cols: full heading + action must not hard-clip
+      surface.emitKey(makeKeyEvent({ name: "3", sequence: "3" }));
+      await surface.waitFor(
+        () =>
+          surface.getScreen().includes("Authorized Clients & Pairing Links") &&
+          surface.getScreen().includes("g Generate Pairing Code"),
+        { description: "narrow Tab 3 subheader and QuietAction to render cleanly" },
+      );
+      expectNoRoundedCorners(surface.getScreen());
     } finally {
       await h.cleanup();
     }
@@ -189,19 +199,53 @@ describe("SettingsSurface design compliance (#91)", () => {
       expect(wideScreen).toContain("Providers & Models");
       expect(wideScreen).toContain("Archived Threads");
 
+      // Modified chord Ctrl+J must NOT move left-nav section (CODING_STANDARDS §1.2)
+      const beforeSection = h.appState.settingsSection();
+      wide.emitKey(makeKeyEvent({ name: "j", ctrl: true }));
+      await new Promise((r) => setTimeout(r, 40));
+      expect(h.appState.settingsSection()).toBe(beforeSection);
+
+      // Short & narrow 56x16 pane (vertical scrollbar active in left nav): 2-cell ☰ icon keeps trailing …
       const narrow = await h.mountSurface({
         id: "settings-narrow",
+        kind: "settings",
+        cols: 56,
+        rows: 16,
+        title: "Settings",
+      });
+
+      await narrow.waitFor(
+        () => narrow.getScreen().includes("General") && narrow.getScreen().includes("Archived…"),
+        { description: "narrow short Settings left nav to truncate Archived Threads with ellipsis" },
+      );
+      expect(narrow.getScreen()).not.toContain("Archived Threa");
+      expect(narrow.getScreen()).not.toContain("Connections & Acce ");
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  test("SettingRow keeps labels readable at 56 cols by hiding secondary badge before crushing", async () => {
+    const runtime = createStubRuntime();
+    const h = await createVirtualTtyHarness({ runtime });
+    try {
+      h.appState.setSettingsSection("appearance");
+      const surface = await h.mountSurface({
+        id: "settings-narrow-rows",
         kind: "settings",
         cols: 56,
         rows: 24,
         title: "Settings",
       });
 
-      await narrow.waitFor(
-        () => narrow.getScreen().includes("General") && narrow.getScreen().includes("…"),
-        { description: "narrow Settings left nav to truncate with ellipsis" },
+      await surface.waitFor(
+        () =>
+          surface.getScreen().includes("Nerd Font Icons") &&
+          surface.getScreen().includes("Compact Pane Chrome") &&
+          surface.getScreen().includes("ANSI-16 Terminal Palet"),
+        { description: "narrow 56-col Appearance SettingRow labels to remain readable" },
       );
-      expect(narrow.getScreen()).not.toContain("Connections & Acce ");
+      expect(surface.getScreen()).not.toContain("(tui-settings.json)");
     } finally {
       await h.cleanup();
     }
@@ -358,6 +402,52 @@ describe("SettingsSurface design compliance (#91)", () => {
       expect(filteredScreen).toContain("Search Project Contents");
       expect(filteredScreen).not.toContain("Search Project Cont ");
       expect(filteredScreen).not.toContain("[<leader>");
+
+      // Verify 72-col Keybindings header never clips mid-word and Search Project Contents fits completely
+      const surface72 = await h.mountSurface({
+        id: "settings-kb-72",
+        kind: "settings",
+        cols: 72,
+        rows: 30,
+        title: "Settings",
+      });
+
+      await surface72.waitFor(
+        () =>
+          surface72.getScreen().includes("Keybindings") &&
+          surface72.getScreen().includes("e Edit") &&
+          surface72.getScreen().includes("Shift+R Reset"),
+        { description: "72-col Keybindings header to render without clipping" },
+      );
+
+      const screen72 = surface72.getScreen();
+      expect(screen72).not.toContain("Keybind ·");
+      expect(screen72).toContain("e Edit");
+      expect(screen72).toContain("Shift+R Reset");
+      expectNoRoundedCorners(screen72);
+
+      // Filter to "Search Project" at 72 cols and verify full label fits without premature ellipsis
+      surface72.emitKey(makeKeyEvent({ name: "tab", sequence: "\t" }));
+      surface72.emitKey(makeKeyEvent({ name: "f", sequence: "f" }));
+      for (const ch of "Search Project") {
+        surface72.emitKey(makeKeyEvent({ name: ch, sequence: ch }));
+      }
+      surface72.emitKey(makeKeyEvent({ name: "return", sequence: "\r" }));
+
+      await surface72.waitFor(
+        () => surface72.getScreen().includes("Search Project Contents"),
+        { description: "72-col Search Project Contents label to fit completely" },
+      );
+
+      // Add a custom override and verify the Symbol-Plus-Color `✓ custom` badge renders
+      h.appState.upsertKeybindingOverride({
+        key: "<leader> z",
+        command: "projectSearch.toggle",
+      });
+      await surface.waitFor(
+        () => surface.getScreen().includes("✓ custom"),
+        { description: "custom keybinding badge with icon to render" },
+      );
     } finally {
       await h.cleanup();
     }

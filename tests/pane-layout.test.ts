@@ -5,6 +5,7 @@ import {
   computeFilesPaneLayout,
   computeJumpToLatestBottomOffset,
   computeKeybindingRowLayout,
+  computeSettingRowLayout,
   computeSettingsLayout,
   computeSinglePaneFocusRegions,
   computeSinglePaneLayout,
@@ -23,6 +24,7 @@ import {
   formatFixedWidthLabel,
   formatKeySequenceLabel,
   formatToastMessage,
+  truncateToDisplayWidth,
 } from "../src/ui/paneLayout.ts";
 
 describe("computeSinglePaneLayout and computeSinglePaneFocusRegions", () => {
@@ -752,64 +754,107 @@ describe("computeWhichKeyAnchor", () => {
 });
 
 describe("Connections and Settings layout helpers", () => {
-  test("computeConnectionsHeaderLayout compacts title, subtitle, and tab labels on narrow panes", () => {
+  test("computeConnectionsHeaderLayout compacts title, subtitle, tabs, and subheaders on narrow panes", () => {
     const narrow = computeConnectionsHeaderLayout(56);
     expect(narrow.title).toBe("Connections");
     expect(narrow.showSubtitle).toBe(false);
     expect(narrow.compactTabs).toBe(true);
     expect(narrow.shortTabLabels).toBe(true);
+    expect(narrow.stackSubheaderActions).toBe(true);
 
     const medium = computeConnectionsHeaderLayout(80);
     expect(medium.title).toBe("Connections & Peer Links");
     expect(medium.showSubtitle).toBe(false);
     expect(medium.compactTabs).toBe(false);
     expect(medium.shortTabLabels).toBe(false);
+    expect(medium.stackSubheaderActions).toBe(false);
 
     const wide = computeConnectionsHeaderLayout(104);
     expect(wide.title).toBe("Connections & Peer Links");
     expect(wide.showSubtitle).toBe(true);
     expect(wide.compactTabs).toBe(false);
     expect(wide.shortTabLabels).toBe(false);
+    expect(wide.stackSubheaderActions).toBe(false);
   });
 
-  test("computeSettingsLayout gives left nav enough width for all section names at standard widths", () => {
-    // Longest section: "▸ ⇄ Connections & Access" = 24 chars
+  test("truncateToDisplayWidth accounts for 2-cell Unicode glyphs like ☰ and ⚡", () => {
+    const archived = "  ☰ Archived Threads";
+    const truncated = truncateToDisplayWidth(archived, 14);
+    expect(Bun.stringWidth(truncated)).toBeLessThanOrEqual(14);
+    expect(truncated).toEndWith("…");
+
+    const diag = "  ⚡ Diagnostics";
+    expect(truncateToDisplayWidth(diag, 24)).toBe(diag);
+  });
+
+  test("computeSettingsLayout reserves scrollbar column and protects narrow SettingRows", () => {
+    // Longest section: "▸ ⇄ Connections & Access" = 24 cells
     const w80 = computeSettingsLayout(80);
     expect(w80.navWidth).toBe(28);
-    expect(w80.navInnerWidth).toBeGreaterThanOrEqual(24);
+    expect(w80.navInnerWidth).toBe(24);
     expect(w80.contentWidth).toBe(52);
+    expect(w80.rowInnerWidth).toBe(46);
 
     const w110 = computeSettingsLayout(110);
     expect(w110.navWidth).toBe(28);
-    expect(w110.navInnerWidth).toBeGreaterThanOrEqual(24);
+    expect(w110.navInnerWidth).toBe(24);
     expect(w110.showThemeId).toBe(true);
+    expect(w110.showKeybindingsSubtitle).toBe(true);
     expect(w110.showKeybindingsLeaderInline).toBe(true);
 
-    const w58 = computeSettingsLayout(58);
-    expect(w58.navWidth).toBe(22);
-    expect(w58.navInnerWidth).toBe(19);
-    expect(w58.showThemeId).toBe(false);
+    const w72 = computeSettingsLayout(72);
+    expect(w72.navWidth).toBe(28);
+    expect(w72.showKeybindingsSubtitle).toBe(false);
+    expect(w72.stackKeybindingsHeaderActions).toBe(false);
+
+    const w56 = computeSettingsLayout(56);
+    expect(w56.navWidth).toBe(18);
+    expect(w56.navInnerWidth).toBe(14);
+    expect(w56.contentWidth).toBe(38);
+    expect(w56.rowInnerWidth).toBe(32);
+    expect(w56.showThemeId).toBe(false);
+    expect(w56.stackKeybindingsHeaderActions).toBe(true);
 
     const w48 = computeSettingsLayout(48);
-    expect(w48.navWidth).toBe(18);
-    expect(w48.navInnerWidth).toBe(15);
+    expect(w48.navWidth).toBe(16);
+    expect(w48.navInnerWidth).toBe(12);
+  });
+
+  test("computeSettingRowLayout hides secondary badge before crushing primary setting labels", () => {
+    const narrow = computeSettingRowLayout({
+      rowInnerWidth: 32,
+      label: "ANSI-16 Terminal Palette",
+      valueText: "● on",
+      badge: "tui-settings.json",
+    });
+    expect(narrow.showBadge).toBe(false);
+    expect(narrow.labelMaxChars).toBeGreaterThanOrEqual("ANSI-16 Terminal Palette".length);
+
+    const wide = computeSettingRowLayout({
+      rowInnerWidth: 66,
+      label: "ANSI-16 Terminal Palette",
+      valueText: "● on",
+      badge: "tui-settings.json",
+    });
+    expect(wide.showBadge).toBe(true);
   });
 
   test("computeThemeSwatchLabelWidth and formatFixedWidthLabel align swatches to a single column", () => {
     const labels = ["T3 Code", "Nord", "Catppuccin Mocha", "Tokyo Night"];
-    const width = computeThemeSwatchLabelWidth(labels, 76, true);
+    const width = computeThemeSwatchLabelWidth(labels, 70, true);
     expect(width).toBe("Catppuccin Mocha".length);
 
     const formatted = labels.map((l) => formatFixedWidthLabel(l, width));
     for (const f of formatted) {
-      expect(f.length).toBe(width);
+      expect(Bun.stringWidth(f)).toBe(width);
     }
 
-    // Narrow pane clamps cleanly and truncates with ellipsis while preserving equal column width
+    // Narrow pane (w=48 -> rowInnerWidth=26) fits 4 + label + 1 + 8 <= 26 with zero clipping
     const narrowWidth = computeThemeSwatchLabelWidth(labels, 26, false);
+    expect(4 + narrowWidth + 1 + 8).toBeLessThanOrEqual(26);
     const narrowFormatted = labels.map((l) => formatFixedWidthLabel(l, narrowWidth));
     for (const f of narrowFormatted) {
-      expect(f.length).toBe(narrowWidth);
+      expect(Bun.stringWidth(f)).toBe(narrowWidth);
     }
     expect(narrowFormatted[2]).toEndWith("…");
   });
@@ -820,27 +865,28 @@ describe("Connections and Settings layout helpers", () => {
     expect(formatKeySequenceLabel(null)).toBe("unbound");
     expect(formatKeySequenceLabel("")).toBe("unbound");
 
-    const wideRow = computeKeybindingRowLayout({
-      contentInnerWidth: 74,
+    // At 72 cols (rowInnerWidth = 38), "Search Project Contents" (23ch) fits completely alongside "<leader> /" (10ch)
+    const w72Row = computeKeybindingRowLayout({
+      rowInnerWidth: 38,
       keyText: "<leader> /",
       originBadge: null,
     });
-    expect(wideRow.labelMaxChars).toBeGreaterThanOrEqual("Search Project Contents".length);
-    expect(wideRow.showOriginBadge).toBe(false);
+    expect(w72Row.labelMaxChars).toBeGreaterThanOrEqual("Search Project Contents".length);
+    expect(w72Row.showOriginBadge).toBe(false);
 
     const customWide = computeKeybindingRowLayout({
-      contentInnerWidth: 74,
+      rowInnerWidth: 70,
       keyText: "<leader> /",
-      originBadge: "custom",
+      originBadge: "✓ custom",
     });
     expect(customWide.showOriginBadge).toBe(true);
 
     const narrowRow = computeKeybindingRowLayout({
-      contentInnerWidth: 28,
+      rowInnerWidth: 26,
       keyText: "<leader> /",
-      originBadge: "custom",
+      originBadge: "✓ custom",
     });
     expect(narrowRow.labelMaxChars).toBeGreaterThanOrEqual(8);
-    expect(narrowRow.labelMaxChars).toBeLessThan(28);
+    expect(narrowRow.labelMaxChars).toBeLessThan(26);
   });
 });

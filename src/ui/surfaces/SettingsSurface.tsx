@@ -53,10 +53,12 @@ import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TextInput, ToastSta
 import { formatDisplayPath, truncatePathKeepLeaf } from "../overlays/telescopePreview.ts";
 import {
   computeKeybindingRowLayout,
+  computeSettingRowLayout,
   computeSettingsLayout,
   computeThemeSwatchLabelWidth,
   formatFixedWidthLabel,
   formatKeySequenceLabel,
+  truncateToDisplayWidth,
 } from "../paneLayout.ts";
 import { usePaneWidth } from "../paneWidth.tsx";
 
@@ -1069,6 +1071,14 @@ export function SettingsSurface(props: {
     readonly onActivate: () => void;
   }) => {
     const selected = () => paneFocus() === "content" && contentIdx() === p.index;
+    const rowLayout = createMemo(() =>
+      computeSettingRowLayout({
+        rowInnerWidth: settingsLayout().rowInnerWidth,
+        label: p.label,
+        valueText: p.valueText,
+        badge: p.badge,
+      }),
+    );
     return (
       <box
         flexDirection="row"
@@ -1088,9 +1098,9 @@ export function SettingsSurface(props: {
         <box flexDirection="column" flexShrink={1} overflow="hidden">
           <box flexDirection="row" gap={1}>
             <text fg={selected() ? c().accent : c().text} wrapMode="none">
-              {`${selected() ? `${ui.icons().cursor} ` : "  "}${p.label}`}
+              {`${selected() ? `${ui.icons().cursor} ` : "  "}${truncateToDisplayWidth(p.label, rowLayout().labelMaxChars)}`}
             </text>
-            <Show when={p.badge}>
+            <Show when={p.badge && rowLayout().showBadge}>
               <text fg={c().textMuted} flexShrink={0} wrapMode="none">
                 {`(${p.badge})`}
               </text>
@@ -1108,13 +1118,13 @@ export function SettingsSurface(props: {
   };
 
   const boolColor = (v: boolean) => (v ? ui.theme().semantic.success : c().textMuted);
-  const boolText = (v: boolean) => (v ? `${ui.icons().running} on` : `${ui.icons().idle} off`);
+  const boolText = (v: boolean) => (v ? `${ui.icons().unread} on` : `${ui.icons().idle} off`);
   const settingsLayout = createMemo(() => computeSettingsLayout(paneWidth()));
   const navWidth = () => settingsLayout().navWidth;
   const themeSwatchLabelWidth = createMemo(() =>
     computeThemeSwatchLabelWidth(
       themes().map((t) => t.label),
-      settingsLayout().contentInnerWidth,
+      settingsLayout().rowInnerWidth,
       settingsLayout().showThemeId,
     ),
   );
@@ -1159,7 +1169,7 @@ export function SettingsSurface(props: {
               when={searchFocused()}
               fallback={
                 <text fg={search() ? c().text : c().placeholder} wrapMode="none">
-                  {truncateText(
+                  {truncateToDisplayWidth(
                     search() || (settingsLayout().navInnerWidth >= 18 ? "Filter settings…" : "Filter…"),
                     Math.max(6, settingsLayout().navInnerWidth - 2),
                   )}
@@ -1196,7 +1206,7 @@ export function SettingsSurface(props: {
                     }}
                   >
                     <text fg={active() ? c().accent : c().sidebarForeground} wrapMode="none">
-                      {truncateText(
+                      {truncateToDisplayWidth(
                         `${active() ? `${ui.icons().cursor} ` : "  "}${ui.icons()[s.icon]} ${s.label}`,
                         settingsLayout().navInnerWidth,
                       )}
@@ -1324,7 +1334,7 @@ export function SettingsSurface(props: {
                 <Show when={ui.appState.tuiSettings().ansiColors}>
                   <RailBlock railColor={c().warning} bg={c().surfaceRaised}>
                     <text fg={c().warning}>
-                      {`${ui.icons().info} ANSI-16 Terminal Palette is active — truecolor theme palettes below are overridden by your terminal's 16-color scheme. Toggle ANSI-16 off to apply a truecolor theme.`}
+                      {`${ui.icons().warning} ANSI-16 Terminal Palette is active — truecolor theme palettes below are overridden by your terminal's 16-color scheme. Toggle ANSI-16 off to apply a truecolor theme.`}
                     </text>
                   </RailBlock>
                 </Show>
@@ -1729,15 +1739,15 @@ export function SettingsSurface(props: {
                         }}
                       >
                         <box flexDirection="row" justifyContent="space-between" gap={1} width="100%">
-                          <text fg={c().text} wrapMode="none">
+                          <text fg={c().text} wrapMode="none" flexShrink={1}>
                             <strong>
                               {`${entry.project.pinnedAt ? `${ui.icons().pinned} ` : `${ui.icons().folder} `}${entry.project.title}`}
                             </strong>
                           </text>
-                          <text fg={c().textMuted} wrapMode="none">
-                            {`${entry.environmentLabel} · autoPull:${entry.project.autoPull ? "on" : "off"} · p pin · a pull · s +script`}
-                          </text>
                         </box>
+                        <text fg={c().textMuted}>
+                          {`${entry.environmentLabel} · autoPull:${entry.project.autoPull ? "on" : "off"} · p pin · a pull · s +script`}
+                        </text>
                         <text fg={c().textMuted}>{entry.project.workspaceRoot}</text>
                         <Show when={entry.project.scripts.length > 0}>
                           <text fg={c().accent}>
@@ -1909,6 +1919,7 @@ export function SettingsSurface(props: {
               <Match when={section() === "keybindings"}>
                 {(() => {
                   const contentCols = () => settingsLayout().contentInnerWidth;
+                  const rowCols = () => settingsLayout().rowInnerWidth;
                   const leaderDisplay = () =>
                     formatLeaderDisplay(ui.appState.tuiSettings().leaderKey);
                   const leaderSummary = () => `Leader: ${leaderDisplay()}`;
@@ -1925,14 +1936,21 @@ export function SettingsSurface(props: {
                     );
                   return (
                     <>
-                      <box flexDirection="row" justifyContent="space-between" width="100%" gap={2}>
+                      <box
+                        flexDirection={settingsLayout().stackKeybindingsHeaderActions ? "column" : "row"}
+                        justifyContent="space-between"
+                        width="100%"
+                        gap={settingsLayout().stackKeybindingsHeaderActions ? 0 : 2}
+                      >
                         <box flexDirection="row" gap={1}>
                           <text fg={c().text} wrapMode="none">
                             <strong>Keybindings</strong>
                           </text>
-                          <text fg={c().textMuted} wrapMode="none">
-                            {`· ${kbShowAllCommands() ? "All commands" : "Active rules"}`}
-                          </text>
+                          <Show when={settingsLayout().showKeybindingsSubtitle}>
+                            <text fg={c().textMuted} wrapMode="none">
+                              {`· ${kbShowAllCommands() ? "All commands" : "Active rules"}`}
+                            </text>
+                          </Show>
                         </box>
                         <box flexDirection="row" gap={2} flexShrink={0}>
                           <QuietAction
@@ -2016,7 +2034,7 @@ export function SettingsSurface(props: {
                           const selected = () => paneFocus() === "content" && contentIdx() === idx();
                           if (row.kind === "leader") {
                             const leaderTitle = () =>
-                              contentCols() >= 52
+                              rowCols() >= 52
                                 ? "Leader Key (<leader>) · tui-settings.json"
                                 : "Leader Key (<leader>)";
                             return (
@@ -2038,10 +2056,10 @@ export function SettingsSurface(props: {
                               >
                                 <text fg={selected() ? c().accent : c().text} wrapMode="none">
                                   <strong>
-                                    {truncateText(
-                                      `${selected() ? `${ui.icons().cursor} ` : "  "}${leaderTitle()}`,
-                                      Math.max(12, contentCols() - leaderDisplay().length - 4),
-                                    )}
+                                    {`${selected() ? `${ui.icons().cursor} ` : "  "}${truncateToDisplayWidth(
+                                      leaderTitle(),
+                                      Math.max(10, rowCols() - leaderDisplay().length - 4),
+                                    )}`}
                                   </strong>
                                 </text>
                                 <text fg={c().accent} wrapMode="none" flexShrink={0}>
@@ -2051,11 +2069,11 @@ export function SettingsSurface(props: {
                             );
                           }
                           const keyText = formatKeySequenceLabel(row.key);
-                          const originBadge =
+                          const originBadge = () =>
                             row.origin === "custom"
-                              ? "custom"
+                              ? `${ui.icons().done} custom`
                               : row.origin === "unbound" && row.key !== null
-                                ? "unbound"
+                                ? `${ui.icons().error} unbound`
                                 : null;
                           const badgeColor = () =>
                             row.origin === "custom"
@@ -2065,19 +2083,14 @@ export function SettingsSurface(props: {
                                 : c().textMuted;
                           const rowLayout = () =>
                             computeKeybindingRowLayout({
-                              contentInnerWidth: contentCols(),
+                              rowInnerWidth: rowCols(),
                               keyText,
-                              originBadge,
+                              originBadge: originBadge(),
                             });
                           return (
-                            <box
-                              flexDirection="column"
-                              width="100%"
-                              paddingLeft={1}
-                              paddingRight={1}
-                              border={["left"]}
-                              borderColor={selected() ? c().accent : c().border}
-                              backgroundColor={selected() ? c().sidebarRowActive : undefined}
+                            <RailBlock
+                              railColor={selected() ? c().accent : c().border}
+                              bg={selected() ? c().sidebarRowActive : undefined}
                               onMouseDown={() => {
                                 setPaneFocus("content");
                                 setContentIdx(idx());
@@ -2090,15 +2103,12 @@ export function SettingsSurface(props: {
                             >
                               <box flexDirection="row" justifyContent="space-between" gap={2} width="100%">
                                 <text fg={selected() ? c().accent : c().text} wrapMode="none">
-                                  {truncateText(
-                                    `${selected() ? `${ui.icons().cursor} ` : "  "}${row.label}`,
-                                    rowLayout().labelMaxChars,
-                                  )}
+                                  {`${selected() ? `${ui.icons().cursor} ` : "  "}${truncateToDisplayWidth(row.label, rowLayout().labelMaxChars)}`}
                                 </text>
                                 <box flexDirection="row" gap={1} flexShrink={0}>
-                                  <Show when={rowLayout().showOriginBadge && originBadge}>
+                                  <Show when={rowLayout().showOriginBadge && originBadge()}>
                                     <text fg={badgeColor()} wrapMode="none">
-                                      {originBadge}
+                                      {originBadge()}
                                     </text>
                                   </Show>
                                   <text
@@ -2114,7 +2124,7 @@ export function SettingsSurface(props: {
                                   {`  when: ${row.when}`}
                                 </text>
                               </Show>
-                            </box>
+                            </RailBlock>
                           );
                         }}
                       </For>
@@ -2136,12 +2146,12 @@ export function SettingsSurface(props: {
                 <text fg={c().textMuted}>
                   {`Active Environments: ${ui.environmentIds().length} · Primary: ${envId() ?? "none"}`}
                 </text>
-                <text
-                  fg={c().accent}
-                  onMouseDown={() => void ui.dispatchCommand("connections.open")}
-                >
-                  <strong>Open Connections &amp; Pairing Manager →</strong>
-                </text>
+                <QuietAction
+                  label="Open Connections & Pairing Manager →"
+                  color={c().accent}
+                  bold={true}
+                  onPress={() => void ui.dispatchCommand("connections.open")}
+                />
               </Match>
 
               {/* SOURCE CONTROL */}
