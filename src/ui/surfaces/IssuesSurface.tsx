@@ -7,7 +7,7 @@ import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { clampSelectionIndex } from "../../state/secondarySurfaces.ts";
 import { resolveIssueIdentity } from "../../state/workspaceSurfaces.ts";
 import { formatRelativeTime, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
-import { KeyHintsBar, QuietAction, SurfaceHeader, TabStrip, ToastStack } from "../components/Primitives.tsx";
+import { KeyHintsBar, QuietAction, SurfaceHeader, TabStrip, TextInput, ToastStack } from "../components/Primitives.tsx";
 
 export function IssuesSurface(props: { readonly focused?: boolean; readonly standalone?: boolean }) {
   const ui = useT3Ui();
@@ -239,13 +239,11 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
             </text>
           }
         >
-          <input
+          <TextInput
             focused={true}
             value={search()}
             onInput={(v) => setSearch(v)}
             width="100%"
-            textColor={c().text}
-            backgroundColor={c().surfaceRaised}
           />
         </Show>
       </box>
@@ -347,13 +345,12 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
                 <Show when={commentOpen()}>
                   <box flexDirection="row" gap={1} paddingLeft={1} paddingRight={1} backgroundColor={c().surfaceOverlay}>
                     <text fg={c().accent}>Comment:</text>
-                    <input
+                    <TextInput
                       focused={true}
                       value={commentBody()}
                       onInput={(v) => setCommentBody(v)}
                       placeholder="Write comment (Enter to post, Esc to cancel)…"
                       width="100%"
-                      textColor={c().text}
                       backgroundColor={c().surface}
                     />
                   </box>

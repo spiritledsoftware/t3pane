@@ -14,6 +14,7 @@ import {
   QuietAction,
   SurfaceHeader,
   TabStrip,
+  TextInput,
   ToastStack,
 } from "../components/Primitives.tsx";
 import { parseUnifiedPatch } from "../diff/patchParser.ts";
@@ -624,13 +625,12 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
           <text fg={c().accent} flexShrink={0}>
             {newBranchOpen() === "worktree" ? "New Worktree Branch:" : "New Branch:"}
           </text>
-          <input
+          <TextInput
             focused={true}
             value={newBranchName()}
             onInput={(v) => setNewBranchName(v)}
             placeholder="feat/my-feature (Enter to create, Esc to cancel)"
             width="100%"
-            textColor={c().text}
             backgroundColor={c().surface}
           />
         </box>
@@ -698,13 +698,12 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
           <text fg={c().accent} flexShrink={0}>
             Commit message:
           </text>
-          <input
+          <TextInput
             focused={true}
             value={commitMessage()}
             onInput={(v) => setCommitMessage(v)}
             placeholder="feat: … (Enter to commit, Esc to cancel)"
             width="100%"
-            textColor={c().text}
             backgroundColor={c().surface}
           />
         </box>
@@ -723,13 +722,12 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
           <text fg={c().accent} flexShrink={0}>
             {`Comment on ${activeFile()?.path ?? ""}:`}
           </text>
-          <input
+          <TextInput
             focused={true}
             value={commentText()}
             onInput={(v) => setCommentText(v)}
             placeholder="Add review feedback to composer… (Enter to attach)"
             width="100%"
-            textColor={c().text}
             backgroundColor={c().surface}
           />
         </box>

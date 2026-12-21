@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
-import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
+import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TextInput, ToastStack } from "../components/Primitives.tsx";
 
 /**
  * Preview & Media surface:
@@ -213,16 +213,11 @@ export function PreviewSurface(props: { readonly focused?: boolean; readonly sta
           gap={1}
         >
           <text fg={c().accent}>URL:</text>
-          <input
+          <TextInput
             flexGrow={1}
             focused={urlPromptOpen()}
             value={urlPromptText()}
             placeholder="https://localhost:3000"
-            textColor={c().text}
-            focusedTextColor={c().text}
-            backgroundColor={c().surfaceRaised}
-            focusedBackgroundColor={c().surfaceRaised}
-            placeholderColor={c().placeholder}
             onInput={(v: string) => setUrlPromptText(v)}
           />
         </box>
@@ -239,16 +234,11 @@ export function PreviewSurface(props: { readonly focused?: boolean; readonly sta
           gap={1}
         >
           <text fg={c().accent}>/</text>
-          <input
+          <TextInput
             flexGrow={1}
             focused={filterFocused()}
             value={filterText()}
             placeholder="Filter previews…"
-            textColor={c().text}
-            focusedTextColor={c().text}
-            backgroundColor={c().surfaceRaised}
-            focusedBackgroundColor={c().surfaceRaised}
-            placeholderColor={c().placeholder}
             onInput={(v: string) => setFilterText(v)}
           />
         </box>

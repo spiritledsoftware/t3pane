@@ -49,7 +49,7 @@ import {
 import { formatRelativeTime, toneColor, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { listAvailableThemes, resolveTuiTheme } from "../theme/palette.ts";
 import type { TuiIcons } from "../theme/icons.ts";
-import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
+import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TextInput, ToastStack } from "../components/Primitives.tsx";
 
 interface SettingsSectionDef {
   readonly id: string;
@@ -1143,13 +1143,11 @@ export function SettingsSurface(props: {
                 </text>
               }
             >
-              <input
+              <TextInput
                 focused={true}
                 value={search()}
                 onInput={(v) => setSearch(v)}
                 width="100%"
-                textColor={c().text}
-                backgroundColor={c().surfaceRaised}
               />
             </Show>
           </box>
@@ -1650,25 +1648,23 @@ export function SettingsSurface(props: {
                     </text>
                     <box flexDirection="row" gap={1}>
                       <text fg={c().textMuted}>Name:</text>
-                      <input
+                      <TextInput
                         focused={scriptField() === "name"}
                         value={scriptName()}
                         onInput={(v) => setScriptName(v)}
                         placeholder="dev"
                         width="100%"
-                        textColor={c().text}
                         backgroundColor={c().surface}
                       />
                     </box>
                     <box flexDirection="row" gap={1}>
                       <text fg={c().textMuted}>Cmd: </text>
-                      <input
+                      <TextInput
                         focused={scriptField() === "cmd"}
                         value={scriptCmd()}
                         onInput={(v) => setScriptCmd(v)}
                         placeholder="bun run dev"
                         width="100%"
-                        textColor={c().text}
                         backgroundColor={c().surface}
                       />
                     </box>
@@ -1822,25 +1818,23 @@ export function SettingsSurface(props: {
                     </text>
                     <box flexDirection="row" gap={1}>
                       <text fg={c().textMuted}>Name:   </text>
-                      <input
+                      <TextInput
                         focused={mcpField() === "name"}
                         value={mcpName()}
                         onInput={(v) => setMcpName(v)}
                         placeholder="my-mcp-server (lowercase letters/digits/-/_)"
                         width="100%"
-                        textColor={c().text}
                         backgroundColor={c().surface}
                       />
                     </box>
                     <box flexDirection="row" gap={1}>
                       <text fg={c().textMuted}>Cmd/URL:</text>
-                      <input
+                      <TextInput
                         focused={mcpField() === "target"}
                         value={mcpTarget()}
                         onInput={(v) => setMcpTarget(v)}
                         placeholder="npx -y @modelcontextprotocol/server-github OR https://..."
                         width="100%"
-                        textColor={c().text}
                         backgroundColor={c().surface}
                       />
                     </box>
@@ -1942,16 +1936,11 @@ export function SettingsSurface(props: {
                           gap={1}
                         >
                           <text fg={c().accent}>Filter:</text>
-                          <input
+                          <TextInput
                             flexGrow={1}
                             focused={kbFilterFocused()}
                             value={kbFilter()}
                             placeholder="Filter commands, keys, or when…"
-                            textColor={c().text}
-                            focusedTextColor={c().text}
-                            backgroundColor={c().surfaceRaised}
-                            focusedBackgroundColor={c().surfaceRaised}
-                            placeholderColor={c().placeholder}
                             onInput={(v: string) => {
                               setKbFilter(v);
                               setContentIdx(0);

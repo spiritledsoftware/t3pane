@@ -14,6 +14,7 @@ import {
   KeyHintsBar,
   QuietAction,
   SurfaceHeader,
+  TextInput,
   ToastStack,
 } from "../components/Primitives.tsx";
 import { fuzzyMatch } from "../fuzzy.ts";
@@ -231,7 +232,7 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
                 </text>
               }
             >
-              <input
+              <TextInput
                 focused={true}
                 value={filter()}
                 onInput={(v) => {
@@ -239,8 +240,6 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
                   setCursorIdx(0);
                 }}
                 width="100%"
-                textColor={c().text}
-                backgroundColor={c().surfaceRaised}
               />
             </Show>
           </box>

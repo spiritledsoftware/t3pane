@@ -30,7 +30,7 @@ import {
   useT3Ui,
   type ScopedThread,
 } from "../context.tsx";
-import { HighlightedText, QuietAction, RailBlock } from "../components/Primitives.tsx";
+import { HighlightedText, QuietAction, RailBlock, TextInput } from "../components/Primitives.tsx";
 import { fuzzyFilterRank, fuzzyMatch } from "../fuzzy.ts";
 import {
   buildModelPreviewInfo,
@@ -1615,21 +1615,19 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
         <Show when={mode().kind === "add-project"}>
           <box flexDirection="column" padding={2} gap={1}>
             <text fg={c().textMuted}>Workspace directory path:</text>
-            <input
+            <TextInput
               focused={true}
               value={addProjectPath()}
               onInput={(v) => setAddProjectPath(v)}
               width="100%"
-              textColor={c().text}
               backgroundColor={c().surface}
             />
             <text fg={c().textMuted}>Optional display title:</text>
-            <input
+            <TextInput
               value={addProjectTitle()}
               onInput={(v) => setAddProjectTitle(v)}
               placeholder="(defaults to folder name)"
               width="100%"
-              textColor={c().text}
               backgroundColor={c().surface}
             />
             <text fg={c().accent}>Enter add project · Esc cancel</text>
@@ -1658,7 +1656,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
             <text fg={c().accent} flexShrink={0}>
               {`${ui.icons().search} `}
             </text>
-            <input
+            <TextInput
               focused={true}
               value={query()}
               placeholder="Type to filter…"
@@ -1667,7 +1665,6 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
                 setSelectedIdx(0);
               }}
               width="100%"
-              textColor={c().text}
               backgroundColor={c().surface}
             />
           </box>

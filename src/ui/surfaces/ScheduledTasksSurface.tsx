@@ -12,7 +12,7 @@ import {
 } from "../../state/scheduledTasksSurface.ts";
 import { clampSelectionIndex } from "../../state/secondarySurfaces.ts";
 import { formatRelativeTime, toneColor, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
-import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
+import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TextInput, ToastStack } from "../components/Primitives.tsx";
 
 export function ScheduledTasksSurface(props: {
   readonly focused?: boolean;
@@ -234,19 +234,18 @@ export function ScheduledTasksSurface(props: {
           </text>
           <box flexDirection="row" gap={1}>
             <text fg={createField() === "title" ? c().accent : c().textMuted}>Title:   </text>
-            <input
+            <TextInput
               focused={createField() === "title"}
               value={newTitle()}
               onInput={(v) => setNewTitle(v)}
               placeholder="Daily dependency audit"
               width="100%"
-              textColor={c().text}
               backgroundColor={c().surface}
             />
           </box>
           <box flexDirection="row" gap={1}>
             <text fg={createField() === "schedule" ? c().accent : c().textMuted}>Schedule:</text>
-            <input
+            <TextInput
               focused={createField() === "schedule"}
               value={newSchedule()}
               onInput={(v) => {
@@ -255,7 +254,6 @@ export function ScheduledTasksSurface(props: {
               }}
               placeholder="60m, 4h, or 09:00"
               width="100%"
-              textColor={c().text}
               backgroundColor={c().surface}
             />
           </box>
@@ -266,13 +264,12 @@ export function ScheduledTasksSurface(props: {
           </Show>
           <box flexDirection="row" gap={1}>
             <text fg={createField() === "prompt" ? c().accent : c().textMuted}>Prompt:  </text>
-            <input
+            <TextInput
               focused={createField() === "prompt"}
               value={newPrompt()}
               onInput={(v) => setNewPrompt(v)}
               placeholder="Check outdated packages and summarize…"
               width="100%"
-              textColor={c().text}
               backgroundColor={c().surface}
             />
           </box>

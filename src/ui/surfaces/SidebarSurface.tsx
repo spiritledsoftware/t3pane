@@ -15,7 +15,7 @@ import {
   useT3Ui,
   type ScopedThread,
 } from "../context.tsx";
-import { ToastStack, useElapsedClock, useSpinnerFrame } from "../components/Primitives.tsx";
+import { TextInput, ToastStack, useElapsedClock, useSpinnerFrame } from "../components/Primitives.tsx";
 import {
   pageSettledThreads,
   partitionPresentedSidebarThreads,
@@ -771,14 +771,13 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
             </text>
           }
         >
-          <input
+          <TextInput
             focused={true}
             value={ui.appState.sidebarSearch()}
             placeholder="Search…"
             onInput={(v) => ui.appState.setSidebarSearch(v)}
             width="100%"
             textColor={c().sidebarForeground}
-            backgroundColor={c().surfaceRaised}
           />
         </Show>
       </box>
@@ -1048,7 +1047,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
                           </text>
                         }
                       >
-                        <input
+                        <TextInput
                           focused={true}
                           value={renameDraft()}
                           onInput={(v) => setRenameDraft(v)}
@@ -1056,8 +1055,6 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
                             void commitRename();
                           }}
                           width={Math.max(10, width() - 10)}
-                          textColor={c().text}
-                          backgroundColor={c().surfaceRaised}
                         />
                       </Show>
                     </box>
