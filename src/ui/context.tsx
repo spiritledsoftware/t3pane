@@ -1062,6 +1062,12 @@ export const T3UiProvider: ParentComponent<{
     });
   });
 
+  const focusMainThreadForDraft = () => {
+    if (surfaceManager.isNativeSplitMode) {
+      void surfaceManager.focusSurface("main-thread");
+    }
+  };
+
   const startNewDraftForProject = (
     envId: EnvironmentId,
     projectId: ProjectId | null,
@@ -1082,6 +1088,7 @@ export const T3UiProvider: ParentComponent<{
           : null;
     if (options?.workspaceMode !== undefined) {
       appState.startNewDraft(envId, projectId, { ...options, baseBranch });
+      focusMainThreadForDraft();
       return;
     }
     const cfg = resolveConfigForEnv(envId);
@@ -1102,6 +1109,7 @@ export const T3UiProvider: ParentComponent<{
       workspaceMode: mode,
       baseBranch,
     });
+    focusMainThreadForDraft();
   };
 
   const inFlightPlanToggleKeys = new Set<string>();
@@ -1995,6 +2003,7 @@ export const T3UiProvider: ParentComponent<{
             workspaceMode: "local",
             baseBranch: null,
           });
+          focusMainThreadForDraft();
           appState.pushToast("New local thread draft", "info");
         }
         return;
@@ -2022,6 +2031,7 @@ export const T3UiProvider: ParentComponent<{
           workspaceMode: "local",
           baseBranch: null,
         });
+        focusMainThreadForDraft();
         appState.pushToast("New scratch thread", "info");
         return;
       }
@@ -2336,6 +2346,7 @@ export const T3UiProvider: ParentComponent<{
           baseBranch: match.thread.branch ?? null,
           worktreePath: match.thread.worktreePath,
         });
+        focusMainThreadForDraft();
         appState.pushToast(`Reusing worktree: ${match.thread.branch ?? match.thread.worktreePath}`, "success");
         return;
       }

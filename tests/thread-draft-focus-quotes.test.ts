@@ -16,6 +16,8 @@ import { composerScopeKeyForTarget, createAppState } from "../src/state/appState
 import { resolveComposerFocusOnRouteChange } from "../src/ui/thread/threadInputRouting.ts";
 import { UNICODE_ICONS } from "../src/ui/theme/icons.ts";
 import {
+  REASONING_SUMMARY_PREFIX,
+  computeWorkItemTitleBudgets,
   splitReasoningSummaryAndBody,
   summarizeWorkItem,
 } from "../src/ui/thread/timeline.ts";
@@ -23,6 +25,7 @@ import { createVirtualTtyHarness } from "./helpers/liveTuiHarness.ts";
 import {
   createStubRuntime,
   makeProjectShell,
+  makeRuntimeCommand,
   makeShellSnapshot,
   makeThreadShell,
 } from "./helpers/mockRuntime.ts";
@@ -47,9 +50,112 @@ afterAll(() => {
 });
 
 const ENV1 = EnvironmentId.make("env-1");
+const ENV2 = EnvironmentId.make("env-2");
 const PROJ1 = ProjectId.make("proj-1");
+const PROJ2 = ProjectId.make("proj-2");
 const T1 = ThreadId.make("thread-1");
 const T2 = ThreadId.make("thread-2");
+
+async function createThreadSurfaceFixture(options: {
+  readonly threadId?: ThreadId;
+  readonly title?: string;
+  readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
+  readonly reasoningTextAtom?: Atom.Writable<string | null, string | null>;
+  readonly onStartTurn?: (input: unknown) => void;
+  readonly nativeSplitMode?: boolean;
+}) {
+  const envId = EnvironmentId.make("env-local");
+  const projectId = ProjectId.make("proj-1");
+  const threadId = options.threadId ?? ThreadId.make("thread-fixture");
+  const runId = RunId.make("run-fixture");
+  const now = DateTime.makeUnsafe("2026-12-21T12:00:00.000Z");
+
+  const threadShell = makeThreadShell({
+    id: threadId,
+    projectId,
+    title: options.title ?? "Fixture thread",
+    latestRunId: runId,
+    latestRunRequestedAt: now,
+    latestRunStartedAt: now,
+    latestRunCompletedAt: now,
+    latestUserMessageAt: now,
+    itemCount: options.items.length,
+    visibleItemCount: options.items.length,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const visibleItems = options.items.map((item) => ({
+    sourceThreadId: threadId,
+    item,
+  }));
+
+  const runtime = createStubRuntime({
+    environments: [
+      {
+        environmentId: envId,
+        label: "Local",
+        snapshot: makeShellSnapshot({
+          projects: [
+            makeProjectShell({ id: projectId, title: "t3pane", workspaceRoot: "/t3pane" }),
+          ],
+          threads: [threadShell],
+        }),
+      },
+    ],
+    threadDetails: {
+      threadAtom: () =>
+        Atom.make({
+          environmentId: envId,
+          projection: {
+            thread: threadShell,
+            providerThreads: [],
+            providerSessions: [],
+            providerTurns: [],
+            runs: [],
+            turnItems: [...options.items],
+            visibleTurnItems: visibleItems,
+            subagents: [],
+          },
+        }),
+      isolatedTimelineVisibleTurnItemsAtom: () => Atom.make(visibleItems),
+      ...(options.reasoningTextAtom
+        ? { reasoningTextAtom: () => options.reasoningTextAtom! }
+        : {}),
+    },
+    ...(options.onStartTurn
+      ? {
+          threadCommands: {
+            startTurn: makeRuntimeCommand("stub:thread:startTurn", (input) => {
+              options.onStartTurn!(input);
+              return {};
+            }),
+          },
+        }
+      : {}),
+  });
+
+  const h = await createVirtualTtyHarness({
+    runtime,
+    configureAppState: (appState) => {
+      appState.selectThread(envId, threadId);
+    },
+  });
+
+  const focusedSurfaceIds: string[] = [];
+  if (options.nativeSplitMode) {
+    Object.defineProperty(h.surfaceManager, "isNativeSplitMode", {
+      get: () => true,
+      configurable: true,
+    });
+    h.surfaceManager.focusSurface = async (surfaceId: string) => {
+      focusedSurfaceIds.push(surfaceId);
+      return true;
+    };
+  }
+
+  return { h, envId, projectId, threadId, runId, now, focusedSurfaceIds };
+}
 
 describe("per-thread and per-draft quote and attachment scoping", () => {
   test("composerScopeKeyForTarget builds distinct keys for threads, drafts, and global", () => {
@@ -99,13 +205,39 @@ describe("per-thread and per-draft quote and attachment scoping", () => {
     expect(app.composerAttachments()).toEqual([]);
   });
 
-  test("startNewDraft focuses main region, enters insert mode, and clears stale threadFindQuery", () => {
+  test("retargetActiveDraft clears project-relative attachments when project or environment changes", () => {
+    const app = createAppState();
+    app.startNewDraft(ENV1, PROJ1);
+    app.setReplyQuote("Draft quote");
+    app.setComposerAttachments(["src/a.ts"]);
+
+    // Same project/env is a no-op and preserves attachments
+    app.retargetActiveDraft(ENV1, PROJ1);
+    expect(app.composerAttachments()).toEqual(["src/a.ts"]);
+
+    // Switching project clears stale project-relative attachments
+    app.retargetActiveDraft(ENV1, PROJ2);
+    expect(app.composerAttachments()).toEqual([]);
+    expect(app.replyQuote()).toBe("Draft quote");
+
+    // Switching environment also clears stale attachments
+    app.setComposerAttachments(["src/b.ts"]);
+    app.retargetActiveDraft(ENV2, PROJ2);
+    expect(app.composerAttachments()).toEqual([]);
+  });
+
+  test("startNewDraft focuses main region, enters insert mode, and clears stale threadFindQuery without selectThread clearing it", () => {
     const app = createAppState();
     app.selectThread(ENV1, T1);
     app.setFocusedRegion("sidebar");
     app.setThreadMode("normal");
-    app.setThreadFindQuery("stale search");
+    app.setThreadFindQuery("pinned pane search");
 
+    // Switching threads does not clobber a Find bar (e.g. in a pinned split)
+    app.selectThread(ENV1, T2);
+    expect(app.threadFindQuery()).toBe("pinned pane search");
+
+    // Activating a draft clears Find so INSERT mode is immediately interactive
     app.startNewDraft(ENV1, PROJ1);
     expect(app.focusedRegion()).toBe("main");
     expect(app.singleMainView()).toBe("thread");
@@ -153,7 +285,7 @@ describe("resolveComposerFocusOnRouteChange", () => {
   });
 });
 
-describe("splitReasoningSummaryAndBody", () => {
+describe("splitReasoningSummaryAndBody and computeWorkItemTitleBudgets", () => {
   test("returns null summary and body for empty or whitespace reasoning text", () => {
     expect(splitReasoningSummaryAndBody("")).toEqual({ summarySnippet: null, body: null });
     expect(splitReasoningSummaryAndBody("   \n\t  ")).toEqual({
@@ -180,12 +312,22 @@ describe("splitReasoningSummaryAndBody", () => {
     );
   });
 
-  test("separates opening heading/line from following paragraphs without repeating it", () => {
-    const res = splitReasoningSummaryAndBody(
-      "**Checking quote scoping**\n\nQuotes are currently stored in a single global signal.",
-    );
-    expect(res.summarySnippet).toBe("**Checking quote scoping**");
-    expect(res.body).toBe("Quotes are currently stored in a single global signal.");
+  test("does not split prematurely on numbered lists, abbreviations, or unbalanced bold, and preserves single newlines", () => {
+    const numbered = splitReasoningSummaryAndBody("1. Inspecting focus transitions.\n2. Verifying quotes.");
+    expect(numbered.summarySnippet).toBe("1. Inspecting focus transitions.");
+    expect(numbered.body).toBe("2. Verifying quotes.");
+
+    const abbrev = splitReasoningSummaryAndBody("Checking e.g. appState and context. Next line follows.");
+    expect(abbrev.summarySnippet).toBe("Checking e.g. appState and context.");
+    expect(abbrev.body).toBe("Next line follows.");
+
+    const boldSpan = splitReasoningSummaryAndBody("**Checking focus. More bold**\nFollow-up line.");
+    expect(boldSpan.summarySnippet).toBe("**Checking focus. More bold**");
+    expect(boldSpan.body).toBe("Follow-up line.");
+
+    const singleNewline = splitReasoningSummaryAndBody("Sentence one. Sentence two.\nLine two.");
+    expect(singleNewline.summarySnippet).toBe("Sentence one.");
+    expect(singleNewline.body).toBe("Sentence two.\nLine two.");
   });
 
   test("splits an overlong opening sentence cleanly at a word boundary without repeating the prefix", () => {
@@ -197,9 +339,22 @@ describe("splitReasoningSummaryAndBody", () => {
     expect(res.summarySnippet!.endsWith("…")).toBe(true);
     expect(res.body).not.toBeNull();
     expect(res.body!.startsWith("…")).toBe(true);
-    // Reconstructing summary (minus trailing ellipsis) + space + body (minus leading ellipsis) matches original
     const reconstructed = `${res.summarySnippet!.slice(0, -1)} ${res.body!.slice(1)}`;
     expect(reconstructed).toBe(longText);
+  });
+
+  test("computeWorkItemTitleBudgets prevents narrow panes (< 44 cols) from dropping characters between header and body", () => {
+    for (const width of [24, 30, 38, 43, 44, 100, 140]) {
+      const budgets = computeWorkItemTitleBudgets(width);
+      const longText =
+        "Evaluating aesthetic directions across narrow panes so no characters are dropped between header and body";
+      const res = splitReasoningSummaryAndBody(longText, budgets.reasoningSummaryMaxChars);
+      expect(res.summarySnippet).not.toBeNull();
+      expect(REASONING_SUMMARY_PREFIX.length + res.summarySnippet!.length).toBeLessThanOrEqual(
+        budgets.titleMaxChars,
+      );
+      expect(res.body).not.toBeNull();
+    }
   });
 
   test("summarizeWorkItem uses splitReasoningSummaryAndBody for Thought header", () => {
@@ -217,32 +372,13 @@ describe("splitReasoningSummaryAndBody", () => {
 });
 
 describe("ThreadSurface draft focus, quote isolation, wrap spacing, and reasoning deduplication", () => {
-  test("quoting in NORMAL mode then triggering New Thread via <leader> n enters INSERT mode with zero leaked quote and compact quick-start wrap spacing", async () => {
-    const envId = EnvironmentId.make("env-local");
-    const projectId = ProjectId.make("proj-1");
-    const threadId = ThreadId.make("thread-quote-src");
-    const runId = RunId.make("run-quote-src");
+  test("quoting in NORMAL mode then triggering New Thread via <leader> n or Ctrl+N enters INSERT mode with zero leaked quote and compact quick-start wrap spacing", async () => {
     const now = DateTime.makeUnsafe("2026-12-21T12:00:00.000Z");
-
-    const threadShell = makeThreadShell({
-      id: threadId,
-      projectId,
+    const runId = RunId.make("run-quote-src");
+    const { h } = await createThreadSurfaceFixture({
       title: "Quote source thread",
-      latestRunId: runId,
-      latestRunRequestedAt: now,
-      latestRunStartedAt: now,
-      latestRunCompletedAt: now,
-      latestUserMessageAt: now,
-      itemCount: 1,
-      visibleItemCount: 1,
-      createdAt: now,
-      updatedAt: now,
-    });
-
-    const visibleItems = [
-      {
-        sourceThreadId: threadId,
-        item: {
+      items: [
+        {
           id: "msg-1",
           runId,
           type: "assistant_message",
@@ -252,50 +388,11 @@ describe("ThreadSurface draft focus, quote isolation, wrap spacing, and reasonin
           createdAt: now,
           updatedAt: now,
         } as unknown as OrchestrationV2TurnItem,
-      },
-    ];
-
-    const runtime = createStubRuntime({
-      environments: [
-        {
-          environmentId: envId,
-          label: "Local",
-          snapshot: makeShellSnapshot({
-            projects: [
-              makeProjectShell({ id: projectId, title: "t3pane", workspaceRoot: "/t3pane" }),
-            ],
-            threads: [threadShell],
-          }),
-        },
       ],
-      threadDetails: {
-        threadAtom: () =>
-          Atom.make({
-            environmentId: envId,
-            projection: {
-              thread: threadShell,
-              providerThreads: [],
-              providerSessions: [],
-              providerTurns: [],
-              runs: [],
-              turnItems: visibleItems.map((e) => e.item),
-              visibleTurnItems: visibleItems,
-              subagents: [],
-            },
-          }),
-        isolatedTimelineVisibleTurnItemsAtom: () => Atom.make(visibleItems),
-      },
-    });
-
-    const h = await createVirtualTtyHarness({
-      runtime,
-      configureAppState: (appState) => {
-        appState.selectThread(envId, threadId);
-      },
     });
 
     try {
-      // Width 76 forces the Quick-Start action bar to wrap `? Keymap` onto a second row
+      // Width 76 forces the Quick-Start action bar to wrap `? Keymap` onto the next row
       const surface = await h.mountSurface({
         id: "thread-main",
         kind: "thread",
@@ -311,7 +408,9 @@ describe("ThreadSurface draft focus, quote isolation, wrap spacing, and reasonin
       await surface.waitForText(" NORMAL ");
 
       surface.emitKey({ name: "r", sequence: "r", raw: "r" });
-      await surface.waitFor(() => h.appState.replyQuote()?.includes("Unique assistant quote payload") === true);
+      await surface.waitFor(
+        () => h.appState.replyQuote()?.includes("Unique assistant quote payload") === true,
+      );
       await surface.waitForText(" INSERT ");
 
       surface.emitKey({ name: "escape" });
@@ -325,106 +424,161 @@ describe("ThreadSurface draft focus, quote isolation, wrap spacing, and reasonin
       await surface.waitForText("New Thread");
       await surface.waitForText(" INSERT ");
 
-      // Quote from the previous thread must NOT leak into the new draft
+      const firstDraftId = h.appState.activeDraft()!.draftId;
       expect(h.appState.replyQuote()).toBeNull();
       expect(h.appState.composerAttachments()).toEqual([]);
       expect(h.appState.threadMode()).toBe("insert");
       const draftScreen = surface.getScreen();
       expect(draftScreen).not.toContain("Unique assistant quote payload");
 
-      // Verify compact vertical spacing between first Quick-Start row (`Alt+O`) and wrapped `? Keymap`
+      // Verify `? Keymap` actually wrapped onto the immediately following row (0-row gap)
       const lines = draftScreen.split("\n");
       const firstActionRow = lines.findIndex((line) => line.includes("Switch project"));
       const keymapRow = lines.findIndex((line) => line.includes("Keymap"));
       expect(firstActionRow).toBeGreaterThan(-1);
-      expect(keymapRow).toBeGreaterThan(-1);
-      expect(keymapRow - firstActionRow).toBeLessThanOrEqual(2);
+      expect(keymapRow).toBeGreaterThan(firstActionRow);
+      expect(keymapRow - firstActionRow).toBeLessThanOrEqual(1);
 
       // Verify composer is immediately focused for typing inline triggers (`/`)
       surface.emitKey({ name: "/", sequence: "/", raw: "/" });
       await surface.waitForText("/project");
+
+      // Return to NORMAL mode and trigger a second New Thread via `Ctrl+N`
+      surface.emitKey({ name: "escape" });
+      surface.emitKey({ name: "escape" });
+      await surface.waitForText(" NORMAL ");
+      surface.emitKey({ name: "n", ctrl: true });
+
+      await surface.waitFor(() => h.appState.activeDraft()?.draftId !== firstDraftId);
+      await surface.waitForText(" INSERT ");
+      expect(h.appState.threadMode()).toBe("insert");
+      expect(h.appState.replyQuote()).toBeNull();
     } finally {
       await h.cleanup();
     }
   });
 
-  test("expanding a work group with a reasoning item does not duplicate the opening sentence beneath Thought header", async () => {
-    const envId = EnvironmentId.make("env-local");
-    const projectId = ProjectId.make("proj-1");
-    const threadId = ThreadId.make("thread-reasoning");
-    const runId = RunId.make("run-reasoning");
+  test("native split mode focuses main-thread when starting a new draft via chat.new or chat.newLocal", async () => {
     const now = DateTime.makeUnsafe("2026-12-21T12:00:00.000Z");
-
-    const threadShell = makeThreadShell({
-      id: threadId,
-      projectId,
-      title: "Reasoning thread",
-      latestRunId: runId,
-      latestRunRequestedAt: now,
-      latestRunStartedAt: now,
-      latestRunCompletedAt: now,
-      latestUserMessageAt: now,
-      itemCount: 1,
-      visibleItemCount: 1,
-      createdAt: now,
-      updatedAt: now,
-    });
-
-    const openingSentence = "Checking ThreadSurface focus transitions first.";
-    const followUpSentence = "Second sentence explains the quote map isolation.";
-
-    const visibleItems = [
-      {
-        sourceThreadId: threadId,
-        item: {
-          id: "reason-1",
-          runId,
-          type: "reasoning",
-          text: `${openingSentence} ${followUpSentence}`,
+    const { h, focusedSurfaceIds } = await createThreadSurfaceFixture({
+      nativeSplitMode: true,
+      items: [
+        {
+          id: "msg-native",
+          runId: RunId.make("run-native"),
+          type: "assistant_message",
+          messageId: MessageId.make("m-native"),
+          text: "Native split test",
           status: "completed",
           createdAt: now,
           updatedAt: now,
         } as unknown as OrchestrationV2TurnItem,
-      },
-    ];
-
-    const runtime = createStubRuntime({
-      environments: [
-        {
-          environmentId: envId,
-          label: "Local",
-          snapshot: makeShellSnapshot({
-            projects: [
-              makeProjectShell({ id: projectId, title: "t3pane", workspaceRoot: "/t3pane" }),
-            ],
-            threads: [threadShell],
-          }),
-        },
       ],
-      threadDetails: {
-        threadAtom: () =>
-          Atom.make({
-            environmentId: envId,
-            projection: {
-              thread: threadShell,
-              providerThreads: [],
-              providerSessions: [],
-              providerTurns: [],
-              runs: [],
-              turnItems: visibleItems.map((e) => e.item),
-              visibleTurnItems: visibleItems,
-              subagents: [],
-            },
-          }),
-        isolatedTimelineVisibleTurnItemsAtom: () => Atom.make(visibleItems),
+    });
+
+    try {
+      const surface = await h.mountSurface({
+        id: "sidebar",
+        kind: "thread",
+        primary: true,
+        cols: 100,
+        rows: 26,
+        title: "Thread",
+      });
+      await surface.waitForText("Native split test");
+
+      surface.emitKey({ name: "escape" });
+      await surface.waitForText(" NORMAL ");
+
+      // Trigger New Thread via Ctrl+N in native split mode
+      surface.emitKey({ name: "n", ctrl: true });
+      await surface.waitFor(() => focusedSurfaceIds.includes("main-thread"));
+      expect(focusedSurfaceIds).toContain("main-thread");
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  test("sendPrompt includes and clears only the target thread's scoped quote and attachments", async () => {
+    const now = DateTime.makeUnsafe("2026-12-21T12:00:00.000Z");
+    const sentPayloads: Array<{ readonly input?: { readonly message?: { readonly text?: string } } }> = [];
+    const { h, envId, threadId } = await createThreadSurfaceFixture({
+      items: [
+        {
+          id: "msg-send",
+          runId: RunId.make("run-send"),
+          type: "assistant_message",
+          messageId: MessageId.make("m-send"),
+          text: "Send test message",
+          status: "completed",
+          createdAt: now,
+          updatedAt: now,
+        } as unknown as OrchestrationV2TurnItem,
+      ],
+      onStartTurn: (payload) => {
+        sentPayloads.push(
+          payload as { readonly input?: { readonly message?: { readonly text?: string } } },
+        );
       },
     });
 
-    const h = await createVirtualTtyHarness({
-      runtime,
-      configureAppState: (appState) => {
-        appState.selectThread(envId, threadId);
-      },
+    try {
+      const otherKey = composerScopeKeyForTarget({ environmentId: envId, threadId: T2 }, null);
+      h.appState.setReplyQuoteForKey(otherKey, "Other thread quote");
+      h.appState.setComposerAttachmentsForKey(otherKey, ["src/other.ts"]);
+
+      const activeKey = composerScopeKeyForTarget({ environmentId: envId, threadId }, null);
+      h.appState.setReplyQuoteForKey(activeKey, "Active thread quote");
+      h.appState.setComposerAttachmentsForKey(activeKey, ["src/active.ts"]);
+
+      const surface = await h.mountSurface({
+        id: "thread-send",
+        kind: "thread",
+        primary: true,
+        cols: 100,
+        rows: 26,
+        title: "Thread",
+      });
+      await surface.waitForText("Send test message");
+
+      // Type a prompt and submit with Enter
+      for (const ch of "Ship it") {
+        surface.emitKey({ name: ch, sequence: ch, raw: ch });
+      }
+      surface.emitKey({ name: "return", sequence: "\r", raw: "\r" });
+
+      await surface.waitFor(() => sentPayloads.length === 1);
+      expect(sentPayloads[0]?.input?.message?.text).toBe(
+        "> Active thread quote\n\nShip it\n\n@src/active.ts",
+      );
+      expect(h.appState.getReplyQuote(activeKey)).toBeNull();
+      expect(h.appState.getComposerAttachments(activeKey)).toEqual([]);
+      // Other thread's scoped context remains untouched
+      expect(h.appState.getReplyQuote(otherKey)).toBe("Other thread quote");
+      expect(h.appState.getComposerAttachments(otherKey)).toEqual(["src/other.ts"]);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  test("expanding a work group with a streaming reasoning item updates both Thought header and body live without dropping or duplicating text", async () => {
+    const now = DateTime.makeUnsafe("2026-12-21T12:00:00.000Z");
+    const reasoningAtom = Atom.make<string | null>("Checking");
+    const { h } = await createThreadSurfaceFixture({
+      title: "Reasoning thread",
+      reasoningTextAtom: reasoningAtom,
+      items: [
+        {
+          id: "reason-1",
+          runId: RunId.make("run-reasoning"),
+          type: "reasoning",
+          // Frozen initial chunk (as delivered by isolatedTimelineVisibleTurnItemsAtom)
+          text: "Checking",
+          status: "completed",
+          createdAt: now,
+          updatedAt: now,
+        } as unknown as OrchestrationV2TurnItem,
+      ],
     });
 
     try {
@@ -443,15 +597,21 @@ describe("ThreadSurface draft focus, quote isolation, wrap spacing, and reasonin
       await surface.waitForText(" NORMAL ");
       surface.emitKey({ name: "z", sequence: "z", raw: "z" });
       surface.emitKey({ name: "a", sequence: "a", raw: "a" });
+      await surface.waitForText("Thought · Checking");
+
+      // Stream full opening sentence + second sentence via reasoningTextAtom while item.text stays frozen at "Checking"
+      const openingSentence = "Checking ThreadSurface focus transitions first.";
+      const followUpSentence = "Second sentence explains the quote map isolation.";
+      h.runtime.registry.set(reasoningAtom, `${openingSentence} ${followUpSentence}`);
 
       await surface.waitForText(followUpSentence);
       const screen = surface.getScreen();
 
-      // Opening sentence appears ONCE (in `Thought · ...` header), never duplicated in the body beneath it
-      const occurrences = screen.split(openingSentence).length - 1;
-      expect(occurrences).toBe(1);
+      // Header updated live to the full opening sentence (nothing between "Checking" and sentence 2 was dropped!)
       expect(screen).toContain(`Thought · ${openingSentence}`);
       expect(screen).toContain(followUpSentence);
+      // Opening sentence appears ONCE (never duplicated in body)
+      expect(screen.split(openingSentence).length - 1).toBe(1);
     } finally {
       await h.cleanup();
     }

@@ -282,11 +282,44 @@ function summarizeAskQuestionWorkItem(
   };
 }
 
+export const DEFAULT_REASONING_SUMMARY_MAX_CHARS = 84;
+export const REASONING_SUMMARY_PREFIX = "Thought · ";
+
+export function computeWorkItemTitleBudgets(paneWidth: number): {
+  readonly titleMaxChars: number;
+  readonly reasoningSummaryMaxChars: number;
+} {
+  const titleMaxChars = Math.max(20, paneWidth - 18);
+  const reasoningSummaryMaxChars = Math.min(
+    DEFAULT_REASONING_SUMMARY_MAX_CHARS,
+    Math.max(1, titleMaxChars - REASONING_SUMMARY_PREFIX.length),
+  );
+  return { titleMaxChars, reasoningSummaryMaxChars };
+}
+
 export interface ReasoningTracePresentation {
   /** Single-line opening summary (without the `Thought · ` prefix), or null when empty. */
   readonly summarySnippet: string | null;
   /** Remaining body text after the opening summary, or null if fully covered by summary. */
   readonly body: string | null;
+}
+
+const NON_SENTENCE_END_NUMBERED = /(?:^|\s)\d+\.$/;
+const NON_SENTENCE_END_ABBREV =
+  /(?:^|\s)(?:e\.g|i\.e|etc|vs|mr|mrs|ms|dr|sr|jr|st|no|fig|approx|dept|est|min|max)\.$/i;
+
+function findOpeningSentenceEnd(line: string): number {
+  const boundaryRe = /[.!?](?=\s|$)/g;
+  let match: RegExpExecArray | null;
+  while ((match = boundaryRe.exec(line)) !== null) {
+    const end = match.index + 1;
+    const candidate = line.slice(0, end);
+    if (NON_SENTENCE_END_NUMBERED.test(candidate)) continue;
+    if (NON_SENTENCE_END_ABBREV.test(candidate)) continue;
+    if (((candidate.match(/\*\*/g)?.length ?? 0) % 2) === 1) continue;
+    return end;
+  }
+  return -1;
 }
 
 /**
@@ -299,28 +332,28 @@ export interface ReasoningTracePresentation {
  */
 export function splitReasoningSummaryAndBody(
   rawText: string,
-  maxSummaryChars = 84,
+  maxSummaryChars = DEFAULT_REASONING_SUMMARY_MAX_CHARS,
 ): ReasoningTracePresentation {
   const normalized = rawText.replace(/\r\n/g, "\n").trim();
   if (!normalized) {
     return { summarySnippet: null, body: null };
   }
 
-  const limit = Math.max(8, maxSummaryChars);
+  const limit = Math.max(4, maxSummaryChars);
   const firstNewline = normalized.indexOf("\n");
   const firstLine = (firstNewline === -1 ? normalized : normalized.slice(0, firstNewline)).trim();
   const afterFirstLine = firstNewline === -1 ? "" : normalized.slice(firstNewline + 1).trim();
 
-  // Prefer ending at the first sentence boundary on the opening line when it fits
-  const sentenceMatch = /^(.+?[.!?])(?=\s|$)(.*)$/.exec(firstLine);
-  if (sentenceMatch) {
-    const firstSentence = sentenceMatch[1]!.trim();
-    const restOfFirstLine = sentenceMatch[2]!.trim();
+  // Prefer ending at the first true sentence boundary on the opening line when it fits
+  const sentenceEnd = findOpeningSentenceEnd(firstLine);
+  if (sentenceEnd > 0) {
+    const firstSentence = firstLine.slice(0, sentenceEnd).trim();
+    const restOfFirstLine = firstLine.slice(sentenceEnd).trim();
     if (firstSentence.length <= limit) {
       const bodyParts = [restOfFirstLine, afterFirstLine].filter((p) => p.length > 0);
       return {
         summarySnippet: firstSentence,
-        body: bodyParts.length > 0 ? bodyParts.join("\n\n") : null,
+        body: bodyParts.length > 0 ? bodyParts.join("\n") : null,
       };
     }
   }
@@ -345,7 +378,7 @@ export function splitReasoningSummaryAndBody(
 
   return {
     summarySnippet: `${head}…`,
-    body: bodyParts.length > 0 ? bodyParts.join("\n\n") : null,
+    body: bodyParts.length > 0 ? bodyParts.join("\n") : null,
   };
 }
 
@@ -363,7 +396,7 @@ export function summarizeWorkItem(
     case "reasoning": {
       const { summarySnippet } = splitReasoningSummaryAndBody(
         item.text ?? "",
-        options?.reasoningSummaryMaxChars ?? 84,
+        options?.reasoningSummaryMaxChars ?? DEFAULT_REASONING_SUMMARY_MAX_CHARS,
       );
       return {
         icon: resolveWorkItemIcon(
@@ -373,7 +406,7 @@ export function summarizeWorkItem(
           spinnerFrame,
           icons.toolReasoning,
         ),
-        title: summarySnippet ? `Thought · ${summarySnippet}` : "Thinking",
+        title: summarySnippet ? `${REASONING_SUMMARY_PREFIX}${summarySnippet}` : "Thinking",
         isRunning,
         isFailed,
       };

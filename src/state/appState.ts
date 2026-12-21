@@ -514,6 +514,7 @@ export function createAppState(options?: CreateAppStateOptions) {
         setWorkspaceModeRaw(options.workspaceMode);
         setWorkspaceModeExplicit(false);
       }
+      setComposerAttachmentsForKey(composerScopeKeyForTarget(null, cur.draftId), []);
       patchActiveDraft({
         environmentId,
         projectId,
@@ -780,7 +781,6 @@ export function createAppState(options?: CreateAppStateOptions) {
         clearComposerModelSelection();
         setBaseBranchRaw(null);
         setWorkspaceModeExplicit(false);
-        setThreadFindQuery(null);
       }
       if (recordHistory && !linked) {
         pushHistory({ kind: "thread", environmentId, threadId });
@@ -1015,7 +1015,6 @@ export function createAppState(options?: CreateAppStateOptions) {
     workspaceModeExplicit,
     baseBranch,
     setBaseBranch,
-    activeComposerScopeKey,
     getComposerAttachments,
     setComposerAttachmentsForKey,
     getReplyQuote,
