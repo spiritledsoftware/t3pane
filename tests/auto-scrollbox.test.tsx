@@ -14,7 +14,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import { Atom } from "effect/reactivity";
 import { For, createComponent, createSignal } from "solid-js";
-import { AutoScrollBox } from "../src/ui/components/Primitives.tsx";
+import { AutoScrollBox, type AutoScrollBoxProps } from "../src/ui/components/Primitives.tsx";
 import { OverlaySurface } from "../src/ui/surfaces/OverlaySurface.tsx";
 import { PreviewSurface } from "../src/ui/surfaces/PreviewSurface.tsx";
 import { SidebarSurface } from "../src/ui/surfaces/SidebarSurface.tsx";
@@ -35,13 +35,25 @@ const NOW = DateTime.makeUnsafe("2026-12-20T12:00:00.000Z");
 
 type VisibleItem = OrchestrationV2ThreadProjection["visibleTurnItems"][number];
 
-function hasRightEdgeScrollbar(frame: string): boolean {
-  const lines = frame.split("\n");
-  return lines.some((line) => {
-    const trimmedEnd = line.replace(/ +$/, "");
-    const lastChar = trimmedEnd.at(-1);
-    return lastChar === "█" || lastChar === "▀" || lastChar === "▄";
-  });
+const SCROLLBAR_GLYPH_RE = /[█▀▄]/;
+
+/**
+ * Checks the full rendered frame for OpenTUI scrollbar thumb glyphs (`█`, `▀`, `▄`),
+ * catching both right-edge scrollbars and border-adjacent scrollbars (e.g. `█│` in split overlays).
+ */
+function hasScrollbarGlyph(frame: string): boolean {
+  return SCROLLBAR_GLYPH_RE.test(frame);
+}
+
+/**
+ * Extracts the character column at `col` across every row of a rendered frame so tests
+ * can assert rendered scrollbar thumb position and length updates.
+ */
+function readColumn(frame: string, col: number): string {
+  return frame
+    .split("\n")
+    .map((line) => line[col] ?? " ")
+    .join("");
 }
 
 function findScrollBoxes(root: Renderable): ScrollBoxRenderable[] {
@@ -78,8 +90,44 @@ function makeVisibleItems(count: number): VisibleItem[] {
   return items;
 }
 
+function makeBasicRuntime(options?: {
+  readonly threads?: ReadonlyArray<{ readonly id: ThreadId; readonly title: string }>;
+  readonly threadDetails?: NonNullable<Parameters<typeof createStubRuntime>[0]>["threadDetails"];
+}) {
+  const threads = (
+    options?.threads ?? [{ id: THREAD_A, title: "Alpha thread" }]
+  ).map((t) =>
+    makeThreadShell({
+      id: t.id,
+      projectId: PROJ_1,
+      title: t.title,
+      latestRunId: RUN_A,
+      latestRunStartedAt: NOW,
+    }),
+  );
+
+  return createStubRuntime({
+    environments: [
+      {
+        environmentId: ENV_LOCAL,
+        snapshot: makeShellSnapshot({
+          projects: [
+            makeProjectShell({
+              id: PROJ_1,
+              title: "t3pane",
+              workspaceRoot: "/repo/t3pane",
+            }),
+          ],
+          threads,
+        }),
+      },
+    ],
+    ...(options?.threadDetails ? { threadDetails: options.threadDetails } : {}),
+  });
+}
+
 describe("AutoScrollBox overflow-aware scrollbar visibility", () => {
-  test("hides vertical scrollbar on empty, short, and exact-fit lists; shows on overflow and updates on growth/shrink", async () => {
+  test("hides vertical scrollbar on empty, short, and exact-fit lists; shows on overflow and updates thumb on scroll/growth/shrink", async () => {
     let sbRef: ScrollBoxRenderable | undefined;
     const [count, setCount] = createSignal(0);
 
@@ -105,44 +153,60 @@ describe("AutoScrollBox overflow-aware scrollbar visibility", () => {
       await harness.renderOnce();
       expect(sbRef).toBeDefined();
       expect(sbRef!.verticalScrollBar.visible).toBe(false);
-      expect(hasRightEdgeScrollbar(harness.captureCharFrame())).toBe(false);
+      expect(hasScrollbarGlyph(harness.captureCharFrame())).toBe(false);
 
       // Short list (3 rows in 6-row viewport)
       setCount(3);
       await harness.renderOnce();
       expect(sbRef!.verticalScrollBar.visible).toBe(false);
-      expect(hasRightEdgeScrollbar(harness.captureCharFrame())).toBe(false);
+      expect(hasScrollbarGlyph(harness.captureCharFrame())).toBe(false);
 
       // Exact fit (6 rows in 6-row viewport)
       setCount(6);
       await harness.renderOnce();
       expect(sbRef!.verticalScrollBar.visible).toBe(false);
-      expect(hasRightEdgeScrollbar(harness.captureCharFrame())).toBe(false);
+      expect(hasScrollbarGlyph(harness.captureCharFrame())).toBe(false);
 
-      // Overflow (12 rows in 6-row viewport)
+      // Overflow (12 rows in 6-row viewport) -> thumb appears at top of right column
       setCount(12);
       await harness.renderOnce();
       expect(sbRef!.verticalScrollBar.visible).toBe(true);
       expect(sbRef!.scrollHeight).toBeGreaterThan(sbRef!.viewport.height);
-      expect(hasRightEdgeScrollbar(harness.captureCharFrame())).toBe(true);
+      const topThumbCol = readColumn(harness.captureCharFrame(), 29);
+      expect(hasScrollbarGlyph(topThumbCol)).toBe(true);
+
+      // Scrolling to bottom moves the rendered thumb downward
+      sbRef!.scrollTo(sbRef!.scrollHeight);
+      await harness.renderOnce();
+      const bottomThumbCol = readColumn(harness.captureCharFrame(), 29);
+      expect(hasScrollbarGlyph(bottomThumbCol)).toBe(true);
+      expect(bottomThumbCol).not.toBe(topThumbCol);
+
+      // Growing content further (12 -> 40 rows) updates thumb length at top
+      sbRef!.scrollTo(0);
+      setCount(40);
+      await harness.renderOnce();
+      const tallTopThumbCol = readColumn(harness.captureCharFrame(), 29);
+      expect(hasScrollbarGlyph(tallTopThumbCol)).toBe(true);
+      expect(tallTopThumbCol).not.toBe(topThumbCol);
 
       // Shrink back to short list (4 rows in 6-row viewport)
       setCount(4);
       await harness.renderOnce();
       expect(sbRef!.verticalScrollBar.visible).toBe(false);
-      expect(hasRightEdgeScrollbar(harness.captureCharFrame())).toBe(false);
+      expect(hasScrollbarGlyph(harness.captureCharFrame())).toBe(false);
 
       // Shrink back to empty list
       setCount(0);
       await harness.renderOnce();
       expect(sbRef!.verticalScrollBar.visible).toBe(false);
-      expect(hasRightEdgeScrollbar(harness.captureCharFrame())).toBe(false);
+      expect(hasScrollbarGlyph(harness.captureCharFrame())).toBe(false);
     } finally {
       harness.renderer.destroy();
     }
   });
 
-  test("toggles vertical scrollbar visibility accurately on viewport resize", async () => {
+  test("toggles vertical scrollbar visibility and rendered glyphs accurately on viewport resize", async () => {
     let sbRef: ScrollBoxRenderable | undefined;
 
     const harness = await testRender(
@@ -166,22 +230,26 @@ describe("AutoScrollBox overflow-aware scrollbar visibility", () => {
       // 5 items fit in 8 rows
       await harness.renderOnce();
       expect(sbRef!.verticalScrollBar.visible).toBe(false);
+      expect(hasScrollbarGlyph(harness.captureCharFrame())).toBe(false);
 
       // Resize to exact fit (5 rows)
       harness.resize(30, 5);
       await harness.renderOnce();
       expect(sbRef!.verticalScrollBar.visible).toBe(false);
+      expect(hasScrollbarGlyph(harness.captureCharFrame())).toBe(false);
 
       // Resize smaller (3 rows -> overflows)
       harness.resize(30, 3);
       await harness.renderOnce();
       expect(sbRef!.verticalScrollBar.visible).toBe(true);
       expect(sbRef!.scrollHeight).toBeGreaterThan(sbRef!.viewport.height);
+      expect(hasScrollbarGlyph(harness.captureCharFrame())).toBe(true);
 
       // Resize larger again (10 rows -> fits)
       harness.resize(30, 10);
       await harness.renderOnce();
       expect(sbRef!.verticalScrollBar.visible).toBe(false);
+      expect(hasScrollbarGlyph(harness.captureCharFrame())).toBe(false);
     } finally {
       harness.renderer.destroy();
     }
@@ -315,25 +383,60 @@ describe("AutoScrollBox overflow-aware scrollbar visibility", () => {
       harness.renderer.destroy();
     }
   });
+
+  test("strips runtime visible overrides on verticalScrollbarOptions/scrollbarOptions and resets horizontal scrollbar on reactive scrollX false -> true", async () => {
+    let sbRef: ScrollBoxRenderable | undefined;
+    const [scrollX, setScrollX] = createSignal(false);
+
+    // Simulate an untyped runtime caller trying to force visible: true
+    const forcedVertical = { visible: true } as unknown as AutoScrollBoxProps["verticalScrollbarOptions"];
+    const forcedShared = { visible: true } as unknown as AutoScrollBoxProps["scrollbarOptions"];
+
+    const harness = await testRender(
+      () => (
+        <AutoScrollBox
+          ref={(el) => {
+            sbRef = el;
+          }}
+          width="100%"
+          height="100%"
+          scrollX={scrollX()}
+          scrollbarOptions={forcedShared}
+          verticalScrollbarOptions={forcedVertical}
+        >
+          <box width={60} height={1}>
+            <text wrapMode="none">{"x".repeat(60)}</text>
+          </box>
+        </AutoScrollBox>
+      ),
+      { width: 20, height: 5 },
+    );
+
+    try {
+      // With scrollX=false and 1 line of content, both scrollbars stay hidden even with runtime visible:true overrides
+      await harness.renderOnce();
+      expect(sbRef!.verticalScrollBar.visible).toBe(false);
+      expect(sbRef!.horizontalScrollBar.visible).toBe(false);
+      expect(hasScrollbarGlyph(harness.captureCharFrame())).toBe(false);
+
+      // Toggling scrollX false -> true restores auto horizontal scrollbar visibility for wide content
+      setScrollX(true);
+      await harness.renderOnce();
+      expect(sbRef!.scrollX).toBe(true);
+      expect(sbRef!.horizontalScrollBar.visible).toBe(true);
+      expect(sbRef!.verticalScrollBar.visible).toBe(false);
+    } finally {
+      harness.renderer.destroy();
+    }
+  });
 });
 
 describe("Surface and Overlay scrollbar visibility integration", () => {
-  test("SidebarSurface hides vertical scrollbar for short lists and shows it when overflowing or resized small", async () => {
-    const project = makeProjectShell({
-      id: PROJ_1,
-      title: "t3pane",
-      workspaceRoot: "/repo/t3pane",
-    });
-    const shortThreads = [
-      makeThreadShell({ id: THREAD_A, projectId: PROJ_1, title: "Short thread 1" }),
-      makeThreadShell({ id: ThreadId.make("thread-b"), projectId: PROJ_1, title: "Short thread 2" }),
-    ];
-    const runtime = createStubRuntime({
-      environments: [
-        {
-          environmentId: ENV_LOCAL,
-          snapshot: makeShellSnapshot({ projects: [project], threads: shortThreads }),
-        },
+  test("SidebarSurface hides vertical scrollbar and rendered bar glyphs for short lists and shows them when resized small", async () => {
+    const runtime = makeBasicRuntime({
+      threads: [
+        { id: THREAD_A, title: "Short thread 1" },
+        { id: ThreadId.make("thread-b"), title: "Short thread 2" },
       ],
     });
 
@@ -353,22 +456,29 @@ describe("Surface and Overlay scrollbar visibility integration", () => {
       const scrollboxes = findScrollBoxes(mounted.renderer.root);
       expect(scrollboxes.length).toBe(1);
       expect(scrollboxes[0]!.verticalScrollBar.visible).toBe(false);
+      expect(hasScrollbarGlyph(mounted.getScreen())).toBe(false);
 
       // Resize very short so the sidebar rows overflow
       mounted.resize(34, 6);
-      await mounted.waitFor(() => scrollboxes[0]!.verticalScrollBar.visible === true);
+      await mounted.waitFor(
+        () => scrollboxes[0]!.verticalScrollBar.visible === true && hasScrollbarGlyph(mounted.getScreen()),
+      );
       expect(scrollboxes[0]!.verticalScrollBar.visible).toBe(true);
+      expect(hasScrollbarGlyph(mounted.getScreen())).toBe(true);
 
       // Resize back tall so content fits again
       mounted.resize(34, 24);
-      await mounted.waitFor(() => scrollboxes[0]!.verticalScrollBar.visible === false);
+      await mounted.waitFor(
+        () => scrollboxes[0]!.verticalScrollBar.visible === false && !hasScrollbarGlyph(mounted.getScreen()),
+      );
       expect(scrollboxes[0]!.verticalScrollBar.visible).toBe(false);
+      expect(hasScrollbarGlyph(mounted.getScreen())).toBe(false);
     } finally {
       await h.cleanup();
     }
   });
 
-  test("ThreadSurface hides vertical scrollbar for a short transcript and shows it for an overflowing transcript", async () => {
+  test("ThreadSurface hides vertical scrollbar and rendered bar glyphs for a short transcript and shows them for an overflowing transcript", async () => {
     const makeRuntimeForCount = (itemCount: number) => {
       const items = makeVisibleItems(itemCount);
       const projection = {
@@ -415,30 +525,8 @@ describe("Surface and Overlay scrollbar visibility integration", () => {
       const detailAtom = Atom.make({ projection });
       const visibleItemsAtom = Atom.make<VisibleItem[]>(items);
 
-      return createStubRuntime({
-        environments: [
-          {
-            environmentId: ENV_LOCAL,
-            snapshot: makeShellSnapshot({
-              projects: [
-                makeProjectShell({
-                  id: PROJ_1,
-                  title: "t3pane",
-                  workspaceRoot: "/repo/t3pane",
-                }),
-              ],
-              threads: [
-                makeThreadShell({
-                  id: THREAD_A,
-                  projectId: PROJ_1,
-                  title: "Short thread test",
-                  latestRunId: RUN_A,
-                  latestRunStartedAt: NOW,
-                }),
-              ],
-            }),
-          },
-        ],
+      return makeBasicRuntime({
+        threads: [{ id: THREAD_A, title: "Short thread test" }],
         threadDetails: {
           threadAtom: (_ref: ScopedThreadRef) => detailAtom,
           isolatedTimelineVisibleTurnItemsAtom: (_ref: ScopedThreadRef) => visibleItemsAtom,
@@ -446,7 +534,7 @@ describe("Surface and Overlay scrollbar visibility integration", () => {
       });
     };
 
-    // Short transcript (1 message in 32-row terminal) -> hidden scrollbar
+    // Short transcript (1 message in 32-row terminal) -> hidden scrollbar, clean right edge
     const shortH = await createVirtualTtyHarness({
       runtime: makeRuntimeForCount(1),
       configureAppState: (appState) => {
@@ -466,11 +554,12 @@ describe("Surface and Overlay scrollbar visibility integration", () => {
       const scrollboxes = findScrollBoxes(mounted.renderer.root);
       expect(scrollboxes.length).toBe(1);
       expect(scrollboxes[0]!.verticalScrollBar.visible).toBe(false);
+      expect(hasScrollbarGlyph(mounted.getScreen())).toBe(false);
     } finally {
       await shortH.cleanup();
     }
 
-    // Overflowing transcript (20 messages in 24-row terminal) -> visible scrollbar
+    // Overflowing transcript (20 messages in 24-row terminal) -> visible scrollbar rendered
     const longH = await createVirtualTtyHarness({
       runtime: makeRuntimeForCount(20),
       configureAppState: (appState) => {
@@ -490,33 +579,17 @@ describe("Surface and Overlay scrollbar visibility integration", () => {
       const scrollboxes = findScrollBoxes(mounted.renderer.root);
       expect(scrollboxes.length).toBe(1);
       expect(scrollboxes[0]!.verticalScrollBar.visible).toBe(true);
+      expect(hasScrollbarGlyph(mounted.getScreen())).toBe(true);
     } finally {
       await longH.cleanup();
     }
   });
 
-  test("OverlaySurface short pickers (effort picker and empty filter state) hide vertical scrollbars", async () => {
-    const runtime = createStubRuntime({
-      environments: [
-        {
-          environmentId: ENV_LOCAL,
-          snapshot: makeShellSnapshot({
-            projects: [
-              makeProjectShell({
-                id: PROJ_1,
-                title: "t3pane",
-                workspaceRoot: "/repo/t3pane",
-              }),
-            ],
-            threads: [
-              makeThreadShell({
-                id: THREAD_A,
-                projectId: PROJ_1,
-                title: "Alpha thread",
-              }),
-            ],
-          }),
-        },
+  test("OverlaySurface short pickers and populated pickers filtered to empty state hide scrollbars with clean border-adjacent edges", async () => {
+    const runtime = makeBasicRuntime({
+      threads: [
+        { id: THREAD_A, title: "Alpha thread" },
+        { id: ThreadId.make("thread-b"), title: "Beta thread" },
       ],
     });
 
@@ -537,13 +610,14 @@ describe("Surface and Overlay scrollbar visibility integration", () => {
         renderChild: () => createComponent(OverlaySurface, { standalone: true }),
       });
 
+      // Short effort picker -> hidden scrollbar, zero scrollbar glyphs next to borders
       await mounted.waitFor(() => findScrollBoxes(mounted.renderer.root).length > 0);
-      const effortScrollboxes = findScrollBoxes(mounted.renderer.root);
-      for (const sb of effortScrollboxes) {
+      for (const sb of findScrollBoxes(mounted.renderer.root)) {
         expect(sb.verticalScrollBar.visible).toBe(false);
       }
+      expect(hasScrollbarGlyph(mounted.getScreen())).toBe(false);
 
-      // Switch to thread switcher -> short 1-item list + preview have hidden scrollbars
+      // Populated thread-switcher (2 items + live preview pane) -> hidden scrollbars, no `█│`
       h.appState.setOverlay({ kind: "thread-switcher" });
       await mounted.waitForText("Alpha thread");
       const pickerScrollboxes = findScrollBoxes(mounted.renderer.root);
@@ -551,45 +625,22 @@ describe("Surface and Overlay scrollbar visibility integration", () => {
       for (const sb of pickerScrollboxes) {
         expect(sb.verticalScrollBar.visible).toBe(false);
       }
+      expect(hasScrollbarGlyph(mounted.getScreen())).toBe(false);
 
-      // Switch to file picker (empty filter/workspace state) -> hidden scrollbars
-      h.appState.setOverlay({ kind: "file-picker" });
+      // Type an unmatched query to filter populated picker to 0/0 empty search state
+      mounted.sendKeys("zzzznomatch");
       await mounted.waitForText("0/0");
-      const emptyScrollboxes = findScrollBoxes(mounted.renderer.root);
-      expect(emptyScrollboxes.length).toBeGreaterThan(0);
-      for (const sb of emptyScrollboxes) {
+      for (const sb of findScrollBoxes(mounted.renderer.root)) {
         expect(sb.verticalScrollBar.visible).toBe(false);
       }
+      expect(hasScrollbarGlyph(mounted.getScreen())).toBe(false);
     } finally {
       await h.cleanup();
     }
   });
 
-  test("secondary Surface (PreviewSurface) hides vertical scrollbar when empty/short", async () => {
-    const runtime = createStubRuntime({
-      environments: [
-        {
-          environmentId: ENV_LOCAL,
-          snapshot: makeShellSnapshot({
-            projects: [
-              makeProjectShell({
-                id: PROJ_1,
-                title: "t3pane",
-                workspaceRoot: "/repo/t3pane",
-              }),
-            ],
-            threads: [
-              makeThreadShell({
-                id: THREAD_A,
-                projectId: PROJ_1,
-                title: "Alpha thread",
-              }),
-            ],
-          }),
-        },
-      ],
-    });
-
+  test("secondary Surface (PreviewSurface) hides vertical scrollbar and rendered bar glyphs when empty/short", async () => {
+    const runtime = makeBasicRuntime();
     const h = await createVirtualTtyHarness({ runtime });
 
     try {
@@ -606,6 +657,7 @@ describe("Surface and Overlay scrollbar visibility integration", () => {
       const scrollboxes = findScrollBoxes(mounted.renderer.root);
       expect(scrollboxes.length).toBe(1);
       expect(scrollboxes[0]!.verticalScrollBar.visible).toBe(false);
+      expect(hasScrollbarGlyph(mounted.getScreen())).toBe(false);
     } finally {
       await h.cleanup();
     }

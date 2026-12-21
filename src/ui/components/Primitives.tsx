@@ -594,12 +594,31 @@ export function TextInput(props: InputProps) {
   );
 }
 
-export type AutoScrollBoxProps = Omit<ScrollBoxProps, "verticalScrollbarOptions"> & {
-  readonly verticalScrollbarOptions?: Omit<
-    NonNullable<ScrollBoxProps["verticalScrollbarOptions"]>,
-    "visible"
-  >;
+type AutoScrollbarOptions<T> = Omit<NonNullable<T>, "visible"> & {
+  readonly visible?: never;
 };
+
+export type AutoScrollBoxProps = Omit<
+  ScrollBoxProps,
+  "verticalScrollbarOptions" | "scrollbarOptions"
+> & {
+  readonly verticalScrollbarOptions?: AutoScrollbarOptions<
+    ScrollBoxProps["verticalScrollbarOptions"]
+  >;
+  readonly scrollbarOptions?: AutoScrollbarOptions<ScrollBoxProps["scrollbarOptions"]>;
+};
+
+const HIDDEN_HORIZONTAL_SCROLLBAR = { visible: false } as const;
+const AUTO_HORIZONTAL_SCROLLBAR = { visible: undefined } as const;
+
+function stripScrollbarVisible<T extends { readonly visible?: unknown }>(
+  options: T | undefined,
+): Omit<T, "visible"> | undefined {
+  if (!options) return undefined;
+  if (!("visible" in options)) return options;
+  const { visible: _ignored, ...clean } = options;
+  return clean;
+}
 
 /**
  * Overflow-aware vertical scrollbox wrapping OpenTUI's `<scrollbox>`.
@@ -611,22 +630,31 @@ export type AutoScrollBoxProps = Omit<ScrollBoxProps, "verticalScrollbarOptions"
 export function AutoScrollBox(props: AutoScrollBoxProps) {
   const [local, rest] = splitProps(props, [
     "scrollX",
+    "scrollbarOptions",
     "horizontalScrollbarOptions",
     "verticalScrollbarOptions",
   ]);
 
   const scrollX = () => local.scrollX ?? false;
-  const horizontalScrollbarOptions = () =>
-    scrollX()
-      ? local.horizontalScrollbarOptions
-      : { visible: false, ...local.horizontalScrollbarOptions };
+  const scrollbarOptions = createMemo(() => stripScrollbarVisible(local.scrollbarOptions));
+  const verticalScrollbarOptions = createMemo(() =>
+    stripScrollbarVisible(local.verticalScrollbarOptions),
+  );
+  const horizontalScrollbarOptions = createMemo(() => {
+    const custom = local.horizontalScrollbarOptions;
+    if (scrollX()) {
+      return custom ? { visible: undefined, ...custom } : AUTO_HORIZONTAL_SCROLLBAR;
+    }
+    return custom ? { visible: false, ...custom } : HIDDEN_HORIZONTAL_SCROLLBAR;
+  });
 
   return (
     <scrollbox
       {...rest}
       scrollX={scrollX()}
+      scrollbarOptions={scrollbarOptions()}
       horizontalScrollbarOptions={horizontalScrollbarOptions()}
-      verticalScrollbarOptions={local.verticalScrollbarOptions}
+      verticalScrollbarOptions={verticalScrollbarOptions()}
     />
   );
 }
