@@ -12,8 +12,6 @@ import {
   buildOscProgramStatus,
   buildOscProgramStatusClear,
   buildOscTitle,
-  encodeProgramStatusIdSegment,
-  encodeProgramStatusThreadId,
   formatSurfacePaneTitle,
   isValidProgramStatusId,
   sanitizeOsc7501Text,
@@ -300,15 +298,6 @@ describe("native OSC terminal protocols & $EDITOR helpers", () => {
     expect(isValidProgramStatusId("a/b/c/d/e/f/g/h/i")).toBe(false); // depth 9 > 8
     expect(buildOscProgramStatus({ state: "working", id: "bad:id", app: "t3pane" })).toBe("");
     expect(buildOscProgramStatusClear("bad;id")).toBe("");
-
-    // Deterministic collision-free segment & thread ID encoding (including 36-char UUIDs)
-    expect(encodeProgramStatusThreadId("local", "thread-1")).toBe("local/thread-1");
-    const uuid = "550e8400-e29b-41d4-a716-446655440000";
-    const encodedUuidId = encodeProgramStatusThreadId(uuid, uuid);
-    expect(isValidProgramStatusId(encodedUuidId)).toBe(true);
-    expect(encodeProgramStatusIdSegment(uuid).length).toBeLessThanOrEqual(32);
-    expect(encodeProgramStatusIdSegment("h_custom")).not.toBe("h_custom");
-    expect(isValidProgramStatusId(encodeProgramStatusIdSegment("h_custom"))).toBe(true);
   });
 
   test("formats dynamic surface pane titles for running, approval, done, and idle", () => {

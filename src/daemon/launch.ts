@@ -7,6 +7,7 @@ import { resolveMuxProvider } from "../mux/detect.ts";
 import type { MuxProviderName } from "../mux/types.ts";
 import { createT3ClientRuntime } from "../runtime/clientRuntime.ts";
 import { isProcessAlive } from "../runtime/discovery.ts";
+import { buildOscProgramStatusClear } from "../runtime/osc.ts";
 import { buildSelfArgv, getDefaultSocketPath, getSessionRecordPath } from "../runtime/paths.ts";
 import { ensureTuiSettingsFile } from "../runtime/tuiSettings.ts";
 import { createAppState } from "../state/appState.ts";
@@ -164,7 +165,15 @@ async function runDirectSinglePane(options: LaunchOptions): Promise<number> {
     },
   });
 
-  directTty = createDirectTtyConnection(renderer);
+  directTty = createDirectTtyConnection(renderer, {
+    // Signal/abnormal teardown bypasses SurfaceManager.destroySurfaceTty (which clears surface.tty
+    // before calling destroy()), so emit state=clear here only if SurfaceManager has not done so.
+    onBeforeDestroy: () => {
+      if (surface.tty === directTty) {
+        directTty?.writeRaw(buildOscProgramStatusClear());
+      }
+    },
+  });
   surface.tty = directTty;
 
   await mountSurface(renderer, surface, {

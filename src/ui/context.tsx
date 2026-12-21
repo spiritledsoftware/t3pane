@@ -674,13 +674,12 @@ export const T3UiProvider: ParentComponent<{
   // in case the editor or a subcommand altered or reset terminal status records.
   const [ttyResumeTick, setTtyResumeTick] = createSignal(0);
   let lastEmittedTitle = "";
-  let singleThreadProgramStatusState = createProgramStatusEmitterState();
-  let workspaceProgramStatusState = createProgramStatusEmitterState();
+  let programStatusState = createProgramStatusEmitterState();
+  let linkedPaneObservedWork = false;
   if (props.surface.tty?.onResume) {
     const unsubscribeResume = props.surface.tty.onResume(() => {
       lastEmittedTitle = "";
-      singleThreadProgramStatusState = createProgramStatusEmitterState();
-      workspaceProgramStatusState = createProgramStatusEmitterState();
+      programStatusState = createProgramStatusEmitterState();
       setTtyResumeTick((n) => n + 1);
     });
     onCleanup(unsubscribeResume);
@@ -710,24 +709,21 @@ export const T3UiProvider: ParentComponent<{
     AsyncResult.initial(),
   );
 
-  const pinnedLinkedProjection = createMemo<OrchestrationV2ThreadProjection | null>(() => {
-    const res = pinnedLinkedThreadViewRes();
-    return res._tag === "Success" ? res.value.thread.projection : null;
-  });
-
   // Track environments that have reached "live" at least once so OSC 7501 skips stale disk-cached
   // snapshots on startup while still surfacing "reconnecting" / "offline" after a disconnect.
-  const everLiveEnvironmentIds = new Set<string>();
-  const readyProgramStatusEnvIds = createMemo<ReadonlySet<string>>(() => {
+  const readyProgramStatusEnvIds = createMemo<ReadonlySet<string>>((prev) => {
     const statuses = shellSnapshotStatusesByEnv();
+    let next: Set<string> | null = null;
     for (const envId of shellSnapshotsByEnv().keys()) {
+      if (prev.has(envId)) continue;
       const status = statuses.get(envId);
       if (!hasShellSnapshotStatusAtom || status === "live") {
-        everLiveEnvironmentIds.add(envId);
+        next ??= new Set(prev);
+        next.add(envId);
       }
     }
-    return new Set(everLiveEnvironmentIds);
-  });
+    return next ?? prev;
+  }, new Set<string>());
 
   const targetPresentedThread = createMemo<EnvironmentThreadShell | null>(() => {
     if (!hasProgramStatus) return null;
@@ -746,9 +742,9 @@ export const T3UiProvider: ParentComponent<{
 
   // Per-pane OSC 2 titles (derived from this pane's active or pinned thread)
   createEffect(() => {
-    ttyResumeTick();
     const tty = props.surface.tty;
     if (!tty) return;
+    ttyResumeTick();
     if (!hasProgramStatus) {
       const staticTitle = `${props.surface.title} — t3pane`;
       if (staticTitle !== lastEmittedTitle) {
@@ -771,19 +767,38 @@ export const T3UiProvider: ParentComponent<{
 
   // Non-primary thread pane OSC 7501 Program Status (pinned or secondary thread pane)
   createEffect(() => {
-    ttyResumeTick();
     if (isPrimaryStatusOwner || props.surface.kind !== "thread") return;
     const tty = props.surface.tty;
     if (!tty) return;
+    ttyResumeTick();
 
     if (isPinnedThreadPane && pinnedViaEnvId) {
-      const linkedProj = pinnedLinkedProjection();
-      if (!linkedProj) return;
+      const res = pinnedLinkedThreadViewRes();
+      if (res._tag === "Initial") return;
+      const connectionError =
+        res._tag === "Failure"
+          ? res.cause
+          : res.value.error != null
+            ? res.value.error
+            : undefined;
+      const linkedProj = res._tag === "Success" ? res.value.thread.projection : null;
+      if (connectionError === undefined && !linkedProj) return;
       const statusStep = stepProjectionProgramStatus({
-        state: singleThreadProgramStatusState,
+        state: programStatusState,
         projection: linkedProj,
+        connectionError,
+        fallbackTitle: props.surface.params?.linkedLabel || props.surface.title,
+        notifyCompletion: linkedPaneObservedWork,
       });
-      singleThreadProgramStatusState = statusStep.nextState;
+      if (
+        statusStep.nextState.lastRootSequence?.includes("state=working") ||
+        statusStep.nextState.lastRootSequence?.includes("state=blocked")
+      ) {
+        linkedPaneObservedWork = true;
+      } else if (statusStep.nextState.lastRootSequence?.includes("state=done")) {
+        linkedPaneObservedWork = false;
+      }
+      programStatusState = statusStep.nextState;
       for (const seq of statusStep.sequences) {
         tty.writeRaw(seq);
       }
@@ -795,12 +810,12 @@ export const T3UiProvider: ParentComponent<{
     if (!pinnedEnvId && readyEnvs.size === 0) return;
 
     const statusStep = stepSingleThreadProgramStatus({
-      state: singleThreadProgramStatusState,
+      state: programStatusState,
       thread: targetPresentedThread(),
       nowMs: snoozeWakeClock(),
-      pendingSubagentUserOnlyKeys: threadStatusContext().pendingSubagentUserOnlyKeys,
+      pendingSubagentInputKinds: threadStatusContext().pendingSubagentInputKinds,
     });
-    singleThreadProgramStatusState = statusStep.nextState;
+    programStatusState = statusStep.nextState;
     for (const seq of statusStep.sequences) {
       tty.writeRaw(seq);
     }
@@ -810,10 +825,10 @@ export const T3UiProvider: ParentComponent<{
   // Primary thread / single-shell pane rolls up workspace state into a single root record
   // while excluding threads currently owned by dedicated pinned split panes.
   createEffect(() => {
-    ttyResumeTick();
     if (!isPrimaryStatusOwner) return;
     const tty = props.surface.tty;
     if (!tty) return;
+    ttyResumeTick();
 
     const readyEnvs = readyProgramStatusEnvIds();
     if (readyEnvs.size === 0) return;
@@ -828,14 +843,14 @@ export const T3UiProvider: ParentComponent<{
       .map((entry) => entry.presented);
 
     const statusStep = stepWorkspaceProgramStatus({
-      state: workspaceProgramStatusState,
+      state: programStatusState,
       threads: readyPresentedThreads,
       activeThreadKey: activeKey,
       excludeThreadKeys: appState.pinnedThreadKeys(),
-      pendingSubagentUserOnlyKeys: threadStatusContext().pendingSubagentUserOnlyKeys,
+      pendingSubagentInputKinds: threadStatusContext().pendingSubagentInputKinds,
       nowMs: snoozeWakeClock(),
     });
-    workspaceProgramStatusState = statusStep.nextState;
+    programStatusState = statusStep.nextState;
     for (const seq of statusStep.sequences) {
       tty.writeRaw(seq);
     }

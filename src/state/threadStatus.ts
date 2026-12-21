@@ -78,9 +78,11 @@ export interface ThreadStatusContextEntry {
   readonly thread: OrchestrationV2ThreadShell;
 }
 
+export type RolledUpSubagentInputKind = "auth" | "question" | "action";
+
 export interface ThreadStatusContext {
   readonly pendingSubagentRequests: ReadonlyMap<string, PendingSubagentRequest>;
-  readonly pendingSubagentUserOnlyKeys?: ReadonlySet<string>;
+  readonly pendingSubagentInputKinds?: ReadonlyMap<string, RolledUpSubagentInputKind>;
   readonly remoteWorkingParentKeys: ReadonlySet<string>;
   readonly connectionPhases?: ReadonlyMap<EnvironmentId, EnvironmentConnectionPhase>;
 }
@@ -98,6 +100,32 @@ export interface ResolveThreadStatusOptions {
 type RolledUpRequest = PendingSubagentRequest | "user_only_input";
 
 const REQUEST_RANK = { user_input: 0, user_only_input: 1, approval: 2 } as const;
+const SUBAGENT_INPUT_KIND_RANK: Record<RolledUpSubagentInputKind, number> = {
+  action: 0,
+  question: 1,
+  auth: 2,
+};
+
+function strongerSubagentInputKind(
+  a: RolledUpSubagentInputKind | undefined,
+  b: RolledUpSubagentInputKind | null | undefined,
+): RolledUpSubagentInputKind | null {
+  if (b == null) return a ?? null;
+  if (a === undefined) return b;
+  return SUBAGENT_INPUT_KIND_RANK[b] > SUBAGENT_INPUT_KIND_RANK[a] ? b : a;
+}
+
+function ownSubagentInputKind(
+  thread: OrchestrationV2ThreadShell,
+): RolledUpSubagentInputKind | null {
+  if (thread.pendingRuntimeRequest?.kind === "user_input") {
+    return thread.pendingRuntimeRequest.userOnly === true ? "auth" : "question";
+  }
+  if (backgroundWorkNeedsUserAction(thread.pendingBackgroundTasks ?? [])) {
+    return "action";
+  }
+  return null;
+}
 
 function strongerRequest<B extends RolledUpRequest | null>(
   a: RolledUpRequest | null | undefined,
@@ -256,24 +284,105 @@ export function buildThreadStatusContext(
   }
 
   const pendingSubagentRequests = new Map<string, PendingSubagentRequest>();
-  const pendingSubagentUserOnlyKeys = new Set<string>();
   for (const envId of byEnv.keys()) {
     const rolledUp = requestsOf(envId);
     for (const [threadId, request] of rolledUp) {
-      const key = threadKey({ environmentId: envId, threadId });
-      if (request === "user_only_input") {
-        pendingSubagentUserOnlyKeys.add(key);
-      }
       pendingSubagentRequests.set(
-        key,
+        threadKey({ environmentId: envId, threadId }),
         request === "user_only_input" ? "user_input" : request,
       );
     }
   }
 
+  // Classify rolled-up subagent `user_input` requests into `auth` (`userOnly: true`),
+  // `question`, or `action` (`needsUserAction` background wait) across local and
+  // remote delegated parent chains so OSC 7501 emits the exact `blocked` `kind`.
+  const inputKindsByEnv = new Map<EnvironmentId, Map<ThreadId, RolledUpSubagentInputKind>>();
+  const getEnvInputKinds = (envId: EnvironmentId) => {
+    let map = inputKindsByEnv.get(envId);
+    if (!map) {
+      map = new Map<ThreadId, RolledUpSubagentInputKind>();
+      inputKindsByEnv.set(envId, map);
+    }
+    return map;
+  };
+  const propagateInputKind = (
+    envId: EnvironmentId,
+    firstParentId: ThreadId | null,
+    kind: RolledUpSubagentInputKind,
+    byId: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>,
+    seen: Set<ThreadId>,
+  ): boolean => {
+    let changed = false;
+    const target = getEnvInputKinds(envId);
+    let parentId = firstParentId;
+    while (parentId !== null && !seen.has(parentId)) {
+      seen.add(parentId);
+      const prev = target.get(parentId);
+      const next = strongerSubagentInputKind(prev, kind);
+      if (next !== null && next !== prev) {
+        target.set(parentId, next);
+        changed = true;
+      }
+      const parent = byId.get(parentId);
+      parentId =
+        parent?.lineage.relationshipToParent === "subagent" || parent?.lineage.sideChat === true
+          ? parent.lineage.parentThreadId
+          : null;
+    }
+    return changed;
+  };
+
+  const byIdPerEnv = new Map<EnvironmentId, ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>>();
+  for (const [envId, envThreads] of byEnv) {
+    const byId = new Map(envThreads.map((t) => [t.id, t] as const));
+    byIdPerEnv.set(envId, byId);
+    for (const child of envThreads) {
+      const parentId = child.lineage.parentThreadId;
+      if (parentId === null) continue;
+      if (child.lineage.relationshipToParent !== "subagent" && child.lineage.sideChat !== true) {
+        continue;
+      }
+      if (subagentRequest(child) !== "user_input") continue;
+      const inputKind = ownSubagentInputKind(child);
+      if (inputKind !== null) {
+        propagateInputKind(envId, parentId, inputKind, byId, new Set([child.id]));
+      }
+    }
+  }
+  if (tasksByDelegator.size > 0) {
+    for (let changed = true; changed; ) {
+      changed = false;
+      for (const [envId, tasks] of tasksByDelegator) {
+        const byId = byIdPerEnv.get(envId) ?? new Map<ThreadId, OrchestrationV2ThreadShell>();
+        for (const { runsIn, thread, parentThreadId } of tasks) {
+          const childKind = strongerSubagentInputKind(
+            inputKindsByEnv.get(runsIn)?.get(thread.id),
+            subagentRequest(thread) === "user_input" ? ownSubagentInputKind(thread) : null,
+          );
+          if (childKind !== null) {
+            if (propagateInputKind(envId, parentThreadId, childKind, byId, new Set())) {
+              changed = true;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const pendingSubagentInputKinds = new Map<string, RolledUpSubagentInputKind>();
+  for (const [envId, map] of inputKindsByEnv) {
+    for (const [threadId, kind] of map) {
+      const key = threadKey({ environmentId: envId, threadId });
+      if (pendingSubagentRequests.get(key) === "user_input") {
+        pendingSubagentInputKinds.set(key, kind);
+      }
+    }
+  }
+
   return {
     pendingSubagentRequests,
-    pendingSubagentUserOnlyKeys,
+    pendingSubagentInputKinds,
     remoteWorkingParentKeys,
     connectionPhases,
   };

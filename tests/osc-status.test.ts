@@ -943,12 +943,56 @@ describe("OSC 7501 Program Status Protocol state derivation and diffing", () => 
     expect(
       deriveThreadProgramStatus(presentedParent, {
         nowMs: NOW_MS,
-        pendingSubagentUserOnlyKeys: subAuthCtx.pendingSubagentUserOnlyKeys,
+        pendingSubagentInputKinds: subAuthCtx.pendingSubagentInputKinds,
       }),
     ).toMatchObject({
       state: "blocked",
       kind: "auth",
       rootMessage: "Auth needed: Coordinator",
+    });
+
+    // Rolled-up subagent needsUserAction background wait emits blocked WITHOUT kind=auth
+    const parentActionId = ThreadId.make("parent-sub-action");
+    const childActionId = ThreadId.make("child-sub-action");
+    const parentActionRaw = makeThreadShell({
+      id: parentActionId,
+      title: "OAuth Coordinator",
+      status: "completed",
+      pendingBackgroundTasks: [
+        { taskId: "sub-action", kind: "subagent", childThreadId: childActionId },
+      ],
+      runningSubagentCount: 1,
+    });
+    const childActionRaw = makeThreadShell({
+      id: childActionId,
+      creationSource: "mcp",
+      status: "completed",
+      lineage: {
+        parentThreadId: parentActionId,
+        relationshipToParent: "subagent",
+        rootThreadId: parentActionId,
+      },
+      pendingBackgroundTasks: [
+        { taskId: "oauth-cmd", kind: "command", awaited: true, needsUserAction: true },
+      ],
+    });
+    const subActionCtx = buildThreadStatusContext([
+      { environmentId: ENV_LOCAL, thread: parentActionRaw },
+      { environmentId: ENV_LOCAL, thread: childActionRaw },
+    ]);
+    const presentedParentAction = presentThreadForStatus(parentActionRaw, {
+      environmentId: ENV_LOCAL,
+      context: subActionCtx,
+    });
+    expect(
+      deriveThreadProgramStatus(presentedParentAction, {
+        nowMs: NOW_MS,
+        pendingSubagentInputKinds: subActionCtx.pendingSubagentInputKinds,
+      }),
+    ).toMatchObject({
+      state: "blocked",
+      kind: null,
+      rootMessage: "Action needed: OAuth Coordinator",
     });
 
     // `action` (`waitsOnlyOnUserAction`) omits `kind` rather than claiming `question`
@@ -1052,6 +1096,36 @@ describe("OSC 7501 Program Status Protocol state derivation and diffing", () => 
       { environmentId: ENV_LOCAL },
     );
     expect(deriveThreadProgramStatus(settledLimited, NOW_MS).state).toBe("idle");
+
+    // Unseen runtime failure AFTER an earlier completed run is dated by runtime.updatedAt, not the old completed run
+    const runtimeFailAfterCompleted = presentThreadForStatus(
+      makeThreadShell({
+        title: "Later session failure",
+        status: "completed",
+        latestRunCompletedAt: DateTime.makeUnsafe("2026-12-20T11:00:00.000Z"),
+        lastVisitedAt: DateTime.makeUnsafe("2026-12-20T11:05:00.000Z"),
+        updatedAt: DateTime.makeUnsafe("2026-12-20T11:10:00.000Z"),
+      }),
+      { environmentId: ENV_LOCAL },
+    );
+    const withRuntimeFailure = {
+      ...runtimeFailAfterCompleted,
+      runtime: {
+        status: "failed" as const,
+        activeRunId: null,
+        providerInstanceId: runtimeFailAfterCompleted.providerInstanceId,
+        providerName: null,
+        lastError: "Session crashed",
+        lastErrorClass: null,
+        lastErrorCode: null,
+        usageLimitResetAt: null,
+        updatedAt: "2026-12-20T11:10:00.000Z",
+      },
+    };
+    expect(deriveThreadProgramStatus(withRuntimeFailure, NOW_MS)).toMatchObject({
+      state: "error",
+      rootMessage: "Failed: Later session failure — Session crashed",
+    });
 
     const waitingSubagents = presentThreadForStatus(
       makeThreadShell({
@@ -1248,7 +1322,14 @@ describe("OSC 7501 Program Status Protocol state derivation and diffing", () => 
     ]);
 
     const linkedProjection = {
-      thread: { title: "Remote worker", providerInstanceId: "prov-1", activeProviderThreadId: null, pullRequests: [] },
+      thread: {
+        title: "Remote worker",
+        providerInstanceId: "prov-1",
+        activeProviderThreadId: null,
+        pullRequests: [],
+        creationSource: "mcp",
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: ThreadId.make("remote-1") },
+      },
       runs: [
         {
           id: RunId.make("r-1"),
@@ -1280,6 +1361,90 @@ describe("OSC 7501 Program Status Protocol state derivation and diffing", () => 
       state: "working",
       app: "t3pane",
       msg: "Remote worker",
+    });
+
+    // Waiting secret_request turnItem on a live run -> blocked kind=auth
+    const secretProjection = {
+      ...linkedProjection,
+      turnItems: [
+        {
+          id: "item-secret",
+          nodeId: "node-1",
+          runId: RunId.make("r-1"),
+          type: "secret_request",
+          status: "waiting",
+          startedAt: DateTime.makeUnsafe(NOW_ISO),
+          updatedAt: DateTime.makeUnsafe(NOW_ISO),
+        },
+      ],
+    } as unknown as OrchestrationV2ThreadProjection;
+    expect(buildProjectionProgramStatusReport(secretProjection)).toEqual({
+      state: "blocked",
+      kind: "auth",
+      app: "t3pane",
+      msg: "Auth needed: Remote worker",
+    });
+
+    // Peer link disconnect error overrides kept stale working projection
+    expect(
+      buildProjectionProgramStatusReport(linkedProjection, {
+        connectionError: new Error("socket closed"),
+      }),
+    ).toEqual({
+      state: "error",
+      app: "t3pane",
+      msg: "Peer link disconnected: Remote worker",
+    });
+
+    // Provider-native runless subagent work (running root_turn node with no runs) -> working
+    const runlessProjection = {
+      ...linkedProjection,
+      thread: {
+        ...linkedProjection.thread,
+        creationSource: "provider",
+        lineage: {
+          parentThreadId: ThreadId.make("p-1"),
+          relationshipToParent: "subagent",
+          rootThreadId: ThreadId.make("p-1"),
+        },
+      },
+      runs: [],
+      nodes: [
+        {
+          id: "node-root",
+          kind: "root_turn",
+          runId: null,
+          status: "running",
+          startedAt: DateTime.makeUnsafe(NOW_ISO),
+          completedAt: null,
+        },
+      ],
+    } as unknown as OrchestrationV2ThreadProjection;
+    expect(buildProjectionProgramStatusReport(runlessProjection)).toEqual({
+      state: "working",
+      app: "t3pane",
+      msg: "Remote worker",
+    });
+
+    // Completed watched peer-linked subagent emits done when notifyCompletion is true
+    const completedLinkedProjection = {
+      ...linkedProjection,
+      runs: [
+        {
+          id: RunId.make("r-1"),
+          status: "completed",
+          requestedAt: DateTime.makeUnsafe(NOW_ISO),
+          startedAt: DateTime.makeUnsafe(NOW_ISO),
+          completedAt: DateTime.makeUnsafe(NOW_ISO),
+        },
+      ],
+    } as unknown as OrchestrationV2ThreadProjection;
+    expect(
+      buildProjectionProgramStatusReport(completedLinkedProjection, { notifyCompletion: true }),
+    ).toEqual({
+      state: "done",
+      app: "t3pane",
+      msg: "Completed: Remote worker",
     });
   });
 
@@ -1330,6 +1495,9 @@ describe("OSC 7501 Program Status Protocol state derivation and diffing", () => 
     const tty = createDirectTtyConnection(fakeRenderer, {
       writeStdout: (data) => writes.push(typeof data === "string" ? data : data.toString("utf8")),
       spawnExternal: () => ({ exitCode: 0 }),
+      onBeforeDestroy: () => {
+        tty.writeRaw("\x1b]7501;state=clear\x1b\\");
+      },
     });
 
     let resumeEvents = 0;
@@ -1380,7 +1548,14 @@ describe("T3UiProvider OSC 7501 Program Status emission & SurfaceManager teardow
     const project = makeProjectShell({ id: projectId, title: "t3pane", workspaceRoot: "/t3pane" });
 
     const linkedProjection = {
-      thread: { title: "Peer subagent", providerInstanceId: "prov-1", activeProviderThreadId: null, pullRequests: [] },
+      thread: {
+        title: "Peer subagent",
+        providerInstanceId: "prov-1",
+        activeProviderThreadId: null,
+        pullRequests: [],
+        creationSource: "mcp",
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: linkedId },
+      },
       runs: [
         {
           id: RunId.make("r-peer"),
@@ -1629,6 +1804,9 @@ describe("T3UiProvider OSC 7501 Program Status emission & SurfaceManager teardow
         writeStdout: (data) =>
           directWrites.push(typeof data === "string" ? data : data.toString("utf8")),
         spawnExternal: () => ({ exitCode: 0 }),
+        onBeforeDestroy: () => {
+          directTty.writeRaw("\x1b]7501;state=clear\x1b\\");
+        },
       });
 
       const directSurface = h.surfaceManager.registerSurface({

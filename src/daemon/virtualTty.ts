@@ -10,7 +10,44 @@ import {
   type ExecResultPayload,
   type HelloPayload,
 } from "../attach/protocol.ts";
-import { buildOscProgramStatusClear } from "../runtime/osc.ts";
+
+function formatError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function createResumeNotifier() {
+  const listeners = new Set<() => void>();
+  return {
+    subscribe(listener: () => void): () => void {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    notify(): void {
+      for (const listener of listeners) {
+        try {
+          listener();
+        } catch {}
+      }
+    },
+    clear(): void {
+      listeners.clear();
+    },
+  };
+}
+
+function createSerialQueue() {
+  let queue: Promise<void> = Promise.resolve();
+  return <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = queue.then(fn);
+    queue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
+}
 
 export interface VirtualTtyConnection {
   readonly renderer: CliRenderer;
@@ -99,20 +136,9 @@ export async function createSocketRenderer(
   });
 
   let destroyed = false;
-  let execQueue: Promise<void> = Promise.resolve();
+  const enqueueExec = createSerialQueue();
   const pendingExecs = new Map<string, (res: ExecResultPayload) => void>();
-  const resumeListeners = new Set<() => void>();
-
-  const notifyResumed = () => {
-    for (const listener of resumeListeners) {
-      try {
-        listener();
-      } catch {}
-    }
-  };
-
-  const formatError = (error: unknown): string =>
-    error instanceof Error ? error.message : String(error);
+  const resumeNotifier = createResumeNotifier();
 
   const unavailableError = (id: string): ExecResultPayload | null => {
     if (destroyed) {
@@ -184,7 +210,7 @@ export async function createSocketRenderer(
     if (!unavailableError(id)) {
       try {
         await renderer.resume();
-        notifyResumed();
+        resumeNotifier.notify();
       } catch (error) {
         if (destroyed) {
           return { id, exitCode: 1, error: "Surface destroyed" };
@@ -223,21 +249,13 @@ export async function createSocketRenderer(
       socket.write(encodeFrame(FrameType.OUTPUT, data));
     },
     onResume(listener: () => void) {
-      resumeListeners.add(listener);
-      return () => {
-        resumeListeners.delete(listener);
-      };
+      return resumeNotifier.subscribe(listener);
     },
     runExternalCommand(
       argv: ReadonlyArray<string>,
       cwd?: string,
     ): Promise<ExecResultPayload> {
-      const run = execQueue.then(() => runExternalCommandUnlocked(argv, cwd));
-      execQueue = run.then(
-        () => undefined,
-        () => undefined,
-      );
-      return run;
+      return enqueueExec(() => runExternalCommandUnlocked(argv, cwd));
     },
     handleExecResult(result: ExecResultPayload) {
       const resolver = pendingExecs.get(result.id);
@@ -249,7 +267,7 @@ export async function createSocketRenderer(
     async destroy() {
       if (destroyed) return;
       destroyed = true;
-      resumeListeners.clear();
+      resumeNotifier.clear();
       socket.off?.("close", onSocketClose);
       settlePendingExecs("Surface destroyed");
       try {
@@ -268,6 +286,7 @@ export interface DirectTtyOptions {
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly writeStdout?: (data: string | Buffer) => void;
   readonly isStdoutTty?: () => boolean;
+  readonly onBeforeDestroy?: () => void;
   readonly spawnExternal?: (
     cmd: string,
     args: ReadonlyArray<string>,
@@ -314,23 +333,8 @@ export function createDirectTtyConnection(
     });
 
   let destroyed = false;
-  let clearedOnExit = false;
-  let execQueue: Promise<void> = Promise.resolve();
-  const resumeListeners = new Set<() => void>();
-
-  const notifyResumed = () => {
-    for (const listener of resumeListeners) {
-      try {
-        listener();
-      } catch {}
-    }
-  };
-
-  const clearOnce = () => {
-    if (clearedOnExit) return;
-    clearedOnExit = true;
-    writeStdout(buildOscProgramStatusClear());
-  };
+  const enqueueExec = createSerialQueue();
+  const resumeNotifier = createResumeNotifier();
 
   const runExternalCommandUnlocked = async (
     argv: ReadonlyArray<string>,
@@ -347,11 +351,7 @@ export function createDirectTtyConnection(
     try {
       await renderer.suspend();
     } catch (error) {
-      return {
-        id,
-        exitCode: 1,
-        error: error instanceof Error ? error.message : String(error),
-      };
+      return { id, exitCode: 1, error: formatError(error) };
     }
 
     let exitCode = 1;
@@ -361,17 +361,17 @@ export function createDirectTtyConnection(
       exitCode = res.exitCode;
       errMsg = res.error;
     } catch (error) {
-      errMsg = error instanceof Error ? error.message : String(error);
+      errMsg = formatError(error);
     }
 
     if (!destroyed) {
       try {
         await renderer.resume();
-        notifyResumed();
+        resumeNotifier.notify();
       } catch (error) {
         if (!errMsg) {
           exitCode = exitCode || 1;
-          errMsg = error instanceof Error ? error.message : String(error);
+          errMsg = formatError(error);
         }
       }
     }
@@ -396,28 +396,22 @@ export function createDirectTtyConnection(
       writeStdout(data);
     },
     onResume(listener: () => void) {
-      resumeListeners.add(listener);
-      return () => {
-        resumeListeners.delete(listener);
-      };
+      return resumeNotifier.subscribe(listener);
     },
     runExternalCommand(
       argv: ReadonlyArray<string>,
       cwd?: string,
     ): Promise<ExecResultPayload> {
-      const run = execQueue.then(() => runExternalCommandUnlocked(argv, cwd));
-      execQueue = run.then(
-        () => undefined,
-        () => undefined,
-      );
-      return run;
+      return enqueueExec(() => runExternalCommandUnlocked(argv, cwd));
     },
     handleExecResult() {},
     async destroy() {
       if (destroyed) return;
+      try {
+        options.onBeforeDestroy?.();
+      } catch {}
       destroyed = true;
-      resumeListeners.clear();
-      clearOnce();
+      resumeNotifier.clear();
       try {
         if (!renderer.isDestroyed) {
           renderer.destroy();

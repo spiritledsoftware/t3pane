@@ -1,8 +1,15 @@
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import { deriveThreadStructureRuntime } from "@t3tools/client-runtime/state/thread-execution";
+import {
+  deriveProviderSubagentStatus,
+  deriveRunlessWorkStartedAt,
+  deriveThreadPendingBackgroundTasks,
+  deriveThreadStructureRuntime,
+} from "@t3tools/client-runtime/state/thread-execution";
 import { effectiveSnoozed, hasUnseenRunFailure } from "@t3tools/client-runtime/state/thread-settled";
-import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts";
+import type { OrchestrationV2ThreadProjection, RunId } from "@t3tools/contracts";
+import { backgroundWorkNeedsUserAction } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import * as DateTime from "effect/DateTime";
 import {
   PROGRAM_STATUS_APP,
   PROGRAM_STATUS_MAX_TITLE_BYTES,
@@ -16,6 +23,7 @@ import type { SurfaceKind } from "./appState.ts";
 import {
   isThreadSettled,
   resolveThreadStatusKind,
+  type RolledUpSubagentInputKind,
   type ThreadStatusKind,
 } from "./threadStatus.ts";
 
@@ -54,13 +62,22 @@ export interface StepProgramStatusResult {
 
 export interface DeriveThreadProgramStatusOptions {
   readonly nowMs?: number;
-  readonly pendingSubagentUserOnlyKeys?: ReadonlySet<string>;
+  readonly pendingSubagentInputKinds?: ReadonlyMap<string, RolledUpSubagentInputKind>;
+}
+
+export interface LinkedProjectionProgramStatusOptions {
+  readonly connectionError?: unknown;
+  readonly fallbackTitle?: string;
+  /** True when the watched linked pane observed active work before transitioning to `completed`. */
+  readonly notifyCompletion?: boolean;
 }
 
 const IDLE_ROOT_REPORT: OscProgramStatusReport = {
   state: "idle",
   app: PROGRAM_STATUS_APP,
 };
+
+const LIVE_RUN_STATUSES = new Set(["preparing", "queued", "starting", "running", "waiting"]);
 
 /** Whether a surface kind owns OSC 7501 program status emission and teardown clearing. */
 export function supportsProgramStatusSurface(kind: SurfaceKind): boolean {
@@ -99,17 +116,17 @@ function makeIdleThreadProgramStatus(key: string, title: string): ThreadProgramS
   return makeThreadProgramStatus(key, title, "idle", PROGRAM_STATUS_PRIORITY.idle, "");
 }
 
+/**
+ * Matches upstream `failureEdgeAt`: when `latestRun.status === "failed"`, date the failure
+ * via `hasUnseenRunFailure`; otherwise date a runtime/session failure strictly by
+ * `runtime.updatedAt` (never an unrelated earlier completed run).
+ */
 function hasVisitedAfterRuntimeFailure(shell: EnvironmentThreadShell): boolean {
   if (shell.latestRun?.status === "failed") {
     return !hasUnseenRunFailure(shell);
   }
   if (!shell.lastVisitedAt) return false;
-  const failureTimestamp =
-    shell.latestRun?.completedAt ??
-    shell.latestRun?.startedAt ??
-    shell.latestRun?.requestedAt ??
-    shell.runtime?.updatedAt ??
-    null;
+  const failureTimestamp = shell.runtime?.updatedAt ?? null;
   if (!failureTimestamp) return false;
   const failedAtMs = Date.parse(failureTimestamp);
   const visitedAtMs = Date.parse(shell.lastVisitedAt);
@@ -138,8 +155,8 @@ export function deriveThreadProgramStatus(
   options: DeriveThreadProgramStatusOptions | number = {},
 ): ThreadProgramStatus {
   const nowMs = typeof options === "number" ? options : (options.nowMs ?? Date.now());
-  const pendingSubagentUserOnlyKeys =
-    typeof options === "number" ? undefined : options.pendingSubagentUserOnlyKeys;
+  const pendingSubagentInputKinds =
+    typeof options === "number" ? undefined : options.pendingSubagentInputKinds;
   const nowIso = new Date(nowMs).toISOString();
   const key = threadKey({ environmentId: shell.environmentId, threadId: shell.id });
   const title = sanitizeOsc7501Text(shell.title || "Thread", PROGRAM_STATUS_MAX_TITLE_BYTES) || "Thread";
@@ -167,16 +184,44 @@ export function deriveThreadProgramStatus(
         "permission",
       );
     case "input": {
-      const isAuth =
-        shell.source.pendingRuntimeRequest?.userOnly === true ||
-        (pendingSubagentUserOnlyKeys?.has(key) ?? false);
+      if (shell.hasPendingUserInput) {
+        const isAuth = shell.source.pendingRuntimeRequest?.userOnly === true;
+        return makeThreadProgramStatus(
+          key,
+          title,
+          "blocked",
+          PROGRAM_STATUS_PRIORITY.blockedLive,
+          `${isAuth ? "Auth needed" : "Input needed"}: ${title}`,
+          isAuth ? "auth" : "question",
+        );
+      }
+      const subKind = pendingSubagentInputKinds?.get(key) ?? "question";
+      if (subKind === "auth") {
+        return makeThreadProgramStatus(
+          key,
+          title,
+          "blocked",
+          PROGRAM_STATUS_PRIORITY.blockedLive,
+          `Auth needed: ${title}`,
+          "auth",
+        );
+      }
+      if (subKind === "action") {
+        return makeThreadProgramStatus(
+          key,
+          title,
+          "blocked",
+          PROGRAM_STATUS_PRIORITY.blockedLive,
+          `Action needed: ${title}`,
+        );
+      }
       return makeThreadProgramStatus(
         key,
         title,
         "blocked",
         PROGRAM_STATUS_PRIORITY.blockedLive,
-        `${isAuth ? "Auth needed" : "Input needed"}: ${title}`,
-        isAuth ? "auth" : "question",
+        `Input needed: ${title}`,
+        "question",
       );
     }
     case "action":
@@ -314,30 +359,86 @@ export function deriveThreadProgramStatus(
   }
 }
 
+function linkCardStillAsks(
+  askedAt: DateTime.Utc,
+  movedOnAt: DateTime.Utc | null,
+): boolean {
+  return movedOnAt === null || !DateTime.isGreaterThan(movedOnAt, askedAt);
+}
+
+function hasPendingAuthCardInProjection(projection: OrchestrationV2ThreadProjection): boolean {
+  const liveRunIds = new Set<RunId>();
+  let latestCompletedRunRequestedAt: DateTime.Utc | null = null;
+  for (const run of projection.runs) {
+    if (LIVE_RUN_STATUSES.has(run.status)) {
+      liveRunIds.add(run.id);
+    } else if (run.status === "completed") {
+      if (
+        latestCompletedRunRequestedAt === null ||
+        DateTime.isGreaterThan(run.requestedAt, latestCompletedRunRequestedAt)
+      ) {
+        latestCompletedRunRequestedAt = run.requestedAt;
+      }
+    }
+  }
+
+  let latestUserMessageAt: DateTime.Utc | null = null;
+  for (const message of projection.messages) {
+    if (message.role !== "user") continue;
+    if (latestUserMessageAt === null || DateTime.isGreaterThan(message.createdAt, latestUserMessageAt)) {
+      latestUserMessageAt = message.createdAt;
+    }
+  }
+
+  for (const item of projection.turnItems) {
+    if (item.nodeId === null || item.status !== "waiting") continue;
+    if (item.type === "secret_request" && item.runId !== null && liveRunIds.has(item.runId)) {
+      return true;
+    }
+    if (item.type === "link_request") {
+      const askedAt = item.startedAt ?? item.updatedAt;
+      if (
+        linkCardStillAsks(askedAt, latestUserMessageAt) &&
+        linkCardStillAsks(askedAt, latestCompletedRunRequestedAt)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /**
- * Derive an OSC 7501 root report directly from a peer-linked `OrchestrationV2ThreadProjection`
+ * Derive an OSC 7501 root report from a peer-linked `OrchestrationV2ThreadProjection`
  * (used by popped-out remote delegated subagent split panes with `viaEnvironmentId`).
  */
 export function buildProjectionProgramStatusReport(
   projection: OrchestrationV2ThreadProjection | null,
+  options: LinkedProjectionProgramStatusOptions = {},
 ): OscProgramStatusReport {
-  if (!projection) return IDLE_ROOT_REPORT;
   const title =
-    sanitizeOsc7501Text(projection.thread.title || "Linked thread", PROGRAM_STATUS_MAX_TITLE_BYTES) ||
-    "Linked thread";
+    sanitizeOsc7501Text(
+      projection?.thread.title || options.fallbackTitle || "Linked thread",
+      PROGRAM_STATUS_MAX_TITLE_BYTES,
+    ) || "Linked thread";
+
+  if (options.connectionError != null) {
+    return {
+      state: "error",
+      app: PROGRAM_STATUS_APP,
+      msg: `Peer link disconnected: ${title}`,
+    };
+  }
+
+  if (!projection) return IDLE_ROOT_REPORT;
 
   let hasApproval = false;
   let hasQuestion = false;
-  let hasAuth = false;
   for (const req of projection.runtimeRequests) {
     if (req.status !== "pending") continue;
     if (req.kind === "auth_refresh" || req.kind === "dynamic_tool_call") continue;
     if (req.kind === "user_input") {
-      if ("userOnly" in req && (req as { readonly userOnly?: boolean }).userOnly === true) {
-        hasAuth = true;
-      } else {
-        hasQuestion = true;
-      }
+      hasQuestion = true;
     } else {
       hasApproval = true;
     }
@@ -351,7 +452,7 @@ export function buildProjectionProgramStatusReport(
       msg: `Approval needed: ${title}`,
     };
   }
-  if (hasAuth) {
+  if (hasPendingAuthCardInProjection(projection)) {
     return {
       state: "blocked",
       kind: "auth",
@@ -368,10 +469,17 @@ export function buildProjectionProgramStatusReport(
     };
   }
 
-  const runtime = deriveThreadStructureRuntime(projection);
-  if (!runtime) return IDLE_ROOT_REPORT;
+  const pendingBackground = deriveThreadPendingBackgroundTasks(projection, null);
+  if (backgroundWorkNeedsUserAction(pendingBackground)) {
+    return {
+      state: "blocked",
+      app: PROGRAM_STATUS_APP,
+      msg: `Action needed: ${title}`,
+    };
+  }
 
-  if (runtime.status === "failed") {
+  const runtime = deriveThreadStructureRuntime(projection);
+  if (runtime?.status === "failed") {
     if (runtime.lastErrorClass === "usage_limit") {
       return {
         state: "error",
@@ -387,7 +495,7 @@ export function buildProjectionProgramStatusReport(
     };
   }
 
-  if (runtime.status === "preparing") {
+  if (runtime?.status === "preparing") {
     return {
       state: "working",
       app: PROGRAM_STATUS_APP,
@@ -395,16 +503,42 @@ export function buildProjectionProgramStatusReport(
     };
   }
   if (
-    runtime.status === "queued" ||
-    runtime.status === "starting" ||
-    runtime.status === "running" ||
-    runtime.status === "waiting" ||
-    runtime.status === "idle"
+    runtime !== null &&
+    (LIVE_RUN_STATUSES.has(runtime.status) || runtime.status === "idle")
   ) {
     return {
       state: "working",
       app: PROGRAM_STATUS_APP,
       msg: runtime.status === "idle" ? `Waiting: ${title}` : title,
+    };
+  }
+
+  // Provider-native subagents without runs signal activity via runless root turns.
+  if (deriveRunlessWorkStartedAt(projection) !== null) {
+    return {
+      state: "working",
+      app: PROGRAM_STATUS_APP,
+      msg: title,
+    };
+  }
+
+  const subagentStatus = deriveProviderSubagentStatus(projection);
+  if (subagentStatus?.status === "failed") {
+    return {
+      state: "error",
+      app: PROGRAM_STATUS_APP,
+      msg: `Failed: ${title}`,
+    };
+  }
+
+  if (
+    options.notifyCompletion &&
+    (runtime?.status === "completed" || subagentStatus?.status === "completed")
+  ) {
+    return {
+      state: "done",
+      app: PROGRAM_STATUS_APP,
+      msg: `Completed: ${title}`,
     };
   }
 
@@ -458,13 +592,13 @@ export function stepSingleThreadProgramStatus(input: {
   readonly state: ProgramStatusEmitterState;
   readonly thread: EnvironmentThreadShell | null;
   readonly nowMs?: number;
-  readonly pendingSubagentUserOnlyKeys?: ReadonlySet<string>;
+  readonly pendingSubagentInputKinds?: ReadonlyMap<string, RolledUpSubagentInputKind>;
 }): StepProgramStatusResult {
   return emitRootProgramStatus(
     input.state,
     buildSingleThreadProgramStatusReport(input.thread, {
       nowMs: input.nowMs,
-      pendingSubagentUserOnlyKeys: input.pendingSubagentUserOnlyKeys,
+      pendingSubagentInputKinds: input.pendingSubagentInputKinds,
     }),
   );
 }
@@ -475,10 +609,17 @@ export function stepSingleThreadProgramStatus(input: {
 export function stepProjectionProgramStatus(input: {
   readonly state: ProgramStatusEmitterState;
   readonly projection: OrchestrationV2ThreadProjection | null;
+  readonly connectionError?: unknown;
+  readonly fallbackTitle?: string;
+  readonly notifyCompletion?: boolean;
 }): StepProgramStatusResult {
   return emitRootProgramStatus(
     input.state,
-    buildProjectionProgramStatusReport(input.projection),
+    buildProjectionProgramStatusReport(input.projection, {
+      connectionError: input.connectionError,
+      fallbackTitle: input.fallbackTitle,
+      notifyCompletion: input.notifyCompletion,
+    }),
   );
 }
 
@@ -493,7 +634,7 @@ export function stepWorkspaceProgramStatus(input: {
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
   readonly activeThreadKey?: string | null;
   readonly excludeThreadKeys?: ReadonlySet<string>;
-  readonly pendingSubagentUserOnlyKeys?: ReadonlySet<string>;
+  readonly pendingSubagentInputKinds?: ReadonlyMap<string, RolledUpSubagentInputKind>;
   readonly nowMs?: number;
 }): StepProgramStatusResult {
   const nonIdle: Array<{ readonly derived: ThreadProgramStatus; readonly index: number }> = [];
@@ -504,7 +645,7 @@ export function stepWorkspaceProgramStatus(input: {
     if (input.excludeThreadKeys?.has(key)) continue;
     const derived = deriveThreadProgramStatus(shell, {
       nowMs: input.nowMs,
-      pendingSubagentUserOnlyKeys: input.pendingSubagentUserOnlyKeys,
+      pendingSubagentInputKinds: input.pendingSubagentInputKinds,
     });
     if (derived.state !== "idle") {
       nonIdle.push({ derived, index: i });

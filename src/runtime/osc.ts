@@ -7,8 +7,6 @@
  * - OSC 7501: Program Status Protocol (structured state for Rex, herdr, and compatible terminals)
  */
 
-import { createHash } from "node:crypto";
-
 const MAX_OSC52_BYTES = 100 * 1024; // 100 KiB safety cap per terminal specs
 
 export const PROGRAM_STATUS_APP = "t3pane";
@@ -22,13 +20,6 @@ export const PROGRAM_STATUS_MAX_ID_DEPTH = 8;
 const PROGRAM_STATUS_SEGMENT_RE = new RegExp(
   `^[A-Za-z0-9_.+-]{1,${PROGRAM_STATUS_MAX_ID_SEGMENT_BYTES}}$`,
 );
-const PROGRAM_STATUS_HASH_LEN = 12;
-const PROGRAM_STATUS_HASH_PREFIX = "h_";
-const PROGRAM_STATUS_MAX_HASH_CLEAN_LEN =
-  PROGRAM_STATUS_MAX_ID_SEGMENT_BYTES -
-  PROGRAM_STATUS_HASH_PREFIX.length -
-  1 -
-  PROGRAM_STATUS_HASH_LEN;
 
 export type ProgramStatusState = "idle" | "working" | "done" | "blocked" | "error" | "clear";
 export type ProgramStatusBlockedKind = "permission" | "question" | "auth";
@@ -116,36 +107,6 @@ export function isValidProgramStatusId(id: string): boolean {
     return false;
   }
   return segments.every((segment) => PROGRAM_STATUS_SEGMENT_RE.test(segment));
-}
-
-/**
- * Encode an arbitrary string into a deterministic, collision-free OSC 7501 `id` segment
- * (`[A-Za-z0-9_.+-]{1,32}`). Short valid segments pass through verbatim unless they start
- * with `h_`, which is reserved for hashed segments.
- */
-export function encodeProgramStatusIdSegment(raw: string): string {
-  if (PROGRAM_STATUS_SEGMENT_RE.test(raw) && !raw.startsWith(PROGRAM_STATUS_HASH_PREFIX)) {
-    return raw;
-  }
-  const hash = createHash("sha256")
-    .update(raw, "utf8")
-    .digest("hex")
-    .slice(0, PROGRAM_STATUS_HASH_LEN);
-  const clean = raw
-    .replace(/[^A-Za-z0-9_.+-]+/g, "_")
-    .replace(/^_+|_+$/g, "")
-    .slice(0, PROGRAM_STATUS_MAX_HASH_CLEAN_LEN);
-  return clean
-    ? `${PROGRAM_STATUS_HASH_PREFIX}${clean}_${hash}`
-    : `${PROGRAM_STATUS_HASH_PREFIX}${hash}`;
-}
-
-/**
- * Encode a scoped `(environmentId, threadId)` pair into a valid hierarchical OSC 7501 `id`
- * (`<env>/<thread>`, <= 65 bytes, depth 2).
- */
-export function encodeProgramStatusThreadId(environmentId: string, threadId: string): string {
-  return `${encodeProgramStatusIdSegment(environmentId)}/${encodeProgramStatusIdSegment(threadId)}`;
 }
 
 /**
