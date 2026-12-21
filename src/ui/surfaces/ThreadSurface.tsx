@@ -185,6 +185,7 @@ function StreamingReasoningTrace(props: {
 }
 
 const SLASH_SUGGESTIONS = [
+  { cmd: "/project", desc: "Switch project" },
   { cmd: "/model", desc: "Switch model & provider" },
   { cmd: "/theme", desc: "Preview & switch color theme" },
   { cmd: "/clear", desc: "Start a fresh draft thread" },
@@ -2045,10 +2046,10 @@ export function ThreadSurface(props: {
           >
             <Show when={paneWidth() >= 68}>
               <text
-                fg={c().textMuted}
+                fg={threadRef() === null && ui.appState.activeDraft() ? c().accent : c().textMuted}
                 flexShrink={0}
                 wrapMode="none"
-                onMouseDown={() => void ui.dispatchCommand("chat.new")}
+                onMouseDown={() => void ui.dispatchCommand("projectPicker.toggle")}
               >
                 {truncateText(headerProjectTitle(), 14)}
               </text>
@@ -2175,7 +2176,11 @@ export function ThreadSurface(props: {
                     </text>
                   </box>
                   <box flexDirection="row" gap={2} flexWrap="wrap">
-                    <text fg={c().text} wrapMode="none">
+                    <text
+                      fg={ui.appState.activeDraft() ? c().accent : c().text}
+                      wrapMode="none"
+                      onMouseDown={() => void ui.dispatchCommand("projectPicker.toggle")}
+                    >
                       {headerProjectTitle()}
                     </text>
                     <Show when={branchBadge()}>
@@ -2192,6 +2197,11 @@ export function ThreadSurface(props: {
                 {/* Quick-Start Actions */}
                 <Show when={dims().height >= 16}>
                   <box flexDirection="row" gap={3} flexWrap="wrap" paddingLeft={1}>
+                    <QuietAction
+                      keyHint="Alt+O"
+                      label="Switch project"
+                      onPress={() => void ui.dispatchCommand("projectPicker.toggle")}
+                    />
                     <QuietAction
                       keyHint="SPC t"
                       label="Switch thread"

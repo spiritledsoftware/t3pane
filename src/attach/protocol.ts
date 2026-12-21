@@ -70,6 +70,7 @@ export type ControlRequest =
       readonly action: "reattach";
       readonly originPaneId?: string;
       readonly mux?: string;
+      readonly cwd?: string;
     };
 
 export interface ControlReply {

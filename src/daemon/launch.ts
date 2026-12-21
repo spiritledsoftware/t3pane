@@ -25,6 +25,7 @@ export interface LaunchOptions {
   readonly daemonMode: boolean;
   readonly socketPath?: string;
   readonly originPaneId?: string;
+  readonly cwd?: string;
 }
 
 const CLI_ENTRY_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../cli.ts");
@@ -74,7 +75,7 @@ export async function runDaemonProcess(options: LaunchOptions): Promise<void> {
     pairingToken: options.pairingToken,
   });
   ensureTuiSettingsFile();
-  const appState = createAppState();
+  const appState = createAppState({ launchCwd: options.cwd ?? process.cwd() });
 
   const handle = await startDaemonServer({
     sessionName: options.sessionName,
@@ -118,7 +119,7 @@ async function runDirectSinglePane(options: LaunchOptions): Promise<number> {
     pairingToken: options.pairingToken,
   });
   ensureTuiSettingsFile();
-  const appState = createAppState();
+  const appState = createAppState({ launchCwd: options.cwd ?? process.cwd() });
 
   let resolveExit: ((code: number) => void) | null = null;
   const exitPromise = new Promise<number>((res) => {
@@ -221,7 +222,11 @@ export async function launchT3Pane(options: LaunchOptions): Promise<number> {
       if (ping.ok) {
         await sendControlCommand(
           existing.socketPath,
-          { action: "reattach", originPaneId: originPaneId ?? undefined },
+          {
+            action: "reattach",
+            originPaneId: originPaneId ?? undefined,
+            cwd: options.cwd ?? process.cwd(),
+          },
           5000,
         );
         return runAttach({ socketPath: existing.socketPath, surfaceId: "main-thread" });
@@ -230,6 +235,7 @@ export async function launchT3Pane(options: LaunchOptions): Promise<number> {
   }
 
   // Spawn background daemon detached so `Detach` keeps `@t3tools/client-runtime` warm in RAM
+  const launchCwd = options.cwd ?? process.cwd();
   const subArgs: string[] = [
     "__daemon",
     "--session",
@@ -238,6 +244,8 @@ export async function launchT3Pane(options: LaunchOptions): Promise<number> {
     socketPath,
     "--mux",
     mux.name,
+    "--cwd",
+    launchCwd,
   ];
   if (originPaneId) subArgs.push("--origin-pane", originPaneId);
   if (options.url) subArgs.push("--url", options.url);

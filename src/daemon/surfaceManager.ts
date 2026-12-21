@@ -635,6 +635,7 @@ export class SurfaceManager {
       const titleMap: Record<OverlayMode["kind"], string> = {
         none: "T3",
         "command-palette": "Command Palette",
+        "project-picker": "Switch Project",
         "thread-switcher": "Switch Thread",
         "file-picker": "Go to File",
         "content-search": "Search Project Contents",

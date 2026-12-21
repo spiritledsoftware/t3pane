@@ -115,6 +115,9 @@ export async function startDaemonServer(options: {
         await surfaceManager.closeSurface(req.surfaceId);
         return { ok: true };
       case "reattach":
+        if (typeof req.cwd === "string" && req.cwd.trim().length > 0) {
+          appState.requestLaunchCwdFilter(req.cwd);
+        }
         await surfaceManager.materializeInitialSplit(req.originPaneId ?? null);
         return { ok: true, data: { surfaces: surfaceManager.listSurfaces() } };
       case "detach":

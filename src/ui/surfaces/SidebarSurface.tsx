@@ -15,7 +15,7 @@ import {
   useT3Ui,
   type ScopedThread,
 } from "../context.tsx";
-import { TextInput, ToastStack, useElapsedClock, useSpinnerFrame } from "../components/Primitives.tsx";
+import { QuietAction, TextInput, ToastStack, useElapsedClock, useSpinnerFrame } from "../components/Primitives.tsx";
 import {
   pageSettledThreads,
   partitionPresentedSidebarThreads,
@@ -79,15 +79,19 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     setCursorIndex(0);
   });
 
+  const effectiveScope = createMemo(() => {
+    const projectRef = ui.appState.selectedProjectRef();
+    const envFilter = ui.appState.selectedEnvFilter();
+    return {
+      environmentId: projectRef?.environmentId ?? envFilter ?? null,
+      projectId: projectRef?.projectId ?? null,
+    };
+  });
+
   const activeListedRef = createMemo(
     () => {
       const sel = ui.appState.activeThread();
-      return sel
-        ? resolveListedAncestorRef(sel, ui.allThreads(), {
-            environmentId: ui.appState.selectedEnvFilter(),
-            projectId: ui.appState.selectedProjectId(),
-          })
-        : null;
+      return sel ? resolveListedAncestorRef(sel, ui.allThreads(), effectiveScope()) : null;
     },
     null,
     {
@@ -96,10 +100,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
   );
 
   const scopedListedThreads = createMemo<ReadonlyArray<ScopedThread>>(() =>
-    filterListedThreads(ui.allThreads(), {
-      environmentId: ui.appState.selectedEnvFilter(),
-      projectId: ui.appState.selectedProjectId(),
-    }),
+    filterListedThreads(ui.allThreads(), effectiveScope()),
   );
 
   // Present scoped listed threads once so filters, shelves, timers, and rows reuse the same shells.
@@ -242,10 +243,18 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
         }
       >();
       const envFilter = ui.appState.selectedEnvFilter();
-      const projectFilter = ui.appState.selectedProjectId();
+      const projectRef = ui.appState.selectedProjectRef();
       for (const proj of ui.allProjects()) {
-        if (envFilter && proj.environmentId !== envFilter) continue;
-        if (projectFilter && proj.project.id !== projectFilter) continue;
+        if (projectRef) {
+          if (
+            proj.environmentId !== projectRef.environmentId ||
+            proj.project.id !== projectRef.projectId
+          ) {
+            continue;
+          }
+        } else if (envFilter && proj.environmentId !== envFilter) {
+          continue;
+        }
         const key = `${proj.environmentId}:${proj.project.id}`;
         byProj.set(key, {
           key,
@@ -488,29 +497,30 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
       return;
     }
 
+    const noModifiers = !key.ctrl && !key.option && !key.meta && !key.super;
     const total = rows().length;
-    if (key.name === "down" || key.name === "j") {
+    if (noModifiers && (key.name === "down" || key.name === "j")) {
       key.preventDefault();
       if (total > 0) setCursorIndex((i) => Math.min(total - 1, i + 1));
       return;
     }
-    if (key.name === "up" || key.name === "k") {
+    if (noModifiers && (key.name === "up" || key.name === "k")) {
       key.preventDefault();
       setCursorIndex((i) => Math.max(0, i - 1));
       return;
     }
-    if (key.name === "g" && key.shift) {
+    if (noModifiers && key.name === "g" && key.shift) {
       key.preventDefault();
       if (total > 0) setCursorIndex(total - 1);
       return;
     }
-    if (key.name === "return") {
+    if (noModifiers && key.name === "return") {
       key.preventDefault();
       activateRow(selectedRow());
       return;
     }
     // 1–9 quick-jump directly to pinned/recent numbered threads
-    if (!key.ctrl && !key.option && !key.meta && /^[1-9]$/.test(key.name)) {
+    if (noModifiers && /^[1-9]$/.test(key.name)) {
       const targetNum = Number(key.name);
       const jumpIdx = rows().findIndex(
         (r) => r.kind === "thread" && r.jumpIndex === targetNum,
@@ -522,19 +532,19 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
         return;
       }
     }
-    if (key.name === "/") {
+    if (noModifiers && key.name === "/") {
       key.preventDefault();
       setSearchFocused(true);
       return;
     }
-    if (key.name === "b" && !key.ctrl && !key.option) {
+    if (noModifiers && key.name === "b") {
       key.preventDefault();
       const next = !ui.appState.preferences().boringSidebar;
       ui.appState.updatePreferences({ boringSidebar: next });
       ui.appState.pushToast(next ? "Sidebar: Project folders" : "Sidebar: Inbox shelves", "info");
       return;
     }
-    if (key.name === "f" && !key.ctrl && !key.option && !key.shift) {
+    if (noModifiers && key.name === "f" && !key.shift) {
       // Cycle inbox / all / active triage filter
       key.preventDefault();
       const order: ReadonlyArray<"all" | "inbox" | "active"> = ["all", "inbox", "active"];
@@ -547,47 +557,52 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
       );
       return;
     }
-    if (key.name === "f" && key.shift && !key.ctrl && !key.option) {
-      // Shift+F cycles project scope filter
+    if (noModifiers && (key.name === "f" || key.name === "p") && key.shift) {
+      // Shift+F / Shift+P opens the Telescope Project Switcher
       key.preventDefault();
-      const projects = ui.allProjects();
-      const cur = ui.appState.selectedProjectId();
-      if (!cur) {
-        ui.appState.setSelectedProjectId(projects[0]?.project.id ?? null);
-      } else {
-        const idx = projects.findIndex((p) => p.project.id === cur);
-        ui.appState.setSelectedProjectId(projects[idx + 1]?.project.id ?? null);
-      }
+      void ui.surfaceManager.openOverlay({ kind: "project-picker" });
       return;
     }
-    if (key.name === "e" && !key.ctrl && !key.option) {
+    if (noModifiers && key.name === "escape" && ui.appState.sidebarSearch().length > 0) {
+      key.preventDefault();
+      ui.appState.setSidebarSearch("");
+      return;
+    }
+    if (noModifiers && key.name === "backspace" && ui.appState.selectedProjectRef() !== null) {
+      key.preventDefault();
+      ui.switchProject(null);
+      return;
+    }
+    if (noModifiers && key.name === "e") {
       // Cycle environment scope filter when multiple environments are connected
       key.preventDefault();
       const envs = ui.environmentIds();
       if (envs.length <= 1) return;
       const cur = ui.appState.selectedEnvFilter();
-      if (!cur) {
-        const next = envs[0]!;
-        ui.appState.setSelectedEnvFilter(next);
-        ui.appState.pushToast(`Environment: ${ui.environmentLabels().get(next) ?? next}`, "info");
-      } else {
-        const idx = envs.indexOf(cur);
-        const next = envs[idx + 1] ?? null;
-        ui.appState.setSelectedEnvFilter(next);
-        ui.appState.pushToast(
-          next ? `Environment: ${ui.environmentLabels().get(next) ?? next}` : "Environment: All",
-          "info",
-        );
+      const next = !cur ? envs[0]! : (envs[envs.indexOf(cur) + 1] ?? null);
+      ui.appState.setSelectedEnvFilter(next);
+      const curProj = ui.appState.selectedProjectRef();
+      if (next && curProj && curProj.environmentId !== next) {
+        ui.appState.setSelectedProjectRef(null);
       }
+      ui.appState.pushToast(
+        next ? `Environment: ${ui.environmentLabels().get(next) ?? next}` : "Environment: All",
+        "info",
+      );
       return;
     }
-    if (key.name === "tab" && !props.standalone) {
+    if (noModifiers && key.name === "tab" && !props.standalone) {
       key.preventDefault();
       ui.appState.setFocusedRegion("main");
       return;
     }
-    if (key.name === "n" && !key.ctrl && !key.option) {
+    if (noModifiers && key.name === "n") {
       key.preventDefault();
+      const curRow = selectedRow();
+      if (curRow?.kind === "project-folder") {
+        ui.startNewDraftForProject(curRow.envId, curRow.project.id);
+        return;
+      }
       void ui.dispatchCommand("chat.new");
       return;
     }
@@ -596,7 +611,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     if (row?.kind !== "thread") return;
     const { environmentId, thread } = row.item;
 
-    if (key.name === "o" && !key.ctrl) {
+    if (noModifiers && key.name === "o") {
       key.preventDefault();
       ui.appState.selectThread(environmentId, thread.id);
       void ui.surfaceManager.openSurface("thread", {
@@ -606,7 +621,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
       return;
     }
     // `x` settle-and-advance (single-key inbox triage!)
-    if (key.name === "x" && !key.ctrl && !key.option) {
+    if (noModifiers && key.name === "x") {
       key.preventDefault();
       const settled = isThreadSettled(thread);
       void runAtomCommand(
@@ -629,7 +644,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
       ui.appState.pushToast(settled ? "Thread reopened" : "Settled & advanced", "success");
       return;
     }
-    if (key.name === "p" && !key.ctrl && !key.option) {
+    if (noModifiers && key.name === "p" && !key.shift) {
       key.preventDefault();
       const pinned = Boolean(thread.pinnedAt);
       void runAtomCommand(
@@ -641,7 +656,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
       return;
     }
     // `s` (or `z`) snooze / wake 1 hour
-    if ((key.name === "s" || key.name === "z") && !key.ctrl && !key.option) {
+    if (noModifiers && (key.name === "s" || key.name === "z")) {
       key.preventDefault();
       if (resolveSnoozeActionState(row.presented, Date.now()).snoozed) {
         ui.unsnoozeThread(row.presented);
@@ -650,7 +665,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
       }
       return;
     }
-    if (key.name === "r" && !key.ctrl && !key.option) {
+    if (noModifiers && key.name === "r") {
       key.preventDefault();
       void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.regenerateTitle, {
         environmentId,
@@ -659,13 +674,13 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
       ui.appState.pushToast("Regenerating title…", "info");
       return;
     }
-    if (key.name === "f2") {
+    if (noModifiers && key.name === "f2") {
       key.preventDefault();
       setRenameDraft(thread.title);
       setRenamingThread({ environmentId, threadId: thread.id });
       return;
     }
-    if (key.name === "m" && !key.ctrl && !key.option) {
+    if (noModifiers && key.name === "m") {
       key.preventDefault();
       void ui.surfaceManager.openOverlay({
         kind: "thread-context-menu",
@@ -674,12 +689,12 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
       });
       return;
     }
-    if (key.name === "a" && !key.ctrl && !key.option) {
+    if (noModifiers && key.name === "a") {
       key.preventDefault();
       ui.archiveThread(row.presented);
       return;
     }
-    if (key.name === "d" && !key.ctrl && !key.option) {
+    if (noModifiers && key.name === "d") {
       key.preventDefault();
       void ui.surfaceManager.openOverlay({
         kind: "confirm",
@@ -697,15 +712,22 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     }
   });
 
-  const activeFilterProject = createMemo(() => {
-    const pid = ui.appState.selectedProjectId();
-    return pid ? ui.allProjects().find((p) => p.project.id === pid)?.project.title ?? "Project" : "All projects";
-  });
+  const activeFilterProject = createMemo(
+    () => ui.selectedProject()?.project.title ?? "All projects",
+  );
   const activeFilterEnvLabel = createMemo(() => {
     const eid = ui.appState.selectedEnvFilter();
     return eid ? ui.environmentLabels().get(eid) ?? eid : `All (${ui.environmentIds().length})`;
   });
   const showMultiEnvBadges = () => ui.environmentIds().length > 1 && !ui.appState.selectedEnvFilter();
+  const projectFilterLabelBudget = () => {
+    const borderAndPad = props.standalone ? 2 : 3;
+    const rightWidth =
+      triageFilter().length +
+      (narrow() ? 0 : 1 + (ui.appState.preferences().boringSidebar ? 4 : 7));
+    const clearWidth = ui.appState.selectedProjectId() !== null ? 2 : 0;
+    return Math.max(6, width() - borderAndPad - rightWidth - clearWidth - 1);
+  };
 
   return (
     <box
@@ -787,22 +809,34 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
         flexDirection="row"
         justifyContent="space-between"
         alignItems="center"
+        gap={1}
         height={1}
         paddingLeft={1}
         paddingRight={1}
       >
-        <text
-          fg={ui.appState.selectedProjectId() ? c().accent : c().sidebarMutedForeground}
-          wrapMode="none"
-          onMouseDown={() => {
-            const projects = ui.allProjects();
-            const cur = ui.appState.selectedProjectId();
-            const idx = cur ? projects.findIndex((p) => p.project.id === cur) : -1;
-            ui.appState.setSelectedProjectId(projects[idx + 1]?.project.id ?? null);
-          }}
-        >
-          {truncateText(`${ui.icons().projects} ${activeFilterProject()}`, Math.max(8, width() - 12))}
-        </text>
+        <box flexDirection="row" gap={1} flexShrink={1} overflow="hidden">
+          <text
+            fg={ui.appState.selectedProjectId() ? c().accent : c().sidebarMutedForeground}
+            flexShrink={1}
+            wrapMode="none"
+            onMouseDown={() => void ui.surfaceManager.openOverlay({ kind: "project-picker" })}
+          >
+            {truncateText(
+              `${ui.icons().projects} ${activeFilterProject()}`,
+              projectFilterLabelBudget(),
+            )}
+          </text>
+          <Show when={ui.appState.selectedProjectId() !== null}>
+            <text
+              fg={c().sidebarMutedForeground}
+              flexShrink={0}
+              wrapMode="none"
+              onMouseDown={() => ui.switchProject(null)}
+            >
+              {ui.icons().close}
+            </text>
+          </Show>
+        </box>
         <box flexDirection="row" gap={1} flexShrink={0}>
           <text
             fg={triageFilter() !== "all" ? c().accent : c().sidebarMutedForeground}
@@ -847,7 +881,12 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
               const envs = ui.environmentIds();
               const cur = ui.appState.selectedEnvFilter();
               const idx = cur ? envs.indexOf(cur) : -1;
-              ui.appState.setSelectedEnvFilter(envs[idx + 1] ?? null);
+              const next = envs[idx + 1] ?? null;
+              ui.appState.setSelectedEnvFilter(next);
+              const curProj = ui.appState.selectedProjectRef();
+              if (next && curProj && curProj.environmentId !== next) {
+                ui.appState.setSelectedProjectRef(null);
+              }
             }}
           >
             {truncateText(`${ui.icons().server} ${activeFilterEnvLabel()}`, Math.max(8, width() - 6))}
@@ -869,9 +908,46 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
           fallback={
             <box flexDirection="column" padding={1} gap={1}>
               <text fg={c().sidebarMutedForeground}>
-                {ui.activeShellSnapshot() ? "No matching threads." : "Connecting to T3 Code…"}
+                {!ui.activeShellSnapshot()
+                  ? "Connecting to T3 Code…"
+                  : ui.appState.selectedProjectId() !== null
+                    ? scopedListedThreads().length === 0
+                      ? `No threads in ${truncateText(activeFilterProject(), Math.max(8, width() - 16))}.`
+                      : `No matching threads in ${truncateText(activeFilterProject(), Math.max(8, width() - 24))}.`
+                    : "No matching threads."}
               </text>
-              <Show when={ui.runtime.discovered}>
+              <Show when={ui.activeShellSnapshot()}>
+                <box flexDirection="column" gap={0}>
+                  <Show when={ui.appState.sidebarSearch().trim().length > 0}>
+                    <QuietAction
+                      keyHint="Esc"
+                      label="Clear search"
+                      onPress={() => ui.appState.setSidebarSearch("")}
+                    />
+                  </Show>
+                  <Show when={triageFilter() !== "all"}>
+                    <QuietAction
+                      keyHint="f"
+                      label="Show all triage"
+                      onPress={() => setTriageFilter("all")}
+                    />
+                  </Show>
+                  <Show when={ui.appState.selectedProjectId() !== null}>
+                    <QuietAction
+                      keyHint="n"
+                      label="New thread"
+                      color={c().accent}
+                      onPress={() => void ui.dispatchCommand("chat.new")}
+                    />
+                    <QuietAction
+                      keyHint="Bksp"
+                      label={narrow() ? "All proj" : "All projects"}
+                      onPress={() => ui.switchProject(null)}
+                    />
+                  </Show>
+                </box>
+              </Show>
+              <Show when={!ui.activeShellSnapshot() && ui.runtime.discovered}>
                 <text fg={c().textMuted}>
                   {truncateText(ui.runtime.discovered!.httpBaseUrl, width() - 3)}
                 </text>
@@ -884,9 +960,9 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
               const isCursor = () => isFocused() && cursorIndex() === idx();
 
               if (row.kind === "header" || row.kind === "group" || row.kind === "project-folder") {
-                const ic = ui.icons();
-                const prefix =
-                  row.kind === "header"
+                const prefix = () => {
+                  const ic = ui.icons();
+                  return row.kind === "header"
                     ? row.expanded
                       ? ic.chevronDown
                       : ic.chevronRight
@@ -895,6 +971,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
                       : row.expanded
                         ? ic.folderOpen
                         : ic.folder;
+                };
                 const label =
                   row.kind === "header"
                     ? row.label
@@ -917,7 +994,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
                   >
                     <text fg={row.kind === "header" ? c().sidebarMutedForeground : c().sidebarForeground}>
                       <strong>
-                        {`${prefix} ${truncateText(label, width() - 9)}`}
+                        {`${prefix()} ${truncateText(label, width() - 9)}`}
                       </strong>
                     </text>
                     <text fg={c().sidebarMutedForeground}>{String(row.count)}</text>
@@ -1073,7 +1150,9 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
                           {truncateText(
                             showMultiEnvBadges()
                               ? `${item.project?.title ?? "No project"} · ${item.environmentLabel}`
-                              : (item.project?.title ?? "No project"),
+                              : ui.appState.selectedProjectId() !== null && item.thread.branch
+                                ? `${ui.icons().branch} ${item.thread.branch}`
+                                : (item.project?.title ?? "No project"),
                             Math.max(8, width() - (narrow() ? 6 : 15)),
                           )}
                         </text>
