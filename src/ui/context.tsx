@@ -174,6 +174,30 @@ export function formatDuration(ms: number): string {
   return `${hr}h ${remMin}m`;
 }
 
+const LOCAL_UI_SLASH_COMMANDS: ReadonlySet<string> = new Set([
+  "/quit",
+  "/detach",
+  "/model",
+  "/theme",
+  "/diff",
+  "/files",
+  "/pr",
+  "/prs",
+  "/issues",
+  "/usage",
+  "/workflows",
+  "/settings",
+  "/connections",
+  "/scheduled",
+  "/schedule",
+  "/preview",
+  "/clear",
+]);
+
+export function isLocalUiSlashCommand(text: string): boolean {
+  return LOCAL_UI_SLASH_COMMANDS.has(text.trim());
+}
+
 export function truncateText(text: string, max: number): string {
   if (max <= 1) return text.slice(0, Math.max(0, max));
   if (text.length <= max) return text;

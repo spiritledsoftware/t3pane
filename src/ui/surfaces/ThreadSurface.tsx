@@ -31,6 +31,7 @@ import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import {
   formatDuration,
   formatRelativeTime,
+  isLocalUiSlashCommand,
   toneColor,
   truncateText,
   useSurfaceKeyContext,
@@ -449,12 +450,21 @@ export function ThreadSurface(props: {
   const syncScrolledAboveBottom = () => {
     const sb = scrollboxRef;
     if (!sb || sb.isDestroyed) return;
-    setScrolledAboveBottom(
-      isTranscriptScrolledAboveBottom(sb.scrollTop, sb.scrollHeight, sb.viewport.height),
+    const nextAbove = isTranscriptScrolledAboveBottom(
+      sb.scrollTop,
+      sb.scrollHeight,
+      sb.viewport.height,
     );
+    const wasAbove = untrack(scrolledAboveBottom);
+    setScrolledAboveBottom(nextAbove);
+    if (wasAbove && !nextAbove) {
+      const len = untrack(timelineBlocks).length;
+      if (len > 0) setBlockCursor(len - 1);
+    }
   };
 
-  const scrollTranscriptToBottom = () => {
+  const jumpTranscriptToLatest = () => {
+    setBlockCursor(Math.max(0, untrack(timelineBlocks).length - 1));
     const sb = scrollboxRef;
     if (sb && !sb.isDestroyed) {
       sb.scrollTo(Infinity);
@@ -857,30 +867,28 @@ export function ThreadSurface(props: {
     const ref = threadRef();
     return ref ? threadKey(ref) : draftKey();
   });
-  let prevTimelineLen = 0;
 
   // Re-anchor transcript scroll and block cursor to bottom ONLY when switching threads/drafts
   createEffect(
     on(scrollResetKey, () => {
-      prevTimelineLen = 0;
-      setBlockCursor(Math.max(0, untrack(timelineBlocks).length - 1));
-      scrollTranscriptToBottom();
+      jumpTranscriptToLatest();
     }),
   );
 
   // Clamp or follow tail block cursor cleanly when timeline grows/changes
-  createEffect(() => {
+  createEffect<{ readonly key: string; readonly len: number }>((prev) => {
     const len = timelineBlocks().length;
-    const prev = prevTimelineLen;
-    prevTimelineLen = len;
+    const key = untrack(scrollResetKey);
+    const prevLen = prev && prev.key === key ? prev.len : 0;
     setBlockCursor((cur) =>
       resolveBlockCursorOnTimelineChange({
         currentCursor: cur,
-        prevLength: prev,
+        prevLength: prevLen,
         nextLength: len,
         scrolledAboveBottom: untrack(scrolledAboveBottom),
       }),
     );
+    return { key, len };
   });
 
   const openFocusedBlockFile = (): boolean => {
@@ -1226,8 +1234,7 @@ export function ThreadSurface(props: {
         }
         if (redirectRes.outcome === "feedback_sent") {
           clearComposerAfterSend(key);
-          setBlockCursor(Math.max(0, timelineBlocks().length - 1));
-          scrollTranscriptToBottom();
+          jumpTranscriptToLatest();
           ui.appState.pushToast("Sent approval feedback", "info");
           return true;
         }
@@ -1244,8 +1251,9 @@ export function ThreadSurface(props: {
       });
       if (ok) {
         clearComposerAfterSend(key);
-        setBlockCursor(Math.max(0, timelineBlocks().length - 1));
-        scrollTranscriptToBottom();
+        if (!isLocalUiSlashCommand(text)) {
+          jumpTranscriptToLatest();
+        }
       }
       return ok;
     } finally {
@@ -1838,8 +1846,7 @@ export function ThreadSurface(props: {
       }
       if (!key.ctrl && !key.option && key.name === "g" && key.shift) {
         key.preventDefault();
-        if (total > 0) setBlockCursor(total - 1);
-        scrollTranscriptToBottom();
+        jumpTranscriptToLatest();
         return;
       }
 
@@ -1979,6 +1986,9 @@ export function ThreadSurface(props: {
           { name: "kpenter", meta: true, action: "submit" },
         ],
   );
+
+  const isStreamingActive = () => isLiveRunning() || hasActiveTimelineWork();
+  const jumpPillColor = () => (isStreamingActive() ? ui.theme().semantic.info : c().accent);
 
   const hasPendingApproval = () => hasLivePendingApproval(pendingApprovals());
   const modePillLabel = () => {
@@ -2123,7 +2133,6 @@ export function ThreadSurface(props: {
         <scrollbox
           ref={(el) => {
             scrollboxRef = el;
-            syncScrolledAboveBottom();
           }}
           flexGrow={1}
           width="100%"
@@ -3029,15 +3038,7 @@ export function ThreadSurface(props: {
         </scrollbox>
 
         {/* Floating "Jump to Latest" Pill anchored inside transcript viewport (never overlaps docks) */}
-        <Show
-          when={
-            timelineBlocks().length > 0 &&
-            (scrolledAboveBottom() ||
-              (!composerFocused() &&
-                timelineBlocks().length > 1 &&
-                blockCursor() < timelineBlocks().length - 1))
-          }
-        >
+        <Show when={timelineBlocks().length > 0 && scrolledAboveBottom()}>
           <box
             position="absolute"
             right={2}
@@ -3045,25 +3046,17 @@ export function ThreadSurface(props: {
             zIndex={40}
             border={true}
             borderStyle="rounded"
-            borderColor={
-              isLiveRunning() || hasActiveTimelineWork() ? ui.theme().semantic.info : c().accent
-            }
+            borderColor={jumpPillColor()}
             backgroundColor={c().surfaceOverlay}
             paddingLeft={1}
             paddingRight={1}
             onMouseDown={() => {
-              setBlockCursor(Math.max(0, timelineBlocks().length - 1));
-              scrollTranscriptToBottom();
+              jumpTranscriptToLatest();
             }}
           >
-            <text
-              fg={
-                isLiveRunning() || hasActiveTimelineWork() ? ui.theme().semantic.info : c().accent
-              }
-              wrapMode="none"
-            >
+            <text fg={jumpPillColor()} wrapMode="none">
               <strong>
-                {isLiveRunning() || hasActiveTimelineWork()
+                {isStreamingActive()
                   ? `${spinner()} Streaming below${composerFocused() ? "" : " · G"}`
                   : composerFocused()
                     ? "↓ Latest"
