@@ -1,4 +1,4 @@
-import { pathToFiletype } from "@opentui/core";
+import { pathToFiletype, type ScrollBoxRenderable } from "@opentui/core";
 import { useKeyboard } from "@opentui/solid";
 import { AsyncResult } from "effect/reactivity";
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
@@ -33,6 +33,7 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
   const [filterFocused, setFilterFocused] = createSignal(false);
   const [cursorIdx, setCursorIdx] = createSignal(0);
   const [narrowView, setNarrowView] = createSignal<"list" | "preview">("list");
+  let previewScrollRef: ScrollBoxRenderable | undefined;
 
   useSurfaceKeyContext("files", () => ({
     active: isFocused(),
@@ -167,13 +168,36 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
         setNarrowView((v) => (v === "list" ? "preview" : "list"));
         return;
       }
-      if (
-        narrowView() === "preview" &&
-        (key.name === "escape" || key.name === "backspace" || key.name === "h")
-      ) {
-        key.preventDefault();
-        setNarrowView("list");
-        return;
+      if (narrowView() === "preview") {
+        if (key.name === "escape" || key.name === "backspace" || key.name === "h") {
+          key.preventDefault();
+          setNarrowView("list");
+          return;
+        }
+        if (key.name === "down" || key.name === "j") {
+          key.preventDefault();
+          previewScrollRef?.scrollBy(1);
+          return;
+        }
+        if (key.name === "up" || key.name === "k") {
+          key.preventDefault();
+          previewScrollRef?.scrollBy(-1);
+          return;
+        }
+        if (key.name === "pagedown") {
+          key.preventDefault();
+          previewScrollRef?.scrollBy(12);
+          return;
+        }
+        if (key.name === "pageup") {
+          key.preventDefault();
+          previewScrollRef?.scrollBy(-12);
+          return;
+        }
+        if (key.name === "return") {
+          key.preventDefault();
+          return;
+        }
       }
     }
 
@@ -212,15 +236,21 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
   const showTree = () => !layout().singleColumn || narrowView() === "list";
   const showPreview = () => !layout().singleColumn || narrowView() === "preview";
 
+  const formatHeaderSubtitle = () => {
+    const budget = layout().headerSubtitleMaxChars;
+    if (budget <= 0) return undefined;
+    const raw = activeFilePath() ?? cwd() ?? "";
+    if (!raw) return undefined;
+    if (raw.length <= budget) return raw;
+    const split = formatSplitPath(raw, budget, truncateText);
+    return `${split.dirText}${split.baseText}`;
+  };
+
   return (
     <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>
       <SurfaceHeader
         title="Files"
-        subtitle={
-          activeFilePath()
-            ? truncateText(activeFilePath()!, layout().headerSubtitleMaxChars)
-            : truncateText(cwd() ?? "", layout().headerSubtitleMaxChars)
-        }
+        subtitle={formatHeaderSubtitle()}
         active={isFocused()}
         right={
           <box flexDirection="row" gap={1} flexShrink={0}>
@@ -392,7 +422,16 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
 
         {/* Right Syntax-Highlighted Code Preview (full width in narrow preview mode) */}
         <Show when={showPreview()}>
-          <scrollbox flexGrow={1} height="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }} verticalScrollbarOptions={{ visible: true }}>
+          <scrollbox
+            ref={(el) => {
+              previewScrollRef = el;
+            }}
+            flexGrow={1}
+            height="100%"
+            scrollX={false}
+            horizontalScrollbarOptions={{ visible: false }}
+            verticalScrollbarOptions={{ visible: true }}
+          >
             <Show
               when={fileContent()}
               fallback={

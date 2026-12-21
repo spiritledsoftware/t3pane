@@ -21,7 +21,8 @@ export interface SinglePaneLayout {
   readonly rightInnerWidth: number;
 }
 
-const NARROW_SPLIT_AUTO_HIDE_SIDEBAR_MAX = 90;
+export type SinglePaneFocusRegion = "sidebar" | "main" | "right";
+
 const MIN_MAIN_WIDTH_WITH_SPLIT = 28;
 const MIN_MAIN_WIDTH_NO_SPLIT = 24;
 
@@ -74,25 +75,12 @@ export function computeSinglePaneLayout(input: SinglePaneLayoutInput): SinglePan
   const rightWidth = Math.min(Math.max(42, Math.floor(w * 0.42)), Math.floor(w * 0.5));
   const rightInnerWidth = Math.max(1, rightWidth - 1); // 1-col left border
 
-  if (!input.sidebarRequested || w <= NARROW_SPLIT_AUTO_HIDE_SIDEBAR_MAX) {
-    const mainWidth = Math.max(1, w - rightWidth);
-    return {
-      showSidebar: false,
-      sidebarWidth: 0,
-      showMain: true,
-      mainWidth,
-      showRight: true,
-      rightWidth,
-      rightInnerWidth,
-    };
-  }
-
-  // Wide viewport (> 90 cols) with sidebar requested: shrink or hide sidebar if needed to protect mainWidth
-  let sidebarWidth = 30;
-  if (w - sidebarWidth - rightWidth < MIN_MAIN_WIDTH_WITH_SPLIT) {
+  // Shrink or auto-hide the Sidebar whenever needed to protect a readable center Surface
+  let sidebarWidth = input.sidebarRequested ? 30 : 0;
+  if (sidebarWidth > 0 && w - sidebarWidth - rightWidth < MIN_MAIN_WIDTH_WITH_SPLIT) {
     sidebarWidth = 24;
   }
-  if (w - sidebarWidth - rightWidth < MIN_MAIN_WIDTH_WITH_SPLIT) {
+  if (sidebarWidth > 0 && w - sidebarWidth - rightWidth < MIN_MAIN_WIDTH_WITH_SPLIT) {
     sidebarWidth = 0;
   }
 
@@ -108,6 +96,21 @@ export function computeSinglePaneLayout(input: SinglePaneLayoutInput): SinglePan
     rightWidth,
     rightInnerWidth,
   };
+}
+
+/**
+ * Returns the mounted focusable regions in `SinglePaneShell` for `F6` / `Shift+F6` cycling,
+ * automatically excluding the Sidebar when narrow-viewport allocation hides it.
+ */
+export function computeSinglePaneFocusRegions(
+  input: SinglePaneLayoutInput,
+): ReadonlyArray<SinglePaneFocusRegion> {
+  const layout = computeSinglePaneLayout(input);
+  const regions: SinglePaneFocusRegion[] = [];
+  if (layout.showSidebar) regions.push("sidebar");
+  if (layout.showMain) regions.push("main");
+  if (layout.showRight) regions.push("right");
+  return regions;
 }
 
 export interface TwoColumnLayout {
@@ -218,7 +221,7 @@ export function computeWorktreeDrawerLayout(paneWidth: number): WorktreeDrawerLa
   }
 
   const branchMaxChars = Math.max(14, Math.min(28, Math.floor(inner * 0.42)));
-  // Reserve 10 chars for ` · ` + 7-char SHA + 1-col gap
+  // Reserve 12 chars for ` · ` + 7-char SHA + 2-col gap/padding
   const pathMaxChars = Math.max(12, Math.min(42, inner - branchMaxChars - 12));
 
   return {
@@ -233,7 +236,6 @@ export function computeWorktreeDrawerLayout(paneWidth: number): WorktreeDrawerLa
 export interface FilesPaneLayout {
   readonly singleColumn: boolean;
   readonly treeWidth: number;
-  readonly previewWidth: number;
   readonly listNameMaxChars: number;
   readonly headerSubtitleMaxChars: number;
   readonly showGrepAction: boolean;
@@ -243,37 +245,41 @@ export function computeFilesPaneLayout(paneWidth: number): FilesPaneLayout {
   const w = Math.max(1, Math.floor(paneWidth));
   const singleColumn = w < 68;
   const treeWidth = singleColumn ? w : w >= 90 ? 30 : 24;
-  const previewWidth = singleColumn ? w : Math.max(1, w - treeWidth - 1);
+  const showGrepAction = w >= 40;
+  // Reserve fixed header chrome ("Files " + optional "Tab Preview" + optional "SPC / grep" + close + gaps/padding)
+  const fixedHeaderChrome = singleColumn ? (showGrepAction ? 34 : 23) : 22;
+  const rawSubtitleBudget = w - fixedHeaderChrome;
 
   return {
     singleColumn,
     treeWidth,
-    previewWidth,
     listNameMaxChars: Math.max(10, treeWidth - 6),
-    headerSubtitleMaxChars: Math.max(10, w - 26),
-    showGrepAction: w >= 40,
+    headerSubtitleMaxChars: rawSubtitleBudget >= 8 ? rawSubtitleBudget : 0,
+    showGrepAction,
   };
 }
 
 export interface UsageBarWidthInput {
-  readonly paneWidth: number;
+  readonly railInnerWidth: number;
   readonly labelWidth: number;
   readonly valueWidth: number;
   readonly maxBarWidth?: number;
-  readonly minBarWidth?: number;
+}
+
+export function computeUsageRailInnerWidth(paneWidth: number): number {
+  return Math.max(8, Math.floor(paneWidth) - 6);
 }
 
 /**
  * Computes a horizontal bar width that fits `label + gap + bar + gap + value`
- * on a single line inside a `RailBlock` (`paneWidth - 6` inner cols).
+ * on a single line inside a `RailBlock`.
  * Returns 0 when the pane is too narrow to show a meaningful bar without wrapping.
  */
 export function computeUsageBarWidth(input: UsageBarWidthInput): number {
-  const railInnerWidth = Math.max(20, Math.floor(input.paneWidth) - 6);
+  const railInnerWidth = Math.max(8, Math.floor(input.railInnerWidth));
   const maxBar = input.maxBarWidth ?? 26;
-  const minBar = input.minBarWidth ?? 3;
   const available = railInnerWidth - input.labelWidth - input.valueWidth - 2;
-  if (available < minBar) return 0;
+  if (available < 3) return 0;
   return Math.min(maxBar, available);
 }
 
@@ -283,16 +289,20 @@ export interface UsagePaneLayout {
   readonly showKpiSparkline: boolean;
   readonly showHeaderSubtitle: boolean;
   readonly compactHeaderTabs: boolean;
+  readonly shortHeaderTabs: boolean;
+  readonly compactModelsRow: boolean;
   readonly compositionBarWidth: number;
   readonly activitySparklineWidth: number;
   readonly providerLabelWidth: number;
   readonly modelNameMaxChars: number;
+  readonly limitLabelMaxChars: number;
   readonly limitsBarWidth: number;
 }
 
 export function computeUsagePaneLayout(paneWidth: number): UsagePaneLayout {
   const w = Math.max(1, Math.floor(paneWidth));
-  const railInnerWidth = Math.max(20, w - 6);
+  const railInnerWidth = computeUsageRailInnerWidth(w);
+  const compactModelsRow = railInnerWidth < 36;
 
   return {
     railInnerWidth,
@@ -300,11 +310,14 @@ export function computeUsagePaneLayout(paneWidth: number): UsagePaneLayout {
     showKpiSparkline: w >= 96,
     showHeaderSubtitle: w >= 72,
     compactHeaderTabs: w < 68,
-    compositionBarWidth: Math.max(12, Math.min(48, railInnerWidth)),
+    shortHeaderTabs: w < 44,
+    compactModelsRow,
+    compositionBarWidth: Math.max(8, Math.min(48, railInnerWidth)),
     activitySparklineWidth: Math.max(0, Math.min(48, railInnerWidth - 18)),
     providerLabelWidth: w < 56 ? 9 : 13,
-    modelNameMaxChars: Math.max(12, Math.min(44, railInnerWidth - 24)),
-    limitsBarWidth: Math.max(10, Math.min(32, railInnerWidth - 22)),
+    modelNameMaxChars: Math.max(8, Math.min(44, railInnerWidth - (compactModelsRow ? 16 : 24))),
+    limitLabelMaxChars: Math.max(8, Math.min(44, railInnerWidth - 20)),
+    limitsBarWidth: Math.max(6, Math.min(32, railInnerWidth - 22)),
   };
 }
 

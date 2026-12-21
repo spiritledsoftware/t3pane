@@ -512,6 +512,41 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
     return { add, del };
   });
 
+  const renderWorktreeActions = (compact: boolean, includeEsc: boolean) => (
+    <>
+      <QuietAction
+        keyHint="n"
+        label={compact ? "Branch" : "New Branch"}
+        color={c().accent}
+        onPress={() => setNewBranchOpen("branch")}
+      />
+      <QuietAction
+        keyHint="W"
+        label={compact ? "+WT" : "+ Worktree"}
+        color={ui.theme().semantic.success}
+        onPress={() => setNewBranchOpen("worktree")}
+      />
+      <QuietAction
+        keyHint="D"
+        label={compact ? "Del" : "Remove"}
+        color={c().error}
+        onPress={() => {
+          const wt = worktrees()[selectedWtIdx()];
+          if (wt) confirmRemoveWorktree(wt);
+        }}
+      />
+      <Show when={includeEsc}>
+        <QuietAction label="Esc" onPress={() => setWorktreeDrawerOpen(false)} />
+      </Show>
+    </>
+  );
+
+  const formatWorktreeBranchLabel = (wt: WorktreeItem, isSelected: boolean) =>
+    truncateText(
+      `${isSelected ? `${ui.icons().cursor} ` : "  "}${wt.isMain ? ui.icons().localCheckout : ui.icons().worktree} ${wt.branch}${wt.isMain ? " (main)" : ""}`,
+      wtLayout().branchMaxChars,
+    );
+
   return (
     <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>
       <SurfaceHeader
@@ -674,18 +709,7 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
                   <strong>{`Git Worktrees (${worktrees().length})`}</strong>
                 </text>
                 <box flexDirection="row" gap={2} flexShrink={0}>
-                  <QuietAction keyHint="n" label="New Branch" color={c().accent} onPress={() => setNewBranchOpen("branch")} />
-                  <QuietAction keyHint="W" label="+ Worktree" color={ui.theme().semantic.success} onPress={() => setNewBranchOpen("worktree")} />
-                  <QuietAction
-                    keyHint="D"
-                    label="Remove"
-                    color={c().error}
-                    onPress={() => {
-                      const wt = worktrees()[selectedWtIdx()];
-                      if (wt) confirmRemoveWorktree(wt);
-                    }}
-                  />
-                  <QuietAction label="Esc" onPress={() => setWorktreeDrawerOpen(false)} />
+                  {renderWorktreeActions(false, true)}
                 </box>
               </box>
             }
@@ -698,27 +722,7 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
                 <QuietAction label="Esc" onPress={() => setWorktreeDrawerOpen(false)} />
               </box>
               <box flexDirection="row" columnGap={wtLayout().compactActionLabels ? 1 : 2} rowGap={0} flexWrap="wrap">
-                <QuietAction
-                  keyHint="n"
-                  label={wtLayout().compactActionLabels ? "Branch" : "New Branch"}
-                  color={c().accent}
-                  onPress={() => setNewBranchOpen("branch")}
-                />
-                <QuietAction
-                  keyHint="W"
-                  label={wtLayout().compactActionLabels ? "+WT" : "+ Worktree"}
-                  color={ui.theme().semantic.success}
-                  onPress={() => setNewBranchOpen("worktree")}
-                />
-                <QuietAction
-                  keyHint="D"
-                  label={wtLayout().compactActionLabels ? "Del" : "Remove"}
-                  color={c().error}
-                  onPress={() => {
-                    const wt = worktrees()[selectedWtIdx()];
-                    if (wt) confirmRemoveWorktree(wt);
-                  }}
-                />
+                {renderWorktreeActions(wtLayout().compactActionLabels, false)}
               </box>
             </box>
           </Show>
@@ -736,10 +740,7 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
                     onMouseDown={() => setSelectedWtIdx(idx())}
                   >
                     <text fg={wt.isMain ? c().text : c().accent} flexShrink={1} wrapMode="none">
-                      {truncateText(
-                        `${selectedWtIdx() === idx() ? `${ui.icons().cursor} ` : "  "}${wt.isMain ? ui.icons().localCheckout : ui.icons().worktree} ${wt.branch}${wt.isMain ? " (main)" : ""}`,
-                        wtLayout().branchMaxChars,
-                      )}
+                      {formatWorktreeBranchLabel(wt, selectedWtIdx() === idx())}
                     </text>
                     <text fg={c().textMuted} flexShrink={0} wrapMode="none">
                       {`${wt.head} · ${truncateText(wt.path, wtLayout().pathMaxChars)}`}
@@ -756,10 +757,7 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
                 >
                   <box flexDirection="row" justifyContent="space-between" gap={1} overflow="hidden">
                     <text fg={wt.isMain ? c().text : c().accent} flexShrink={1} wrapMode="none">
-                      {truncateText(
-                        `${selectedWtIdx() === idx() ? `${ui.icons().cursor} ` : "  "}${wt.isMain ? ui.icons().localCheckout : ui.icons().worktree} ${wt.branch}${wt.isMain ? " (main)" : ""}`,
-                        wtLayout().branchMaxChars,
-                      )}
+                      {formatWorktreeBranchLabel(wt, selectedWtIdx() === idx())}
                     </text>
                     <text fg={c().textMuted} flexShrink={0} wrapMode="none">
                       {wt.head}
@@ -830,7 +828,7 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
           width={layout().treeMode === "stacked" ? "100%" : layout().treeWidth}
           height={
             layout().treeMode === "stacked"
-              ? Math.min(Math.max(2, files().length), layout().stackedTreeMaxHeight)
+              ? Math.min(Math.max(1, files().length), layout().stackedTreeMaxHeight) + 1
               : "100%"
           }
           flexShrink={0}
@@ -847,8 +845,13 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
             <Show
               when={files().length > 0}
               fallback={
-                <box padding={1}>
-                  <text fg={c().textMuted}>
+                <box
+                  paddingTop={layout().treeMode === "stacked" ? 0 : 1}
+                  paddingBottom={layout().treeMode === "stacked" ? 0 : 1}
+                  paddingLeft={1}
+                  paddingRight={1}
+                >
+                  <text fg={c().textMuted} wrapMode="none">
                     {diffLoading()
                       ? "Loading diff…"
                       : ui.appState.diffScope() === "latest" && fullThreadDiffTurnCount() === null

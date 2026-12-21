@@ -350,9 +350,21 @@ export function ScheduledTasksSurface(props: {
           >
             {(task) => (
               <box flexDirection="column" padding={1} gap={1}>
-                <box flexDirection="row" justifyContent="space-between" gap={1} overflow="hidden">
+                <box
+                  flexDirection={splitLayout().detailWidth < 36 ? "column" : "row"}
+                  justifyContent="space-between"
+                  gap={splitLayout().detailWidth < 36 ? 0 : 1}
+                  overflow="hidden"
+                >
                   <text fg={c().text} flexShrink={1} wrapMode="none">
-                    <strong>{truncateText(task().title, Math.max(12, splitLayout().detailWidth - 28))}</strong>
+                    <strong>
+                      {truncateText(
+                        task().title,
+                        splitLayout().detailWidth < 36
+                          ? Math.max(12, splitLayout().detailWidth - 2)
+                          : Math.max(12, splitLayout().detailWidth - 28),
+                      )}
+                    </strong>
                   </text>
                   <box flexDirection="row" gap={splitLayout().detailWidth < 50 ? 1 : 2} flexShrink={0}>
                     <QuietAction

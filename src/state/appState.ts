@@ -335,6 +335,7 @@ export function createAppState(options?: CreateAppStateOptions) {
 
   // Single-pane layout & focus state
   const [sidebarVisible, setSidebarVisible] = createSignal(true);
+  const [singlePaneTerminalWidth, setSinglePaneTerminalWidth] = createSignal<number | null>(null);
   const [singleRightSurface, setSingleRightSurface] = createSignal<SurfaceKind | null>(null);
   const [rightPanelMaximized, setRightPanelMaximized] = createSignal(false);
   const [singleMainView, setSingleMainViewSignal] = createSignal<SurfaceKind>("thread");
@@ -878,6 +879,8 @@ export function createAppState(options?: CreateAppStateOptions) {
     setActiveDraft,
     sidebarVisible,
     setSidebarVisible,
+    singlePaneTerminalWidth,
+    setSinglePaneTerminalWidth,
     singleRightSurface,
     setSingleRightSurface,
     rightPanelMaximized,

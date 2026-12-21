@@ -321,9 +321,9 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
             {(iss) => (
               <box flexDirection="column" flexGrow={1}>
                 <box
-                  flexDirection="row"
+                  flexDirection={splitLayout().detailWidth < 36 ? "column" : "row"}
                   justifyContent="space-between"
-                  gap={1}
+                  gap={splitLayout().detailWidth < 36 ? 0 : 1}
                   paddingLeft={1}
                   paddingRight={1}
                   backgroundColor={c().surfaceRaised}
@@ -332,7 +332,14 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
                   overflow="hidden"
                 >
                   <text fg={c().text} flexShrink={1} wrapMode="none">
-                    <strong>{truncateText(`${iss().displayKey} · ${iss().title}`, Math.max(12, splitLayout().detailWidth - 28))}</strong>
+                    <strong>
+                      {truncateText(
+                        `${iss().displayKey} · ${iss().title}`,
+                        splitLayout().detailWidth < 36
+                          ? Math.max(12, splitLayout().detailWidth - 2)
+                          : Math.max(12, splitLayout().detailWidth - 28),
+                      )}
+                    </strong>
                   </text>
                   <box flexDirection="row" gap={splitLayout().detailWidth < 50 ? 1 : 2} flexShrink={0}>
                     <QuietAction

@@ -1,5 +1,5 @@
 import { useTerminalDimensions } from "@opentui/solid";
-import { Match, Show, Switch, createEffect, createMemo } from "solid-js";
+import { Match, Show, Switch, createEffect, createMemo, onCleanup } from "solid-js";
 import { QuietAction, ToastStack } from "../components/Primitives.tsx";
 import { useT3Ui } from "../context.tsx";
 import { computeSinglePaneLayout } from "../paneLayout.ts";
@@ -36,6 +36,14 @@ export function SinglePaneShell() {
       rightMaximized: rightMaximized(),
     }),
   );
+
+  // Share actual terminal width with SurfaceManager so F6 focus cycling skips an auto-hidden Sidebar
+  createEffect(() => {
+    ui.appState.setSinglePaneTerminalWidth(dims().width);
+  });
+  onCleanup(() => {
+    ui.appState.setSinglePaneTerminalWidth(null);
+  });
 
   // Never leave focus stranded on an unmounted region when maximized or when sidebar auto-hides
   createEffect(() => {

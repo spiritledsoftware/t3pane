@@ -164,7 +164,7 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
     const rows = byProvider();
     const maxValLen = Math.max(8, ...rows.map((r) => formatProviderSummary(r).length));
     return computeUsageBarWidth({
-      paneWidth: paneWidth(),
+      railInnerWidth: layout().railInnerWidth,
       labelWidth: layout().providerLabelWidth,
       valueWidth: maxValLen,
       maxBarWidth: 24,
@@ -180,7 +180,7 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
     const rows = activityRows();
     const maxValLen = Math.max(4, ...rows.map((d) => formatMetricValue(d).length));
     return computeUsageBarWidth({
-      paneWidth: paneWidth(),
+      railInnerWidth: layout().railInnerWidth,
       labelWidth: activityLabelWidth(),
       valueWidth: maxValLen,
       maxBarWidth: 26,
@@ -227,7 +227,7 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
   return (
     <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>
       <SurfaceHeader
-        title={`${ui.icons().usage} Usage`}
+        title={paneWidth() < 36 ? "Usage" : `${ui.icons().usage} Usage`}
         subtitle={
           layout().showHeaderSubtitle
             ? `${usageInput().sinceDay.slice(5)}→${usageInput().untilDay.slice(5)}`
@@ -240,8 +240,8 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
               compact={layout().compactHeaderTabs}
               items={[
                 { id: "cost" as const, label: "Cost", keyHint: "1" },
-                { id: "tokens" as const, label: "Tokens", keyHint: "2" },
-                { id: "limits" as const, label: "Limits", keyHint: "3" },
+                { id: "tokens" as const, label: layout().shortHeaderTabs ? "Tok" : "Tokens", keyHint: "2" },
+                { id: "limits" as const, label: layout().shortHeaderTabs ? "Lim" : "Limits", keyHint: "3" },
               ]}
               active={tab()}
               onSelect={(t) => setTab(t)}
@@ -437,7 +437,9 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
                         {truncateText(m.key, layout().modelNameMaxChars)}
                       </text>
                       <text fg={c().textMuted} flexShrink={0} wrapMode="none">
-                        {`${formatModelCost(m).padStart(8)}  ${formatUsageTokens(m.tokens).padStart(8)}  ${String(m.records).padStart(4)}t`}
+                        {layout().compactModelsRow
+                          ? `${formatModelCost(m)} ${formatUsageTokens(m.tokens)}`
+                          : `${formatModelCost(m).padStart(8)}  ${formatUsageTokens(m.tokens).padStart(8)}  ${String(m.records).padStart(4)}t`}
                       </text>
                     </box>
                   )}
@@ -468,7 +470,7 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
                           <strong>
                             {truncateText(
                               row.windowLabel ? `${row.label} · ${row.windowLabel}` : row.label,
-                              layout().modelNameMaxChars,
+                              layout().limitLabelMaxChars,
                             )}
                           </strong>
                         </text>

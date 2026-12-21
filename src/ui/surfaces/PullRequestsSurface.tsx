@@ -884,6 +884,7 @@ export function PullRequestsSurface(props: {
                   </box>
                   <box flexDirection="row" justifyContent="space-between" gap={1} overflow="hidden">
                     <TabStrip
+                      compact={splitLayout().detailWidth < 50}
                       items={[
                         { id: "summary" as const, label: "Info", keyHint: "1" },
                         { id: "timeline" as const, label: "Feed", keyHint: "2" },
@@ -898,7 +899,7 @@ export function PullRequestsSurface(props: {
                       active={detailTab()}
                       onSelect={(t) => setDetailTab(t)}
                     />
-                    <box flexDirection="row" gap={2} flexShrink={0}>
+                    <box flexDirection="row" gap={splitLayout().detailWidth < 50 ? 1 : 2} flexShrink={0}>
                       <QuietAction
                         keyHint="a"
                         label="Act"
@@ -908,7 +909,7 @@ export function PullRequestsSurface(props: {
                       <Show when={allowedVerdicts().length > 0}>
                         <QuietAction
                           keyHint="S"
-                          label="Review"
+                          label={splitLayout().detailWidth < 44 ? "Rev" : "Review"}
                           color={ui.theme().semantic.success}
                           onPress={() => setReviewSubmitOpen(true)}
                         />
@@ -1243,7 +1244,7 @@ export function PullRequestsSurface(props: {
                             >
                               <text fg={c().accent} wrapMode="none" flexShrink={1}>
                                 <strong>
-                                  {`${ui.fileIcon(file().path)} ${diffFileIdx() + 1}/${parsedFiles().length}: ${truncateText(file().path, 34)}`.trim()}
+                                  {`${ui.fileIcon(file().path)} ${diffFileIdx() + 1}/${parsedFiles().length}: ${truncateText(file().path, Math.max(12, splitLayout().detailWidth - 22))}`.trim()}
                                 </strong>
                               </text>
                               <box flexDirection="row" gap={1} flexShrink={0}>

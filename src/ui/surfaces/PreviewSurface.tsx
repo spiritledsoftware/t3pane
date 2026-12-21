@@ -5,6 +5,7 @@ import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "so
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TextInput, ToastStack } from "../components/Primitives.tsx";
+import { usePaneWidth } from "../paneWidth.tsx";
 
 /**
  * Preview & Media surface:
@@ -14,8 +15,12 @@ import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TextInput, ToastSta
  */
 export function PreviewSurface(props: { readonly focused?: boolean; readonly standalone?: boolean }) {
   const ui = useT3Ui();
+  const paneWidth = usePaneWidth();
   const c = () => ui.theme().colors;
   const isFocused = () => props.standalone || props.focused === true;
+  const imageWidth = () => Math.max(12, Math.min(64, paneWidth() - 6));
+  const imageHeight = () => Math.max(8, Math.min(22, Math.round(imageWidth() * 0.35)));
+  const rowTextBudget = () => Math.max(12, paneWidth() - 16);
 
   const [selectedUrlIdx, setSelectedUrlIdx] = createSignal(0);
   const [selectedImagePath, setSelectedImagePath] = createSignal<string | null>(null);
@@ -192,8 +197,12 @@ export function PreviewSurface(props: { readonly focused?: boolean; readonly sta
   return (
     <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>
       <SurfaceHeader
-        title={`${ui.icons().preview} Preview & Media`}
-        subtitle={`${sessions().length} preview(s) · ${viewedImages().length} image(s)`}
+        title={paneWidth() < 36 ? `${ui.icons().preview} Preview` : `${ui.icons().preview} Preview & Media`}
+        subtitle={
+          paneWidth() < 46
+            ? undefined
+            : `${sessions().length} preview(s) · ${viewedImages().length} image(s)`
+        }
         active={isFocused()}
         right={
           <text fg={c().textMuted} onMouseDown={() => void ui.dispatchCommand("rightPanel.close")}>
@@ -272,17 +281,17 @@ export function PreviewSurface(props: { readonly focused?: boolean; readonly sta
                       if (info().url) ui.openExternalUrl(info().url);
                     }}
                   >
-                    <box flexDirection="row" justifyContent="space-between" width="100%">
-                      <box flexDirection="column">
-                        <text fg={c().text}>
-                          <strong>{`${ui.icons().preview} ${truncateText(info().title || info().url || sess.tabId, 50)}`}</strong>
+                    <box flexDirection="row" justifyContent="space-between" gap={1} width="100%" overflow="hidden">
+                      <box flexDirection="column" flexShrink={1} overflow="hidden">
+                        <text fg={c().text} wrapMode="none">
+                          <strong>{`${ui.icons().preview} ${truncateText(info().title || info().url || sess.tabId, rowTextBudget())}`}</strong>
                         </text>
                         <Show
                           when={info().url}
-                          fallback={<text fg={c().textMuted}>{`(${sess.navStatus._tag})`}</text>}
+                          fallback={<text fg={c().textMuted} wrapMode="none">{`(${sess.navStatus._tag})`}</text>}
                         >
-                          <text fg={ui.theme().semantic.info}>
-                            <a href={info().url}>{info().url}</a>
+                          <text fg={ui.theme().semantic.info} wrapMode="none">
+                            <a href={info().url}>{truncateText(info().url, rowTextBudget())}</a>
                           </text>
                         </Show>
                       </box>
@@ -307,14 +316,16 @@ export function PreviewSurface(props: { readonly focused?: boolean; readonly sta
                 </text>
               }
             >
-              <box flexDirection="row" gap={2}>
+              <box flexDirection="row" columnGap={2} rowGap={0} flexWrap="wrap">
                 <For each={viewedImages()}>
                   {(imgPath) => (
                     <text
                       fg={activeImg() === imgPath ? c().accent : c().textMuted}
+                      flexShrink={0}
+                      wrapMode="none"
                       onMouseDown={() => setSelectedImagePath(imgPath)}
                     >
-                      {`${ui.fileIcon(imgPath)} ${truncateText(imgPath.split("/").pop() ?? imgPath, 22)}`}
+                      {`${ui.fileIcon(imgPath)} ${truncateText(imgPath.split("/").pop() ?? imgPath, Math.min(22, Math.max(10, paneWidth() - 8)))}`}
                     </text>
                   )}
                 </For>
@@ -322,10 +333,10 @@ export function PreviewSurface(props: { readonly focused?: boolean; readonly sta
               <Show when={activeImg()}>
                 {(imgPath) => (
                   <RailBlock railColor={c().border}>
-                    <text fg={c().textMuted}>
-                      <a href={`file://${imgPath()}`}>{imgPath()}</a>
+                    <text fg={c().textMuted} wrapMode="none">
+                      <a href={`file://${imgPath()}`}>{truncateText(imgPath(), Math.max(12, paneWidth() - 6))}</a>
                     </text>
-                    <image source={imgPath()} width={64} height={22} />
+                    <image source={imgPath()} width={imageWidth()} height={imageHeight()} />
                   </RailBlock>
                 )}
               </Show>

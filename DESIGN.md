@@ -201,12 +201,13 @@ Rather than imposing a fixed visual skin or mimicking a web app inside a termina
 
 - **Dual Workspace Topologies:**
   - **Native Split Mode (`rex`, `tern`, `tmux`, `zellij`, `herdr`, `herdr-app`):** Materializes `[Sidebar | Active Thread]` as separate native panes on launch; secondary surfaces (`Diffs`, `Files`, `PRs`, `Issues`, `Terminal`, `Preview`, `Usage`, `Workflows`, `Settings`, `Connections`, extra threads, subagents) open on demand in dedicated native panes without inner pane borders.
-  - **Single-Pane Mode (`--single` / plain terminal):** 3-column horizontal shell `[Sidebar (24ch < 90 cols, 30ch >= 90 cols) | Main View (flexGrow: 1) | Right Split Panel (max(42ch, floor(width * 0.42)))]`, with the Thread Info (`DetailsSurface`) opening on demand as a top-right floating popover (`38ch`, `zIndex: 75`) above the main thread view rather than a docked side rail.
+  - **Single-Pane Mode (`--single` / plain terminal):** 3-column horizontal shell `[Sidebar (24ch < 90 cols, 30ch >= 90 cols) | Main View (flexGrow: 1) | Right Split Panel (min(max(42ch, floor(width * 0.42)), floor(width * 0.50)))]`, with the Thread Info (`DetailsSurface`) opening on demand as a top-right floating popover (`38ch`, `zIndex: 75`) above the main thread view rather than a docked side rail. When a right split panel opens on narrow viewports, the Sidebar automatically shrinks (`24ch`) or hides so the center Surface preserves at least `28ch` (and `F6` focus cycling skips the auto-hidden Sidebar).
 - **Responsive Horizontal Thresholds (columns):**
   - `< 58` cols: Statusline hides branch/worktree badge.
   - `< 60` cols: Transcript horizontal padding tightens from `2ch` to `1ch`.
   - `< 66` cols: Statusline hides reasoning effort badge.
-  - `< 70` cols: Statusline truncates model label from `22ch` to `14ch`; `KeyHintsBar` auto-hides in compact native split panes.
+  - `< 68` cols (pane width): Two-column secondary surfaces (`Diffs`, `Pull Requests`, `Issues`, `Scheduled Tasks`, `Workflows`) stack list above detail, `Files` degrades to a single-column list/preview toggle (`Tab`), and `Usage` stacks KPI cards vertically.
+  - `< 70` cols: Statusline truncates model label from `22ch` to `14ch`; `KeyHintsBar` auto-hides in compact native split panes (and drops trailing hints at item boundaries in narrow panes via `fitKeyHints`).
   - `< 84` cols: Statusline hides permission/interaction-mode badge.
   - `< 90` cols: Sidebar narrows from `30ch` to `24ch`; Telescope fuzzy pickers collapse from 2-column list + live preview to 1-column list.
   - `>= 96` cols: Multi-environment badge appears in statusline when multiple servers are connected.
@@ -247,7 +248,7 @@ A razor-thin 1-row pane header that identifies the surface and steps aside in ti
 
 ### TabStrip
 A quiet typographic tab bar with zero `[Bracket]` wrappers.
-- **Shape & Padding:** Horizontal row (`gap: 2ch`), borderless, clickable per item.
+- **Shape & Padding:** Horizontal row (`gap: 2ch`, or `gap: 1ch` when `compact={true}` on narrow panes), borderless, clickable per item.
 - **Color Roles:** Active tab renders bold in `terminal-accent` with accented `keyHint:`; inactive tabs render regular weight in `terminal-muted` with `terminal-border` key hints.
 - **States:** Default, active (bold + accent), mouse click or single-key `keyHint` activation.
 

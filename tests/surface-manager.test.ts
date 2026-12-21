@@ -619,4 +619,29 @@ describe("SurfaceManager single-pane maximize and focus consistency", () => {
       right: 1,
     });
   });
+
+  test("focusNextSurface skips auto-hidden Sidebar at narrow widths (F6 / Shift+F6)", async () => {
+    const { sm, appState } = createSinglePaneManager();
+    appState.setSidebarVisible(true);
+    await sm.openSurface("diff");
+    expect(appState.focusedRegion()).toBe("right");
+
+    // At 80 cols with Diffs open, Sidebar is auto-hidden even though sidebarVisible() is true
+    appState.setSinglePaneTerminalWidth(80);
+    await sm.focusNextSurface(1);
+    expect(appState.focusedRegion()).toBe("main");
+    await sm.focusNextSurface(1);
+    expect(appState.focusedRegion()).toBe("right");
+    await sm.focusNextSurface(-1);
+    expect(appState.focusedRegion()).toBe("main");
+
+    // At 130 cols with Diffs open, Sidebar is visible and included in the focus cycle
+    appState.setSinglePaneTerminalWidth(130);
+    await sm.focusNextSurface(-1);
+    expect(appState.focusedRegion()).toBe("sidebar");
+    await sm.focusNextSurface(1);
+    expect(appState.focusedRegion()).toBe("main");
+    await sm.focusNextSurface(1);
+    expect(appState.focusedRegion()).toBe("right");
+  });
 });

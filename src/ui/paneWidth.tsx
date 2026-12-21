@@ -18,12 +18,10 @@ export function PaneWidthProvider(props: {
  * Returns the actual rendered inner width (in columns) of the enclosing pane/Surface.
  * Falls back to full terminal width when mounted standalone (e.g. Native Pane mode).
  */
-export function usePaneWidth(override?: Accessor<number | undefined>): Accessor<number> {
+export function usePaneWidth(): Accessor<number> {
   const ctx = useContext(PaneWidthContext);
   const fallbackDims = ctx ? null : useTerminalDimensions();
   return () => {
-    const explicit = override?.();
-    if (explicit !== undefined) return Math.max(1, explicit);
     if (ctx) return Math.max(1, ctx());
     return Math.max(1, fallbackDims!().width);
   };
