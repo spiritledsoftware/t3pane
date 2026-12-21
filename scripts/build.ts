@@ -59,7 +59,7 @@ function createOpenTuiPlatformStubPlugin(target?: string): Bun.BunPlugin {
 }
 
 if (isCompile) {
-  const target = getFlag("--target") as Bun.Build.Target | undefined;
+  const target = getFlag("--target") as Bun.Build.CompileTarget | undefined;
   const outfile = path.resolve(ROOT, getFlag("--outfile") ?? "dist/t3pane");
   fs.mkdirSync(path.dirname(outfile), { recursive: true });
 
