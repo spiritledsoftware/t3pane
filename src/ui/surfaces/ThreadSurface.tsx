@@ -2032,6 +2032,7 @@ export function ThreadSurface(props: {
 
   const isModeBadgeFocused = () => {
     if (!props.standalone) return isFocused();
+    if (!ui.surfaceManager.isNativeSplitMode) return true;
     const focusedId = ui.appState.focusedSurfaceId();
     return focusedId === null || focusedId === ui.surface.id;
   };

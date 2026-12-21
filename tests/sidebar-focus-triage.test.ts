@@ -20,6 +20,7 @@ import { resolveThreadModePill } from "../src/ui/thread/threadInputRouting.ts";
 import { getIcons } from "../src/ui/theme/icons.ts";
 import { SinglePaneShell } from "../src/ui/surfaces/SinglePaneShell.tsx";
 import { ThreadSurface } from "../src/ui/surfaces/ThreadSurface.tsx";
+import type { MuxProvider } from "../src/mux/types.ts";
 import { createVirtualTtyHarness, makeKeyEvent } from "./helpers/liveTuiHarness.ts";
 import {
   createStubRuntime,
@@ -607,7 +608,25 @@ describe("issue #87: live TUI integration checks", () => {
       ],
     });
 
-    const h = await createVirtualTtyHarness({ runtime });
+    const nativeSplitMux: MuxProvider = {
+      name: "tmux",
+      capabilities: {
+        nativeSplits: true,
+        nativeFloats: false,
+        focusById: true,
+        focusDirection: true,
+        nativeShell: false,
+      },
+      findCurrentPane: async () => "pane-main",
+      openSplit: async () => "pane-split",
+      openFloat: async () => "pane-float",
+      openShell: async () => "pane-shell",
+      focusPane: async () => {},
+      closePane: async () => {},
+      listPanes: async () => [],
+    };
+
+    const h = await createVirtualTtyHarness({ runtime, mux: nativeSplitMux });
     try {
       const threadPane = await h.mountWithUi({
         id: "main-thread",
