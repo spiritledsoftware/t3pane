@@ -536,6 +536,8 @@ export function Divider(props: { readonly label?: string }) {
  * Theme-aware single-line text input wrapping OpenTUI's raw `<input>`.
  * Automatically binds all 5 color props to the active theme so focused and
  * placeholder states never fall back to OpenTUI's dark-only defaults in light mode.
+ * `focusedTextColor` and `focusedBackgroundColor` cascade from caller-provided
+ * `textColor` / `backgroundColor` overrides before falling back to theme defaults.
  */
 export function TextInput(props: InputProps) {
   const ui = useT3Ui();
@@ -548,13 +550,16 @@ export function TextInput(props: InputProps) {
     "placeholderColor",
   ]);
 
+  const textColor = () => colors.textColor ?? c().text;
+  const backgroundColor = () => colors.backgroundColor ?? c().surfaceRaised;
+
   return (
     <input
       {...rest}
-      textColor={colors.textColor ?? c().text}
-      focusedTextColor={colors.focusedTextColor ?? c().text}
-      backgroundColor={colors.backgroundColor ?? c().surfaceRaised}
-      focusedBackgroundColor={colors.focusedBackgroundColor ?? c().surfaceRaised}
+      textColor={textColor()}
+      focusedTextColor={colors.focusedTextColor ?? textColor()}
+      backgroundColor={backgroundColor()}
+      focusedBackgroundColor={colors.focusedBackgroundColor ?? backgroundColor()}
       placeholderColor={colors.placeholderColor ?? c().placeholder}
     />
   );
