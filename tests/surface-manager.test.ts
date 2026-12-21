@@ -644,4 +644,70 @@ describe("SurfaceManager single-pane maximize and focus consistency", () => {
     await sm.focusNextSurface(1);
     expect(appState.focusedRegion()).toBe("right");
   });
+
+  test("closeActiveSecondarySurface closes open Details popover, right panel, or secondary view from Command Palette in single-pane mode", async () => {
+    const { sm, appState } = createSinglePaneManager();
+
+    // 1. Open right panel + Command Palette -> closes overlay and right panel
+    await sm.openSurface("diff");
+    expect(appState.singleRightSurface()).toBe("diff");
+    await sm.openOverlay({ kind: "command-palette" });
+    expect(appState.overlay().kind).toBe("command-palette");
+
+    await sm.closeActiveSecondarySurface("single");
+    expect(appState.overlay().kind).toBe("none");
+    expect(appState.singleRightSurface()).toBeNull();
+    expect(appState.focusedRegion()).toBe("main");
+
+    // 2. Open in-pane Details popover + Command Palette -> closes overlay and Details popover
+    await sm.openSurface("details");
+    expect(appState.detailsPanel()).toEqual({ kind: "popover", surfaceId: "main" });
+    await sm.openOverlay({ kind: "command-palette" });
+
+    await sm.closeActiveSecondarySurface("single");
+    expect(appState.overlay().kind).toBe("none");
+    expect(appState.detailsPanel()).toEqual({ kind: "closed" });
+
+    // 3. Open secondary main view (PRs) + Command Palette -> closes overlay and returns to thread
+    await sm.openSurface("pull-requests");
+    expect(appState.singleMainView()).toBe("pull-requests");
+    await sm.openOverlay({ kind: "command-palette" });
+
+    await sm.closeActiveSecondarySurface("single");
+    expect(appState.overlay().kind).toBe("none");
+    expect(appState.singleMainView()).toBe("thread");
+  });
+
+  test("closeActiveSecondarySurface from Command Palette closes the active secondary pane in native split mode", async () => {
+    const { sm, mux, appState } = createNativeManager({ name: "rex", nativeFloats: true });
+    await sm.materializeInitialSplit(mux.originPaneId);
+
+    // Open a secondary Diff pane (now focused)
+    const diff = await sm.openSurface("diff");
+    expect(diff).not.toBeNull();
+    expect(appState.focusedSurfaceId()).toBe(diff!.id);
+    expect(sm.listSurfaces().some((s) => s.id === diff!.id)).toBe(true);
+
+    // Open Command Palette floating overlay (focus shifts to "overlay")
+    await sm.openOverlay({ kind: "command-palette" });
+    expect(appState.focusedSurfaceId()).toBe("overlay");
+    expect(sm.listSurfaces().some((s) => s.id === "overlay")).toBe(true);
+
+    // Execute Close Active Secondary Pane from the Command Palette overlay
+    await sm.closeActiveSecondarySurface("overlay");
+    expect(appState.overlay().kind).toBe("none");
+    expect(sm.listSurfaces().some((s) => s.id === "overlay")).toBe(false);
+    expect(sm.listSurfaces().some((s) => s.id === diff!.id)).toBe(false);
+    expect(mux.livePanes.has(diff!.paneId!)).toBe(false);
+    expect(appState.focusedSurfaceId()).toBe("main-thread");
+
+    // Also works when Command Palette was opened from main-thread while a secondary pane is open
+    const files = await sm.openSurface("files");
+    expect(files).not.toBeNull();
+    appState.setFocusedSurfaceId("main-thread");
+    await sm.openOverlay({ kind: "command-palette" });
+    await sm.closeActiveSecondarySurface("overlay");
+    expect(sm.listSurfaces().some((s) => s.id === files!.id)).toBe(false);
+    expect(appState.focusedSurfaceId()).toBe("main-thread");
+  });
 });
