@@ -2,13 +2,18 @@ import { describe, expect, test } from "bun:test";
 import {
   computeDiffPaneLayout,
   computeFilesPaneLayout,
+  computeJumpToLatestBottomOffset,
   computeSinglePaneFocusRegions,
   computeSinglePaneLayout,
+  computeThreadHeaderLayout,
+  computeThreadStatuslineLayout,
   computeTwoColumnLayout,
   computeUsageBarWidth,
   computeUsagePaneLayout,
   computeUsageRailInnerWidth,
+  computeWhichKeyAnchor,
   computeWorktreeDrawerLayout,
+  displayWidth,
   fitKeyHints,
 } from "../src/ui/paneLayout.ts";
 
@@ -371,5 +376,294 @@ describe("fitKeyHints", () => {
     // Very narrow 24-col pane: still returns at least the first hint if it fits
     const fitted24 = fitKeyHints(hints, 24);
     expect(fitted24.map((h) => h.key)).toEqual(["j/k", "[/]"]);
+  });
+});
+
+describe("computeThreadHeaderLayout", () => {
+  const longTitle =
+    "Implement comprehensive streaming markdown diff viewer with virtualized worktree branch switching and keyboard navigation";
+
+  test("preserves >= 1-cell gap before right actions and keeps Info visible at 80-col Native Pane widths", () => {
+    for (const width of [56, 80, 100, 130]) {
+      const layout = computeThreadHeaderLayout({
+        paneWidth: width,
+        projectTitle: "spiritledsoftware/t3pane",
+        threadTitle: longTitle,
+        statusIcon: "●",
+        diffLabel: "± Diff",
+        filesLabel: "▤ Files",
+        termLabel: "$ Term",
+        infoLabel: "ℹ Info",
+      });
+
+      expect(layout.totalUsedWidth).toBeLessThanOrEqual(width);
+      expect(displayWidth(layout.titleText)).toBeLessThanOrEqual(layout.titleMaxWidth);
+      expect(layout.titleText.endsWith("…")).toBe(true);
+
+      if (layout.showActions) {
+        // outer padding (2) + leftWidth + >= 1-cell gap + rightWidth <= paneWidth
+        expect(2 + layout.leftWidth + 1 + layout.rightWidth).toBeLessThanOrEqual(width);
+      }
+    }
+
+    // 56 cols (80-col single-pane with 24-col sidebar): hides project & actions, maximizes title space
+    const w56 = computeThreadHeaderLayout({
+      paneWidth: 56,
+      projectTitle: "t3pane",
+      threadTitle: longTitle,
+      statusIcon: "●",
+      diffLabel: "± Diff",
+      filesLabel: "▤ Files",
+      termLabel: "$ Term",
+      infoLabel: "ℹ Info",
+    });
+    expect(w56.showProject).toBe(false);
+    expect(w56.showActions).toBe(false);
+    expect(w56.showInfoAction).toBe(false);
+    expect(w56.titleMaxWidth).toBe(52);
+
+    // 80 cols (standard Native Pane): shows Diff, Files, Term, AND Info with compact gap=1
+    const w80 = computeThreadHeaderLayout({
+      paneWidth: 80,
+      projectTitle: "spiritledsoftware",
+      threadTitle: longTitle,
+      statusIcon: "●",
+      diffLabel: "± Diff",
+      filesLabel: "▤ Files",
+      termLabel: "$ Term",
+      infoLabel: "ℹ Info",
+    });
+    expect(w80.showProject).toBe(true);
+    expect(w80.showActions).toBe(true);
+    expect(w80.showInfoAction).toBe(true);
+    expect(w80.actionsGap).toBe(1);
+    expect(w80.titleMaxWidth).toBeGreaterThanOrEqual(30);
+    expect(2 + w80.leftWidth + 1 + w80.rightWidth).toBeLessThanOrEqual(80);
+
+    // 100 cols (130-col single-pane with 30-col sidebar) & 130 cols: full gap=2 and Info visible
+    for (const width of [100, 130]) {
+      const layout = computeThreadHeaderLayout({
+        paneWidth: width,
+        projectTitle: "spiritledsoftware",
+        threadTitle: longTitle,
+        statusIcon: "●",
+        diffLabel: "± Diff",
+        filesLabel: "▤ Files",
+        termLabel: "$ Term",
+        infoLabel: "ℹ Info",
+      });
+      expect(layout.showActions).toBe(true);
+      expect(layout.showInfoAction).toBe(true);
+      expect(layout.actionsGap).toBe(2);
+      expect(2 + layout.leftWidth + 1 + layout.rightWidth).toBeLessThanOrEqual(width);
+    }
+  });
+});
+
+describe("computeThreadStatuslineLayout", () => {
+  const fullNormalInput = (paneWidth: number) => ({
+    paneWidth,
+    modeLabel: " NORMAL ",
+    branchPrefix: "⎇ ",
+    branchName: "85-thread-header-statusline-overlays",
+    envIcon: "◉",
+    envLabel: "remote-prod-cluster",
+    modelIcon: "◈",
+    modelLabel: "claude-sonnet-4-5-20250929",
+    effortText: "⚡ medium",
+    permissionText: "full-access",
+    diffDeltaText: "+128 -42",
+    contextMeterFullText: "▓▓▓░░ 62%",
+    contextMeterCompactText: "62%",
+    blockPositionText: "[22/22]",
+    stashText: "☰1",
+    queueText: "◷1",
+    checkpointText: "↺4",
+    stopIndicatorText: null,
+    fullHelpHintText: "Space leader · ?",
+    compactHelpHintText: "? help",
+  });
+
+  test("never overflows or collides left/right segments at 56, 80, 100, and 130 cols in INSERT and NORMAL modes", () => {
+    for (const width of [56, 80, 100, 130]) {
+      for (const mode of [" INSERT ", " NORMAL "] as const) {
+        const input = {
+          ...fullNormalInput(width),
+          modeLabel: mode,
+          blockPositionText: mode === " NORMAL " ? "[22/22]" : null,
+        };
+        const layout = computeThreadStatuslineLayout(input);
+
+        expect(layout.totalUsedWidth).toBeLessThanOrEqual(width);
+        // Guaranteed >= 1-cell center gap + 1-cell right outer padding whenever right side is non-empty
+        if (layout.rightWidth > 0) {
+          expect(layout.leftWidth + 1 + layout.rightWidth + 1).toBeLessThanOrEqual(width);
+        }
+        // Model stays visible across all standard widths
+        expect(layout.showModel).toBe(true);
+        // NORMAL-mode block position stays visible from 56 cols upward without collision
+        if (mode === " NORMAL ") {
+          expect(layout.showBlockPosition).toBe(true);
+        }
+      }
+    }
+
+    // At 100 cols (130x38 with 30-col sidebar) in standard NORMAL mode: full-access fits completely intact
+    const w100Standard = computeThreadStatuslineLayout({
+      ...fullNormalInput(100),
+      stashText: null,
+      queueText: null,
+    });
+    expect(w100Standard.totalUsedWidth).toBeLessThanOrEqual(100);
+    expect(w100Standard.showBlockPosition).toBe(true);
+    expect(w100Standard.showPermission).toBe(true);
+    expect(w100Standard.contextMeterMode).not.toBe("hidden");
+
+    // At 100 cols when stash + queue are ALSO active: cleanly drops lower-priority badges instead of clipping
+    const w100Loaded = computeThreadStatuslineLayout(fullNormalInput(100));
+    expect(w100Loaded.totalUsedWidth).toBeLessThanOrEqual(100);
+    expect(w100Loaded.showBlockPosition).toBe(true);
+    expect(w100Loaded.showStash).toBe(true);
+    expect(w100Loaded.showQueue).toBe(true);
+
+    // At 130 cols (full Native Pane): full leader hint and all rich badges fit
+    const w130 = computeThreadStatuslineLayout(fullNormalInput(130));
+    expect(w130.totalUsedWidth).toBeLessThanOrEqual(130);
+    expect(w130.showPermission).toBe(true);
+    expect(w130.showCheckpoints).toBe(true);
+    expect(w130.helpHintMode).toBe("full");
+    expect(w130.helpHintText).toBe("Space leader · ?");
+  });
+
+  test("preserves gap between NORMAL pill and ? help even on ultra-narrow panes", () => {
+    const narrow = computeThreadStatuslineLayout({
+      ...fullNormalInput(18),
+      stashText: null,
+      queueText: null,
+    });
+    expect(narrow.totalUsedWidth).toBeLessThanOrEqual(18);
+    expect(narrow.leftWidth + 1 + narrow.rightWidth + 1).toBeLessThanOrEqual(18);
+    expect(narrow.helpHintMode).toBe("compact");
+    expect(narrow.helpHintText).toBe("? help");
+  });
+});
+
+describe("computeJumpToLatestBottomOffset", () => {
+  test("keeps base bottom=1 when no toasts overlap and lifts cleanly above active toasts", () => {
+    expect(
+      computeJumpToLatestBottomOffset({
+        toastCount: 0,
+        composerLines: 1,
+        isLinkedReadOnly: false,
+        viewportHeight: 24,
+      }),
+    ).toBe(1);
+
+    // Right split open in SinglePaneShell: ToastStack is over the right split, not ThreadSurface
+    expect(
+      computeJumpToLatestBottomOffset({
+        toastCount: 2,
+        composerLines: 1,
+        isLinkedReadOnly: false,
+        viewportHeight: 38,
+        toastOverlapsThread: false,
+      }),
+    ).toBe(1);
+
+    // 1 toast (viewport rows 2..4), 1-line composer (dock height 3): lifts to bottom=3 -> viewport rows 6..8 (1-row gap at row 5)
+    const oneToast = computeJumpToLatestBottomOffset({
+      toastCount: 1,
+      composerLines: 1,
+      isLinkedReadOnly: false,
+      viewportHeight: 24,
+    });
+    expect(oneToast).toBe(3);
+
+    // 2 toasts (viewport rows 2..7), 1-line composer (dock height 3): lifts to bottom=6 -> viewport rows 9..11 (1-row gap at row 8)
+    const twoToasts = computeJumpToLatestBottomOffset({
+      toastCount: 2,
+      composerLines: 1,
+      isLinkedReadOnly: false,
+      viewportHeight: 24,
+    });
+    expect(twoToasts).toBe(6);
+
+    // Tall 6-line composer (dock height 8) already places transcript above a single toast (rows 2..4)
+    expect(
+      computeJumpToLatestBottomOffset({
+        toastCount: 1,
+        composerLines: 6,
+        isLinkedReadOnly: false,
+        viewportHeight: 38,
+      }),
+    ).toBe(1);
+  });
+});
+
+describe("computeWhichKeyAnchor", () => {
+  test("anchors inside main pane clear of Sidebar dividers and Thread scrollbar in single-pane layouts", () => {
+    // 130x38 with 30-col Sidebar
+    const layout130 = computeSinglePaneLayout({
+      terminalWidth: 130,
+      sidebarRequested: true,
+      hasRightPanel: false,
+      rightMaximized: false,
+    });
+    const anchor130 = computeWhichKeyAnchor({
+      containerWidth: 130,
+      layout: layout130,
+      focusedRegion: "main",
+    });
+    expect(anchor130.left).toBe(31); // 1 cell right of 30-col Sidebar divider
+    expect(anchor130.right).toBe(2); // 1 cell left of rightmost scrollbar column
+    expect(anchor130.bottom).toBe(1);
+    expect(anchor130.width).toBe(97);
+
+    // 80x24 with 24-col Sidebar
+    const layout80 = computeSinglePaneLayout({
+      terminalWidth: 80,
+      sidebarRequested: true,
+      hasRightPanel: false,
+      rightMaximized: false,
+    });
+    const anchor80 = computeWhichKeyAnchor({
+      containerWidth: 80,
+      layout: layout80,
+      focusedRegion: "main",
+    });
+    expect(anchor80.left).toBe(25);
+    expect(anchor80.right).toBe(2);
+    expect(anchor80.width).toBe(53);
+
+    // Standalone Native Pane (80 cols)
+    const standalone80 = computeWhichKeyAnchor({ containerWidth: 80 });
+    expect(standalone80.left).toBe(1);
+    expect(standalone80.right).toBe(2);
+    expect(standalone80.width).toBe(77);
+
+    // 130x38 with 3-pane split (Sidebar 30, Main 46, Right 54)
+    const split130 = computeSinglePaneLayout({
+      terminalWidth: 130,
+      sidebarRequested: true,
+      hasRightPanel: true,
+      rightMaximized: false,
+    });
+    const mainSplit = computeWhichKeyAnchor({
+      containerWidth: 130,
+      layout: split130,
+      focusedRegion: "main",
+    });
+    expect(mainSplit.left).toBe(31);
+    expect(mainSplit.right).toBe(56);
+    expect(mainSplit.width).toBe(43);
+
+    const rightSplit = computeWhichKeyAnchor({
+      containerWidth: 130,
+      layout: split130,
+      focusedRegion: "right",
+    });
+    expect(rightSplit.left).toBe(78);
+    expect(rightSplit.right).toBe(2);
+    expect(rightSplit.width).toBe(50);
   });
 });

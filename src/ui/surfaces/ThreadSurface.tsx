@@ -28,6 +28,11 @@ import { AsyncResult } from "effect/reactivity";
 import path from "node:path";
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
+import {
+  computeJumpToLatestBottomOffset,
+  computeThreadHeaderLayout,
+  computeThreadStatuslineLayout,
+} from "../paneLayout.ts";
 import { usePaneWidth } from "../paneWidth.tsx";
 import {
   formatDuration,
@@ -2132,6 +2137,95 @@ export function ThreadSurface(props: {
 
   const headerVisible = () => !(ui.compactChrome() && dims().height < 12);
 
+  const headerLayout = createMemo(() => {
+    const icons = ui.icons();
+    const badge = statusBadge();
+    return computeThreadHeaderLayout({
+      paneWidth: paneWidth(),
+      projectTitle: headerProjectTitle(),
+      threadTitle: headerThreadTitle(),
+      statusIcon: badge ? badge.icon : null,
+      diffLabel: `${icons.diff} Diff`,
+      filesLabel: `${icons.files} Files`,
+      termLabel: `${icons.terminal} Term`,
+      infoLabel: `${icons.info} Info`,
+    });
+  });
+
+  const jumpPillBottom = createMemo(() =>
+    computeJumpToLatestBottomOffset({
+      toastCount: ui.appState.toasts().length,
+      composerLines: composerLines(),
+      isLinkedReadOnly: isLinkedReadOnly(),
+      viewportHeight: dims().height,
+      toastOverlapsThread: props.standalone || ui.appState.singleRightSurface() === null,
+    }),
+  );
+
+  const statuslineLayout = createMemo(() => {
+    const icons = ui.icons();
+    const branch = branchBadge();
+    const isDraftOrEmpty = scopedShell() === null;
+    const delta = workingTreeDelta();
+    const meter = contextMeter();
+    const stop = stopIndicator();
+    const leaderDisplay =
+      ui.appState.tuiSettings().leaderKey === "space"
+        ? "Space"
+        : formatLeaderDisplay(ui.appState.tuiSettings().leaderKey);
+
+    return computeThreadStatuslineLayout({
+      paneWidth: paneWidth(),
+      modeLabel: modePillLabel(),
+      branchPrefix: isDraftOrEmpty
+        ? branch
+          ? `${workspaceBadgeIcon()} ${effectiveWorkspaceMode()}:`
+          : null
+        : `${workspaceBadgeIcon()} `,
+      branchName: branch,
+      branchFallback:
+        isDraftOrEmpty && !branch ? `${workspaceBadgeIcon()} ${effectiveWorkspaceMode()}` : null,
+      envIcon: ui.environmentIds().length > 1 && envLabel() ? icons.server : null,
+      envLabel: ui.environmentIds().length > 1 && envLabel() ? envLabel() : null,
+      modelIcon: icons.model,
+      modelLabel: activeModelLabel(),
+      effortText: activeEffortLabel() ? `${icons.effort} ${activeEffortLabel()}` : null,
+      permissionText:
+        effectiveInteractionMode() === "plan"
+          ? `${icons.plan} plan`
+          : effectiveRuntimeMode(),
+      diffDeltaText: delta ? `+${delta.insertions} -${delta.deletions}` : null,
+      contextMeterFullText: meter
+        ? meter.bar
+          ? `${meter.bar} ${meter.label}`
+          : meter.label
+        : null,
+      contextMeterCompactText: meter ? meter.label : null,
+      blockPositionText:
+        !composerFocused() && timelineBlocks().length > 0
+          ? `[${blockCursor() + 1}/${timelineBlocks().length}]`
+          : null,
+      stashText:
+        ui.appState.stashes().length > 0
+          ? `${icons.stash}${ui.appState.stashes().length}`
+          : null,
+      queueText:
+        (queueWorkflow()?.queuedRuns.length ?? 0) > 0
+          ? `${icons.queued}${queueWorkflow()!.queuedRuns.length}`
+          : null,
+      checkpointText:
+        checkpoints().length > 0 ? `${icons.checkpoint}${checkpoints().length}` : null,
+      stopIndicatorText:
+        stop.state === "idle"
+          ? null
+          : stop.state === "running"
+            ? `⠋ ${elapsedLabel()}`
+            : `${stop.state === "unresponsive" ? icons.error : icons.warning} ${stop.label}`,
+      fullHelpHintText: `${leaderDisplay} leader · ?`,
+      compactHelpHintText: "? help",
+    });
+  });
+
   return (
     <box
       position="relative"
@@ -2147,6 +2241,7 @@ export function ThreadSurface(props: {
           flexDirection="row"
           justifyContent="space-between"
           alignItems="center"
+          gap={1}
           width="100%"
           height={1}
           flexShrink={0}
@@ -2162,14 +2257,14 @@ export function ThreadSurface(props: {
             overflow="hidden"
             onMouseDown={() => ui.appState.closeDetailsPopover()}
           >
-            <Show when={paneWidth() >= 68}>
+            <Show when={headerLayout().showProject}>
               <text
                 fg={threadRef() === null && ui.appState.activeDraft() ? c().accent : c().textMuted}
                 flexShrink={0}
                 wrapMode="none"
                 onMouseDown={() => void ui.dispatchCommand("projectPicker.toggle")}
               >
-                {truncateText(headerProjectTitle(), 14)}
+                {headerLayout().projectText}
               </text>
               <text fg={c().border} flexShrink={0} wrapMode="none">
                 /
@@ -2183,18 +2278,13 @@ export function ThreadSurface(props: {
               )}
             </Show>
             <text fg={c().toolbarForeground} flexShrink={1} wrapMode="none">
-              <strong>
-                {truncateText(
-                  headerThreadTitle(),
-                  Math.max(10, paneWidth() - (paneWidth() >= 96 ? 44 : 18)),
-                )}
-              </strong>
+              <strong>{headerLayout().titleText}</strong>
             </text>
           </box>
 
           {/* Quiet typographic nav tabs — no `[Bracket]` pills, hidden on narrow panes */}
-          <Show when={paneWidth() >= 76}>
-            <box flexDirection="row" gap={2} flexShrink={0}>
+          <Show when={headerLayout().showActions}>
+            <box flexDirection="row" gap={headerLayout().actionsGap} flexShrink={0}>
               <QuietAction
                 label={`${ui.icons().diff} Diff`}
                 onPress={() => void ui.dispatchCommand("diff.toggle")}
@@ -2207,7 +2297,7 @@ export function ThreadSurface(props: {
                 label={`${ui.icons().terminal} Term`}
                 onPress={() => void ui.dispatchCommand("terminal.toggle")}
               />
-              <Show when={paneWidth() >= 96}>
+              <Show when={headerLayout().showInfoAction}>
                 <QuietAction
                   label={`${ui.icons().info} Info`}
                   color={isDetailsOpen() ? c().accent : undefined}
@@ -3170,12 +3260,12 @@ export function ThreadSurface(props: {
         </box>
         </scrollbox>
 
-        {/* Floating "Jump to Latest" Pill anchored inside transcript viewport (never overlaps docks) */}
+        {/* Floating "Jump to Latest" Pill anchored inside transcript viewport (never overlaps docks or toasts) */}
         <Show when={timelineBlocks().length > 0 && scrolledAboveBottom()}>
           <box
             position="absolute"
             right={2}
-            bottom={1}
+            bottom={jumpPillBottom()}
             zIndex={40}
             border={true}
             borderStyle="rounded"
@@ -3657,6 +3747,7 @@ export function ThreadSurface(props: {
         flexDirection="row"
         justifyContent="space-between"
         alignItems="center"
+        gap={1}
         width="100%"
         height={1}
         flexShrink={0}
@@ -3677,7 +3768,7 @@ export function ThreadSurface(props: {
             </text>
           </box>
 
-          <Show when={(branchBadge() || scopedShell() === null) && paneWidth() >= 58}>
+          <Show when={statuslineLayout().showBranch}>
             <text
               fg={effectiveWorkspaceMode() === "worktree" ? c().accent : c().textMuted}
               flexShrink={0}
@@ -3688,28 +3779,28 @@ export function ThreadSurface(props: {
                 )
               }
             >
-              {scopedShell() === null
-                ? `${workspaceBadgeIcon()} ${branchBadge() ? `${effectiveWorkspaceMode()}:${truncateText(branchBadge()!, 12)}` : effectiveWorkspaceMode()}`
-                : `${workspaceBadgeIcon()} ${truncateText(branchBadge()!, 16)}`}
+              {statuslineLayout().branchText}
             </text>
           </Show>
 
-          <Show when={ui.environmentIds().length > 1 && envLabel() && paneWidth() >= 96}>
+          <Show when={statuslineLayout().showEnv}>
             <text fg={c().textMuted} flexShrink={0} wrapMode="none">
-              {`${ui.icons().server} ${truncateText(envLabel(), 12)}`}
+              {statuslineLayout().envText}
             </text>
           </Show>
 
-          <text
-            fg={c().accent}
-            flexShrink={0}
-            wrapMode="none"
-            onMouseDown={() => void ui.dispatchCommand("modelPicker.toggle")}
-          >
-            {`${ui.icons().model} ${truncateText(activeModelLabel(), paneWidth() < 70 ? 14 : 22)}`}
-          </text>
+          <Show when={statuslineLayout().showModel}>
+            <text
+              fg={c().accent}
+              flexShrink={0}
+              wrapMode="none"
+              onMouseDown={() => void ui.dispatchCommand("modelPicker.toggle")}
+            >
+              {statuslineLayout().modelText}
+            </text>
+          </Show>
 
-          <Show when={activeEffortLabel() && paneWidth() >= 66}>
+          <Show when={statuslineLayout().showEffort}>
             <text
               fg={c().textMuted}
               flexShrink={0}
@@ -3720,7 +3811,7 @@ export function ThreadSurface(props: {
             </text>
           </Show>
 
-          <Show when={paneWidth() >= 84}>
+          <Show when={statuslineLayout().showPermission}>
             <text
               fg={
                 effectiveInteractionMode() === "plan"
@@ -3748,7 +3839,7 @@ export function ThreadSurface(props: {
 
         {/* Right: Diff Delta · Context Meter · Block Pos · Stash · Queue · Live Spinner */}
         <box flexDirection="row" gap={1} flexShrink={0} paddingRight={1}>
-          <Show when={paneWidth() >= 78 ? workingTreeDelta() : null}>
+          <Show when={statuslineLayout().showDiffDelta ? workingTreeDelta() : null}>
             {(delta) => (
               <box
                 flexDirection="row"
@@ -3765,7 +3856,7 @@ export function ThreadSurface(props: {
               </box>
             )}
           </Show>
-          <Show when={paneWidth() >= 68 ? contextMeter() : null}>
+          <Show when={statuslineLayout().contextMeterMode !== "hidden" ? contextMeter() : null}>
             {(meter) => {
               const meterColor = () =>
                 meter().tone === "error"
@@ -3780,17 +3871,19 @@ export function ThreadSurface(props: {
                   wrapMode="none"
                   onMouseDown={() => void ui.dispatchCommand("usage.open")}
                 >
-                  {meter().bar ? `${meter().bar} ${meter().label}` : meter().label}
+                  {statuslineLayout().contextMeterMode === "full" && meter().bar
+                    ? `${meter().bar} ${meter().label}`
+                    : meter().label}
                 </text>
               );
             }}
           </Show>
-          <Show when={!composerFocused() && timelineBlocks().length > 0 && paneWidth() >= 60}>
+          <Show when={statuslineLayout().showBlockPosition}>
             <text fg={c().textMuted} flexShrink={0} wrapMode="none">
               {`[${blockCursor() + 1}/${timelineBlocks().length}]`}
             </text>
           </Show>
-          <Show when={ui.appState.stashes().length > 0}>
+          <Show when={statuslineLayout().showStash}>
             <text
               fg={c().textMuted}
               flexShrink={0}
@@ -3800,12 +3893,12 @@ export function ThreadSurface(props: {
               {`${ui.icons().stash}${ui.appState.stashes().length}`}
             </text>
           </Show>
-          <Show when={(queueWorkflow()?.queuedRuns.length ?? 0) > 0}>
+          <Show when={statuslineLayout().showQueue}>
             <text fg={c().warning} flexShrink={0} wrapMode="none">
               {`${ui.icons().queued}${queueWorkflow()!.queuedRuns.length}`}
             </text>
           </Show>
-          <Show when={checkpoints().length > 0 && paneWidth() >= 96}>
+          <Show when={statuslineLayout().showCheckpoints}>
             <text
               fg={c().textMuted}
               flexShrink={0}
@@ -3823,16 +3916,16 @@ export function ThreadSurface(props: {
           <Show
             when={stopIndicator().state !== "idle"}
             fallback={
-              <text
-                fg={c().textMuted}
-                flexShrink={0}
-                wrapMode="none"
-                onMouseDown={() => void ui.dispatchCommand("keymap.open")}
-              >
-                {paneWidth() >= 84
-                  ? `${ui.appState.tuiSettings().leaderKey === "space" ? "Space" : formatLeaderDisplay(ui.appState.tuiSettings().leaderKey)} leader · ?`
-                  : "? help"}
-              </text>
+              <Show when={statuslineLayout().helpHintMode !== "hidden"}>
+                <text
+                  fg={c().textMuted}
+                  flexShrink={0}
+                  wrapMode="none"
+                  onMouseDown={() => void ui.dispatchCommand("keymap.open")}
+                >
+                  {statuslineLayout().helpHintText}
+                </text>
+              </Show>
             }
           >
             <text

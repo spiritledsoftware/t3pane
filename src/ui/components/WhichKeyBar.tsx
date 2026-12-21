@@ -6,16 +6,21 @@ import {
   type ContinuationEntry,
 } from "../../state/keybindings.ts";
 import { truncateText, useT3Ui } from "../context.tsx";
+import { computeWhichKeyAnchor, type WhichKeyAnchor } from "../paneLayout.ts";
 
 /**
  * Non-blocking Neovim-style `which-key` bottom popup shown when any Chord Prefix
  * (the configured Leader Key, `g`, or any custom/nested multi-chord sequence) is active.
  */
-export function WhichKeyBar() {
+export function WhichKeyBar(props: { readonly anchor?: WhichKeyAnchor }) {
   const ui = useT3Ui();
   const dims = useTerminalDimensions();
   const c = () => ui.theme().colors;
   const pending = () => ui.pendingChords();
+
+  const anchor = createMemo<WhichKeyAnchor>(
+    () => props.anchor ?? computeWhichKeyAnchor({ containerWidth: dims().width }),
+  );
 
   const items = createMemo<ReadonlyArray<ContinuationEntry>>(() => {
     const chords = pending();
@@ -35,13 +40,15 @@ export function WhichKeyBar() {
     formatPrefixHeader(pending(), ui.appState.tuiSettings().leaderKey),
   );
 
+  const showCancelHint = () => anchor().width >= 50;
+
   return (
     <Show when={pending().length > 0 && items().length > 0}>
       <box
         position="absolute"
-        left={1}
-        right={1}
-        bottom={1}
+        left={anchor().left}
+        right={anchor().right}
+        bottom={anchor().bottom}
         flexDirection="column"
         border={true}
         borderStyle="rounded"
@@ -51,14 +58,17 @@ export function WhichKeyBar() {
         paddingRight={1}
         zIndex={85}
       >
-        <box flexDirection="row" justifyContent="space-between" width="100%" height={1}>
+        <box flexDirection="row" justifyContent="space-between" width="100%" height={1} gap={1}>
           <text fg={c().accent} wrapMode="none">
             <strong>
-              {truncateText(headerTitle(), Math.max(18, dims().width - (dims().width >= 54 ? 26 : 8)))}
+              {truncateText(
+                headerTitle(),
+                Math.max(12, anchor().width - (showCancelHint() ? 27 : 6)),
+              )}
             </strong>
           </text>
-          <Show when={dims().width >= 54}>
-            <text fg={c().textMuted} wrapMode="none">
+          <Show when={showCancelHint()}>
+            <text fg={c().textMuted} flexShrink={0} wrapMode="none">
               Esc cancel · ? keymap
             </text>
           </Show>

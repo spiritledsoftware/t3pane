@@ -11,9 +11,9 @@ import {
   type Accessor,
   type JSX,
 } from "solid-js";
-import { toneColor, useT3Ui, type ThreadStatusBadge } from "../context.tsx";
+import { toneColor, truncateText, useT3Ui, type ThreadStatusBadge } from "../context.tsx";
 import { splitHighlightSegments } from "../fuzzy.ts";
-import { fitKeyHints } from "../paneLayout.ts";
+import { fitKeyHints, type WhichKeyAnchor } from "../paneLayout.ts";
 import { usePaneWidth } from "../paneWidth.tsx";
 import { computeDiffStatPips, computeShimmerCenter } from "../visuals.ts";
 import { WhichKeyBar } from "./WhichKeyBar.tsx";
@@ -331,8 +331,9 @@ export function KeyHintsBar(props: {
   );
 }
 
-export function ToastStack() {
+export function ToastStack(props: { readonly whichKeyAnchor?: WhichKeyAnchor } = {}) {
   const ui = useT3Ui();
+  const dims = useTerminalDimensions();
   const c = () => ui.theme().colors;
   const toasts = () => ui.appState.toasts();
 
@@ -351,7 +352,7 @@ export function ToastStack() {
 
   return (
     <>
-      <WhichKeyBar />
+      <WhichKeyBar anchor={props.whichKeyAnchor} />
       <Show when={toasts().length > 0}>
         <box
           position="absolute"
@@ -377,7 +378,9 @@ export function ToastStack() {
                     <text fg={st().color} flexShrink={0} wrapMode="none">
                       <strong>{st().icon}</strong>
                     </text>
-                    <text fg={c().text} wrapMode="none">{` ${toast.message}`}</text>
+                    <text fg={c().text} wrapMode="none">
+                      {` ${truncateText(toast.message, Math.max(12, dims().width - 8))}`}
+                    </text>
                   </box>
                 </box>
               );

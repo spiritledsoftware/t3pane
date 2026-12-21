@@ -2,7 +2,7 @@ import { useTerminalDimensions } from "@opentui/solid";
 import { Match, Show, Switch, createEffect, createMemo, onCleanup } from "solid-js";
 import { QuietAction, ToastStack } from "../components/Primitives.tsx";
 import { useT3Ui } from "../context.tsx";
-import { computeSinglePaneLayout } from "../paneLayout.ts";
+import { computeSinglePaneLayout, computeWhichKeyAnchor } from "../paneLayout.ts";
 import { PaneWidthProvider } from "../paneWidth.tsx";
 import { ConnectionsSurface } from "./ConnectionsSurface.tsx";
 import { DiffSurface } from "./DiffSurface.tsx";
@@ -34,6 +34,14 @@ export function SinglePaneShell() {
       sidebarRequested: ui.appState.sidebarVisible(),
       hasRightPanel: rightSurface() !== null,
       rightMaximized: rightMaximized(),
+    }),
+  );
+
+  const whichKeyAnchor = createMemo(() =>
+    computeWhichKeyAnchor({
+      containerWidth: dims().width,
+      layout: layout(),
+      focusedRegion: ui.appState.focusedRegion(),
     }),
   );
 
@@ -168,7 +176,7 @@ export function SinglePaneShell() {
       </Show>
 
       <OverlaySurface />
-      <ToastStack />
+      <ToastStack whichKeyAnchor={whichKeyAnchor()} />
     </box>
   );
 }
