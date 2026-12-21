@@ -7,19 +7,12 @@ import type {
 import {
   EnvironmentId,
   ProjectId,
-  ProviderInstanceId,
   RuntimeRequestId,
   ThreadId,
-  type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
-import type net from "node:net";
-import { SurfaceManager, type SurfaceRecord } from "../src/daemon/surfaceManager.ts";
-import { createSocketRenderer } from "../src/daemon/virtualTty.ts";
-import { NoneMuxProvider } from "../src/mux/providers/none.ts";
-import type { T3ClientRuntime } from "../src/runtime/clientRuntime.ts";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { createAppState } from "../src/state/appState.ts";
 import {
   APPROVAL_NOT_LIVE_MESSAGE,
@@ -44,8 +37,14 @@ import {
   validateUserInputSubmission,
   type ToastLevel,
 } from "../src/state/threadRequests.ts";
-import { mountSurface } from "../src/ui/mountSurface.tsx";
 import { getIcons } from "../src/ui/theme/icons.ts";
+import { createVirtualTtyHarness } from "./helpers/liveTuiHarness.ts";
+import {
+  createStubRuntime,
+  makeProjectShell,
+  makeShellSnapshot,
+  makeThreadShell,
+} from "./helpers/mockRuntime.ts";
 
 function makeApproval(
   overrides: Omit<Partial<ThreadPendingApproval>, "requestId"> & {
@@ -649,169 +648,67 @@ describe("RPC failure feedback, post-await scope guard, and in-flight duplicate 
   });
 });
 
-function dumpRenderer(renderer: {
-  currentRenderBuffer: { getSpanLines(): Array<{ spans: Array<{ text: string }> }> };
-}): string {
-  return renderer.currentRenderBuffer
-    .getSpanLines()
-    .map((line) => line.spans.map((s) => s.text).join(""))
-    .join("\n");
-}
-
 async function renderThreadSurfaceWithPendingRequests(
   pending: PendingThreadRequests,
 ): Promise<string> {
-  const registry = AtomRegistry.make();
   const envId = EnvironmentId.make("env-local");
   const projectId = ProjectId.make("proj-1");
   const threadId = ThreadId.make("thread-1");
   const now = DateTime.makeUnsafe("2026-12-20T12:00:00.000Z");
 
-  const threadShell: OrchestrationV2ThreadShell = {
-    createdBy: "user",
-    creationSource: "web",
+  const threadShell = makeThreadShell({
     id: threadId,
     projectId,
     title: "Pending requests thread",
-    providerInstanceId: ProviderInstanceId.make("antigravity"),
-    modelSelection: {
-      instanceId: ProviderInstanceId.make("antigravity"),
-      model: "gemini-4-neon",
-    },
     runtimeMode: "approval-required",
     interactionMode: "default",
     branch: "main",
-    worktreePath: null,
-    pullRequests: [],
-    lineage: {
-      parentThreadId: null,
-      relationshipToParent: null,
-      rootThreadId: threadId,
-    },
-    forkedFrom: null,
-    activeProviderThreadId: null,
     latestRunId: null,
     latestRunRequestedAt: null,
     latestRunStartedAt: null,
     latestRunCompletedAt: null,
-    activeRunId: null,
-    activityRunStartedAt: null,
-    activityRunStatus: null,
-    blockedOnThreadWait: false,
-    status: "idle",
-    lastError: null,
-    pendingRuntimeRequest: null,
-    pendingGuestMessageCount: 0,
-    latestVisibleMessage: null,
     latestUserMessageAt: now,
-    hasActionableProposedPlan: false,
-    pendingBackgroundTasks: [],
-    providerInstanceHistory: [],
-    goal: null,
     itemCount: 0,
     visibleItemCount: 0,
     createdAt: now,
     updatedAt: now,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
     lastVisitedAt: now,
-    deletedAt: null,
-  };
-
-  const catalogAtom = Atom.make({
-    entries: new Map([
-      [envId, { enabled: true, target: { label: "Local" }, unsupportedReason: undefined }],
-    ]),
   });
-  const snapshotsAtom = Atom.make(
-    new Map([
-      [
-        envId,
-        {
-          projects: [{ id: projectId, title: "t3pane", workspaceRoot: "/t3pane", scripts: [] }],
-          threads: [threadShell],
-        },
-      ],
-    ]),
-  );
 
-  const stubRuntime = {
-    discovered: null,
-    hasAuth: false,
-    registry,
-    atoms: {
-      catalog: { catalogValueAtom: catalogAtom },
-      allShellSnapshotsAtom: snapshotsAtom,
-      allServerConfigsAtom: Atom.make(new Map()),
-      server: { configValueAtom: () => Atom.make(null) },
-      shell: { stateValueAtom: () => Atom.make(null) },
-      threadDetails: {
-        threadAtom: () => Atom.make(null),
-        isolatedTimelineVisibleTurnItemsAtom: () => Atom.make([]),
-        pendingRequestsAtom: () => Atom.make<PendingThreadRequests | null>(pending),
-        queueWorkflowAtom: () => Atom.make(null),
-        checkpointSummariesAtom: () => Atom.make([]),
+  const runtime = createStubRuntime({
+    environments: [
+      {
+        environmentId: envId,
+        label: "Local",
+        snapshot: makeShellSnapshot({
+          projects: [makeProjectShell({ id: projectId, title: "t3pane", workspaceRoot: "/t3pane" })],
+          threads: [threadShell],
+        }),
       },
+    ],
+    threadDetails: {
+      pendingRequestsAtom: () => Atom.make<PendingThreadRequests | null>(pending),
     },
-    notifyWakeup() {},
-    async dispose() {
-      await registry.dispose();
-    },
-  } as unknown as T3ClientRuntime;
+  });
 
   const appState = createAppState();
   appState.selectThread(envId, threadId);
-  const mux = new NoneMuxProvider();
-  const surfaceManager = new SurfaceManager({
-    runtime: stubRuntime,
-    appState,
-    mux,
-    socketPath: "/tmp/unused.sock",
-    cliEntryPath: "/unused",
-    mountFn: mountSurface,
-    onQuit: async () => {},
-  });
-
-  const fakeSocket = {
-    destroyed: false,
-    writable: true,
-    write: () => true,
-  } as unknown as net.Socket;
-  const tty = await createSocketRenderer(fakeSocket, {
-    surfaceId: "thread-main",
-    cols: 100,
-    rows: 32,
-    pid: process.pid,
-    env: {},
-  });
-
-  const surface: SurfaceRecord = {
-    id: "thread-main",
-    kind: "thread",
-    primary: true,
-    floating: false,
-    params: { environmentId: envId, threadId },
-    paneId: null,
-    socket: null,
-    tty,
-    title: "Thread",
-  };
+  const h = await createVirtualTtyHarness({ runtime, appState });
 
   try {
-    await mountSurface(tty.renderer, surface, {
-      runtime: stubRuntime,
-      appState,
-      mux,
-      surfaceManager,
+    const threadSurface = await h.mountSurface({
+      id: "thread-main",
+      kind: "thread",
+      primary: true,
+      cols: 100,
+      rows: 32,
+      params: { environmentId: envId, threadId },
+      title: "Thread",
     });
-    await Bun.sleep(150);
-    tty.renderer.requestRender();
-    await Bun.sleep(50);
-    return dumpRenderer(tty.renderer);
+    await threadSurface.waitForText("Pending requests thread");
+    return threadSurface.getScreen();
   } finally {
-    await tty.destroy();
-    await stubRuntime.dispose();
+    await h.cleanup();
   }
 }
 

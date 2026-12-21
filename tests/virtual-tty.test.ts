@@ -1,8 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import fs from "node:fs";
 import net from "node:net";
-import os from "node:os";
-import path from "node:path";
 import {
   FrameDecoder,
   FrameType,
@@ -10,6 +7,7 @@ import {
   type ExecExternalPayload,
 } from "../src/attach/protocol.ts";
 import { createSocketRenderer, type VirtualTtyConnection } from "../src/daemon/virtualTty.ts";
+import { allocateShortSocketPath } from "./helpers/liveTuiHarness.ts";
 
 interface SocketHarness {
   readonly tty: VirtualTtyConnection;
@@ -21,8 +19,8 @@ interface SocketHarness {
 }
 
 async function createHarness(): Promise<SocketHarness> {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-vtty-test-"));
-  const sockPath = path.join(tmpDir, "vtty.sock");
+  const socketAlloc = allocateShortSocketPath("t3p-vt-");
+  const sockPath = socketAlloc.socketPath;
 
   let server!: net.Server;
   const serverConnected = new Promise<net.Socket>((resolve) => {
@@ -97,7 +95,7 @@ async function createHarness(): Promise<SocketHarness> {
       } catch {}
       await new Promise<void>((resolve) => server.close(() => resolve()));
       try {
-        fs.rmSync(tmpDir, { recursive: true, force: true });
+        socketAlloc.cleanup();
       } catch {}
     },
   };

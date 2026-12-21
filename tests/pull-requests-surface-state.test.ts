@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import {
   DEFAULT_SERVER_SETTINGS,
   ProjectId,
@@ -10,7 +10,6 @@ import {
   type PullRequestReviewThread,
   type ServerSettings,
 } from "@t3tools/contracts";
-import { ensureGtInitialized } from "../src/runtime/clientRuntime.ts";
 import {
   allowedPullRequestMergeMethods,
   allowedPullRequestReviewVerdicts,
@@ -117,10 +116,6 @@ function makeGuide(headSha: string): PullRequestReviewGuide {
     ],
   } as unknown as PullRequestReviewGuide;
 }
-
-beforeAll(async () => {
-  await ensureGtInitialized();
-});
 
 describe("PullRequestCheckStatus presentation", () => {
   test("distinguishes all 7 PullRequestCheckStatus states accurately", () => {

@@ -1,26 +1,17 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import fs from "node:fs";
-import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import {
-  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
-  type OrchestrationV2ShellSnapshot,
   type ServerConfig,
   type ServerProvider,
   type VcsRef,
 } from "@t3tools/contracts";
-import * as Effect from "effect/Effect";
-import { Atom, AtomRegistry } from "effect/reactivity";
-import { FrameDecoder, FrameType, encodeFrame, encodeJsonFrame } from "../src/attach/protocol.ts";
-import { startDaemonServer } from "../src/daemon/server.ts";
-import { NoneMuxProvider } from "../src/mux/providers/none.ts";
-import type { T3ClientRuntime } from "../src/runtime/clientRuntime.ts";
 import { createAppState } from "../src/state/appState.ts";
 import {
   applyReasoningEffortOption,
@@ -33,8 +24,18 @@ import {
   resolveWorktreeBaseBranch,
   resolveWorktreeStartFromOrigin,
 } from "../src/state/newThreadDefaults.ts";
-import { mountSurface } from "../src/ui/mountSurface.tsx";
 import { resolveActiveComposerProvider } from "../src/ui/thread/composerTriggers.ts";
+import { startLiveTuiSurface } from "./helpers/liveTuiHarness.ts";
+import {
+  createStubRuntime,
+  makeProjectShell,
+  makeRuntimeCommand,
+  makeServerConfig,
+  makeServerProvider,
+  makeServerProviderModel,
+  makeShellSnapshot,
+  makeThreadShell,
+} from "./helpers/mockRuntime.ts";
 
 const isolatedRoot = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-newthread-test-"));
 const prevXdgConfig = process.env.XDG_CONFIG_HOME;
@@ -63,57 +64,37 @@ const CODEX = ProviderInstanceId.make("codex");
 const CLAUDE = ProviderInstanceId.make("claudeAgent");
 const ANTIGRAVITY = ProviderInstanceId.make("antigravity");
 
-const ESC = String.fromCharCode(0x1b);
-const BEL = String.fromCharCode(0x07);
-const stripAnsi = (text: string) =>
-  text
-    .replace(new RegExp(`${ESC}\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\)`, "g"), "")
-    .replace(new RegExp(`${ESC}\\[[0-?]*[ -/]*[@-~]`, "g"), "")
-    .replace(new RegExp(`${ESC}[P_^][^${ESC}]*${ESC}\\\\`, "g"), "")
-    .replace(new RegExp(`${ESC}[@-Z\\\\-_]`, "g"), "");
-
 function makeProvider(
   instanceId: ProviderInstanceId,
   driver: string,
   models: ReadonlyArray<{ slug: string; name: string; isCustom?: boolean; isDefault?: boolean }>,
   overrides: Partial<ServerProvider> = {},
 ): ServerProvider {
-  return {
+  return makeServerProvider({
     instanceId,
     driver: ProviderDriverKind.make(driver),
     displayName: driver,
-    enabled: true,
-    installed: true,
-    version: "1.0.0",
-    status: "ready",
-    auth: { status: "authenticated" },
-    checkedAt: "2026-12-20T00:00:00.000Z",
-    models: models.map((m) => ({
-      slug: m.slug,
-      name: m.name,
-      isCustom: m.isCustom ?? false,
-      ...(m.isDefault !== undefined ? { isDefault: m.isDefault } : {}),
-    })),
-    slashCommands: [],
-    skills: [],
+    models: models.map((m) =>
+      makeServerProviderModel({
+        slug: m.slug,
+        name: m.name,
+        isCustom: m.isCustom ?? false,
+        ...(m.isDefault !== undefined ? { isDefault: m.isDefault } : {}),
+      }),
+    ),
     ...overrides,
-  } as unknown as ServerProvider;
+  });
 }
 
 function makeConfig(
   providers: ReadonlyArray<ServerProvider>,
   settingsPatch: Partial<ServerConfig["settings"]> = {},
 ): ServerConfig {
-  return {
+  return makeServerConfig({
     environment: { environmentId: ENV1, label: "Local", serverVersion: "1.0.0" },
     providers,
-    availableEditors: [],
-    environmentThemes: [],
-    settings: {
-      ...DEFAULT_SERVER_SETTINGS,
-      ...settingsPatch,
-    },
-  } as unknown as ServerConfig;
+    settings: settingsPatch,
+  });
 }
 
 describe("newThreadDefaults pure helpers", () => {
@@ -275,12 +256,12 @@ describe("newThreadDefaults pure helpers", () => {
 
   test("applyReasoningEffortOption and resolveReasoningOptionDescriptor use model-specific option ids (thought_level / reasoningEffort)", () => {
     const providers = [
-      {
-        ...makeProvider(ANTIGRAVITY, "antigravity", [
-          { slug: "gemini-4-neon", name: "Gemini Neon", isDefault: true },
-        ]),
+      makeServerProvider({
+        instanceId: ANTIGRAVITY,
+        driver: ProviderDriverKind.make("antigravity"),
+        displayName: "antigravity",
         models: [
-          {
+          makeServerProviderModel({
             slug: "gemini-4-neon",
             name: "Gemini Neon",
             isCustom: false,
@@ -301,9 +282,9 @@ describe("newThreadDefaults pure helpers", () => {
                 },
               ],
             },
-          },
+          }),
         ],
-      } as unknown as ServerProvider,
+      }),
     ];
     const cfg = makeConfig(providers, {
       defaultModelSelection: {
@@ -553,7 +534,6 @@ describe("appState draft synchronization & model reset", () => {
 
 describe("live OpenTUI new-thread worktree & server default model flow", () => {
   async function launchLiveNewThreadHarness(settingsPatch: Partial<ServerConfig["settings"]> = {}) {
-    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "t3p-nt-"));
     const cwd = "/workspace/demo-repo";
     const providers = [
       makeProvider(CODEX, "codex", [{ slug: "gpt-5.4", name: "GPT-5.4", isDefault: true }]),
@@ -569,162 +549,79 @@ describe("live OpenTUI new-thread worktree & server default model flow", () => {
       },
       ...settingsPatch,
     });
-    const shellSnapshot = {
+    const shellSnapshot = makeShellSnapshot({
       projects: [
-        {
+        makeProjectShell({
           id: PROJ1,
           title: "demo-repo",
           workspaceRoot: cwd,
-          deletedAt: null,
-          scripts: [],
-        },
+        }),
       ],
       threads: [
-        {
+        makeThreadShell({
           id: T1,
           projectId: PROJ1,
           title: "Existing local thread",
           status: "idle",
           runtimeMode: "full-access",
           interactionMode: "default",
+          providerInstanceId: CODEX,
           modelSelection: { instanceId: CODEX, model: "gpt-5.4" },
           worktreePath: null,
-          deletedAt: null,
-          archivedAt: null,
+        }),
+      ],
+    });
+
+    const startTurnCalls: Array<{ environmentId: EnvironmentId; input: Record<string, unknown> }> = [];
+    const runtime = createStubRuntime({
+      environments: [
+        {
+          environmentId: ENV1,
+          label: "Local",
+          snapshot: shellSnapshot,
+          serverConfig: config,
         },
       ],
-    } as unknown as OrchestrationV2ShellSnapshot;
-
-    const registry = AtomRegistry.make();
-    const startTurnCalls: Array<{ environmentId: EnvironmentId; input: Record<string, unknown> }> = [];
-    const runtime = {
-      discovered: null,
-      hasAuth: false,
-      registry,
-      atoms: {
-        catalog: {
-          catalogValueAtom: Atom.make({
-            isReady: true,
-            entries: new Map([
-              [ENV1, { enabled: true, target: { label: "Local" }, status: "connected" }],
-            ]),
-          }),
-        },
-        allShellSnapshotsAtom: Atom.make(new Map([[ENV1, shellSnapshot]])),
-        allServerConfigsAtom: Atom.make(new Map([[ENV1, config]])),
-        server: {
-          configValueAtom: () => Atom.make<ServerConfig | null>(config),
-          providersValueAtom: () => Atom.make(config.providers),
-        },
-        shell: { stateValueAtom: () => Atom.make(null) },
-        threadDetails: {
-          threadAtom: () => Atom.make(null),
-          isolatedTimelineVisibleTurnItemsAtom: () => Atom.make([]),
-          pendingRequestsAtom: () => Atom.make(null),
-          queueWorkflowAtom: () => Atom.make(null),
-          checkpointSummariesAtom: () => Atom.make([]),
-        },
-        threadCommands: {
-          startTurn: {
-            run: (
-              _registry: unknown,
-              args: { environmentId: EnvironmentId; input: Record<string, unknown> },
-            ) => {
-              startTurnCalls.push(args);
-              return Effect.succeed({ ok: true });
-            },
-          },
-        },
-        vcs: {
-          readRefs: {
-            run: () =>
-              Effect.succeed({
-                isRepo: true,
-                refs: [
-                  { name: "main", current: false, isDefault: true, isRemote: false },
-                  { name: "dev", current: true, isDefault: false, isRemote: false },
-                ],
-              }),
-          },
-        },
-        projects: {},
+      threadCommands: {
+        startTurn: makeRuntimeCommand<
+          { environmentId: EnvironmentId; input: Record<string, unknown> },
+          { ok: boolean }
+        >("test:startTurn", (args) => {
+          startTurnCalls.push(args);
+          return { ok: true };
+        }),
       },
-      notifyWakeup() {},
-      async dispose() {
-        await registry.dispose();
+      vcs: {
+        readRefs: makeRuntimeCommand("test:vcs:readRefs", () => ({
+          isRepo: true,
+          refs: [
+            { name: "main", current: false, isDefault: true, isRemote: false },
+            { name: "dev", current: true, isDefault: false, isRemote: false },
+          ],
+        })),
       },
-    } as unknown as T3ClientRuntime;
+    });
 
     const appState = createAppState();
     appState.selectThread(ENV1, T1, false);
-    const mux = new NoneMuxProvider();
-    const socketPath = path.join(tmpHome, "d.sock");
-    let capturedOutput = "";
 
-    const daemon = await startDaemonServer({
-      sessionName: `newthread-${process.pid}`,
-      socketPath,
+    const h = await startLiveTuiSurface({
       runtime,
       appState,
-      mux,
-      cliEntryPath: "/unused",
-      mountFn: mountSurface,
+      surfaceId: "main",
+      cols: 120,
+      rows: 32,
     });
 
-    const client = net.createConnection(socketPath);
-    const decoder = new FrameDecoder();
-    client.on("data", (chunk) => {
-      for (const frame of decoder.push(chunk)) {
-        if (frame.type === FrameType.OUTPUT) {
-          capturedOutput += frame.payload.toString("utf8");
-        }
-      }
-    });
-    await new Promise<void>((resolve, reject) => {
-      client.once("connect", () => {
-        client.write(
-          encodeJsonFrame(FrameType.HELLO, {
-            surfaceId: "main",
-            cols: 120,
-            rows: 32,
-            pid: process.pid,
-            env: { TERM: "xterm-256color" },
-          }),
-        );
-        resolve();
-      });
-      client.once("error", reject);
-    });
-
-    const waitFor = async (predicate: () => boolean, timeoutMs = 4000) => {
-      const deadline = Date.now() + timeoutMs;
-      while (Date.now() < deadline) {
-        if (predicate()) return;
-        await Bun.sleep(25);
-      }
-      throw new Error(`Timed out waiting for condition. Last output:\n${stripAnsi(capturedOutput).slice(-600)}`);
-    };
-
-    const sendKeys = (bytes: string) => {
-      client.write(encodeFrame(FrameType.INPUT, Buffer.from(bytes, "utf8")));
-    };
-
-    const cleanup = async () => {
-      client.destroy();
-      await daemon.close();
-      await runtime.dispose();
-      fs.rmSync(tmpHome, { recursive: true, force: true });
-    };
-
-    await waitFor(() => stripAnsi(capturedOutput).includes("Existing local thread"));
+    await h.waitForText("Existing local thread");
 
     return {
-      appState,
+      appState: h.appState,
       startTurnCalls,
-      sendKeys,
-      waitFor,
-      getScreen: () => stripAnsi(capturedOutput),
-      cleanup,
+      sendKeys: h.sendKeys,
+      waitFor: h.waitFor,
+      getScreen: h.getScreen,
+      cleanup: h.cleanup,
     };
   }
 

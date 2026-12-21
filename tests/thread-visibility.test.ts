@@ -2,24 +2,24 @@ import { describe, expect, test } from "bun:test";
 import {
   EnvironmentId,
   ProjectId,
+  RunId,
   ThreadId,
   type OrchestrationV2ThreadHandoff,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-import { Atom, AtomRegistry } from "effect/reactivity";
-import type net from "node:net";
-import { createSocketRenderer } from "../src/daemon/virtualTty.ts";
-import { SurfaceManager, type SurfaceRecord } from "../src/daemon/surfaceManager.ts";
-import { NoneMuxProvider } from "../src/mux/providers/none.ts";
-import type { T3ClientRuntime } from "../src/runtime/clientRuntime.ts";
-import { createAppState } from "../src/state/appState.ts";
 import {
   filterListedThreads,
   resolveListedAncestorRef,
   stepListedThread,
   type ListedThreadCandidate,
 } from "../src/state/threadVisibility.ts";
-import { mountSurface } from "../src/ui/mountSurface.tsx";
+import { createVirtualTtyHarness } from "./helpers/liveTuiHarness.ts";
+import {
+  createStubRuntime,
+  makeProjectShell,
+  makeShellSnapshot,
+  makeThreadShell,
+} from "./helpers/mockRuntime.ts";
 
 const ENV_LOCAL = EnvironmentId.make("env-local");
 const ENV_REMOTE = EnvironmentId.make("env-remote");
@@ -87,15 +87,6 @@ function makeCandidate(
       ...(opts.handoff !== undefined ? { handoff: opts.handoff } : {}),
     },
   };
-}
-
-function dumpRenderer(renderer: {
-  currentRenderBuffer: { getSpanLines(): Array<{ spans: Array<{ text: string }> }> };
-}): string {
-  return renderer.currentRenderBuffer
-    .getSpanLines()
-    .map((line) => line.spans.map((s) => s.text).join(""))
-    .join("\n");
 }
 
 describe("filterListedThreads", () => {
@@ -365,7 +356,6 @@ describe("stepListedThread", () => {
 
 describe("SidebarSurface subagent filtering", () => {
   test("hides subagent, side-chat, workflow-step, and delegated child threads from the main sidebar and auto-select", async () => {
-    const registry = AtomRegistry.make();
     const envMac = EnvironmentId.make("env-macbook");
     const envLinux = EnvironmentId.make("env-linux");
     const projLocal = ProjectId.make("proj-t3pane");
@@ -374,28 +364,21 @@ describe("SidebarSurface subagent filtering", () => {
     const parentId = ThreadId.make("t-parent");
     const destId = ThreadId.make("t-handoff-dest");
 
-    const catalogAtom = Atom.make({
-      isReady: true,
-      entries: new Map([
-        [envMac, { enabled: true, target: { environmentId: envMac, label: "MacBook" } }],
-        [envLinux, { enabled: true, target: { environmentId: envLinux, label: "LinuxRig" } }],
-      ]),
-    });
-
-    const snapshotsAtom = Atom.make(
-      new Map([
-        [
-          envMac,
-          {
-            projects: [{ id: projLocal, title: "t3pane", workspaceRoot: "/repo", scripts: [] }],
+    const runtime = createStubRuntime({
+      environments: [
+        {
+          environmentId: envMac,
+          label: "MacBook",
+          snapshot: makeShellSnapshot({
+            projects: [makeProjectShell({ id: projLocal, title: "t3pane", workspaceRoot: "/repo" })],
             threads: [
               // Subagent listed FIRST in snapshot to ensure startup auto-select skips it
-              {
+              makeThreadShell({
                 id: ThreadId.make("t-sub-spec"),
                 projectId: projLocal,
                 title: "Review #27 Spec (C1)",
                 status: "running",
-                activeRunId: "run-sub-1",
+                activeRunId: RunId.make("run-sub-1"),
                 lineage: {
                   parentThreadId: parentId,
                   relationshipToParent: "subagent",
@@ -403,14 +386,13 @@ describe("SidebarSurface subagent filtering", () => {
                 },
                 updatedAt: now,
                 createdAt: now,
-                pullRequests: [],
-              },
-              {
+              }),
+              makeThreadShell({
                 id: ThreadId.make("t-sub-standards"),
                 projectId: projLocal,
                 title: "Standards review (Cycle 1)",
                 status: "running",
-                activeRunId: "run-sub-2",
+                activeRunId: RunId.make("run-sub-2"),
                 lineage: {
                   parentThreadId: parentId,
                   relationshipToParent: "subagent",
@@ -418,9 +400,8 @@ describe("SidebarSurface subagent filtering", () => {
                 },
                 updatedAt: now,
                 createdAt: now,
-                pullRequests: [],
-              },
-              {
+              }),
+              makeThreadShell({
                 id: ThreadId.make("t-side-chat"),
                 projectId: projLocal,
                 title: "Side chat scratchpad",
@@ -433,14 +414,13 @@ describe("SidebarSurface subagent filtering", () => {
                 },
                 updatedAt: now,
                 createdAt: now,
-                pullRequests: [],
-              },
-              {
+              }),
+              makeThreadShell({
                 id: ThreadId.make("t-workflow-step"),
                 projectId: projLocal,
                 title: "Workflow agent step",
                 status: "running",
-                activeRunId: "run-wf",
+                activeRunId: RunId.make("run-wf"),
                 lineage: {
                   parentThreadId: null,
                   relationshipToParent: null,
@@ -449,24 +429,17 @@ describe("SidebarSurface subagent filtering", () => {
                 },
                 updatedAt: now,
                 createdAt: now,
-                pullRequests: [],
-              },
-              {
+              }),
+              makeThreadShell({
                 id: parentId,
                 projectId: projLocal,
                 title: "Bug hunting with Tear models",
                 status: "running",
-                activeRunId: "run-parent",
-                lineage: {
-                  parentThreadId: null,
-                  relationshipToParent: null,
-                  rootThreadId: parentId,
-                },
+                activeRunId: RunId.make("run-parent"),
                 updatedAt: now,
                 createdAt: now,
-                pullRequests: [],
-              },
-              {
+              }),
+              makeThreadShell({
                 id: ThreadId.make("t-fork"),
                 projectId: projLocal,
                 title: "Forked exploration",
@@ -478,150 +451,82 @@ describe("SidebarSurface subagent filtering", () => {
                 },
                 updatedAt: now,
                 createdAt: now,
-                pullRequests: [],
-              },
-              {
+              }),
+              makeThreadShell({
                 id: ThreadId.make("t-handoff-src"),
                 projectId: projLocal,
                 title: "Moved thread copy",
                 status: "idle",
                 handoff: departedHandoff(envLinux, destId),
-                lineage: {
-                  parentThreadId: null,
-                  relationshipToParent: null,
-                  rootThreadId: ThreadId.make("t-handoff-src"),
-                },
                 updatedAt: now,
                 createdAt: now,
-                pullRequests: [],
-              },
+              }),
             ],
-          },
-        ],
-        [
-          envLinux,
-          {
-            projects: [{ id: projRemote, title: "worker", workspaceRoot: "/worker", scripts: [] }],
+          }),
+        },
+        {
+          environmentId: envLinux,
+          label: "LinuxRig",
+          snapshot: makeShellSnapshot({
+            projects: [
+              makeProjectShell({ id: projRemote, title: "worker", workspaceRoot: "/worker" }),
+            ],
             threads: [
-              {
+              makeThreadShell({
                 id: ThreadId.make("t-remote-delegated"),
                 projectId: projRemote,
                 title: "Remote delegated review",
                 status: "running",
-                activeRunId: "run-remote-sub",
+                activeRunId: RunId.make("run-remote-sub"),
                 delegatedFrom: {
                   environmentId: envMac,
                   threadId: parentId,
                   title: "Bug hunting with Tear models",
                 },
-                lineage: {
-                  parentThreadId: null,
-                  relationshipToParent: null,
-                  rootThreadId: ThreadId.make("t-remote-delegated"),
-                },
                 updatedAt: now,
                 createdAt: now,
-                pullRequests: [],
-              },
-              {
+              }),
+              makeThreadShell({
                 id: destId,
                 projectId: projRemote,
                 title: "Moved thread continuation",
                 status: "idle",
-                lineage: {
-                  parentThreadId: null,
-                  relationshipToParent: null,
-                  rootThreadId: destId,
-                },
                 updatedAt: now,
                 createdAt: now,
-                pullRequests: [],
-              },
+              }),
             ],
-          },
-        ],
-      ]),
-    );
-
-    const stubRuntime = {
-      discovered: null,
-      hasAuth: false,
-      registry,
-      atoms: {
-        catalog: { catalogValueAtom: catalogAtom },
-        allShellSnapshotsAtom: snapshotsAtom,
-        allServerConfigsAtom: Atom.make(new Map()),
-        server: { configValueAtom: () => Atom.make(null) },
-        shell: { stateValueAtom: () => Atom.make(null) },
-        threadDetails: {
-          threadAtom: () => Atom.make(null),
-          isolatedTimelineVisibleTurnItemsAtom: () => Atom.make([]),
-          pendingRequestsAtom: () => Atom.make(null),
-          queueWorkflowAtom: () => Atom.make(null),
-          checkpointSummariesAtom: () => Atom.make([]),
+          }),
         },
-      },
-      notifyWakeup() {},
-      async dispose() {
-        await registry.dispose();
-      },
-    } as unknown as T3ClientRuntime;
-
-    const appState = createAppState();
-    const mux = new NoneMuxProvider();
-    const surfaceManager = new SurfaceManager({
-      runtime: stubRuntime,
-      appState,
-      mux,
-      socketPath: "/tmp/unused.sock",
-      cliEntryPath: "/unused",
-      mountFn: mountSurface,
-      onQuit: async () => {},
+      ],
     });
 
-    const fakeSocket = {
-      destroyed: false,
-      writable: true,
-      write: () => true,
-    } as unknown as net.Socket;
-    const tty = await createSocketRenderer(fakeSocket, {
-      surfaceId: "sidebar",
-      cols: 44,
-      rows: 28,
-      pid: process.pid,
-      env: {},
-    });
-
-    const surface: SurfaceRecord = {
-      id: "sidebar",
-      kind: "sidebar",
-      primary: true,
-      floating: false,
-      params: {},
-      paneId: null,
-      socket: null,
-      tty,
-      title: "Sidebar",
-    };
+    const h = await createVirtualTtyHarness({ runtime });
 
     try {
-      await mountSurface(tty.renderer, surface, {
-        runtime: stubRuntime,
-        appState,
-        mux,
-        surfaceManager,
+      const sidebar = await h.mountSurface({
+        id: "sidebar",
+        kind: "sidebar",
+        primary: true,
+        cols: 44,
+        rows: 28,
+        title: "Sidebar",
       });
-      await Bun.sleep(150);
-      tty.renderer.requestRender();
-      await Bun.sleep(50);
+
+      await sidebar.waitFor(
+        () =>
+          sidebar.getScreen().includes("Bug hunting with Tear models") &&
+          sidebar.getScreen().includes("Forked exploration") &&
+          sidebar.getScreen().includes("Moved thread continuation"),
+        { description: "filtered sidebar threads to render" },
+      );
 
       // Auto-select must skip unlisted subagents and pick the first listed Active thread in sidebar order
-      expect(appState.activeThread()).toEqual({
+      expect(h.appState.activeThread()).toEqual({
         environmentId: envMac,
         threadId: ThreadId.make("t-fork"),
       });
 
-      const rendered = dumpRenderer(tty.renderer);
+      const rendered = sidebar.getScreen();
       expect(rendered).toContain("Bug hunting with Tear models");
       expect(rendered).toContain("Forked exploration");
       expect(rendered).toContain("Moved thread continuation");
@@ -640,18 +545,20 @@ describe("SidebarSurface subagent filtering", () => {
       expect(workingHeader).toMatch(/Working\s+1\b/);
 
       // Scoping to MacBook brings back the departed source copy since its Linux continuation is out of scope
-      appState.setSelectedEnvFilter(envMac);
-      await Bun.sleep(100);
-      tty.renderer.requestRender();
-      await Bun.sleep(50);
+      h.appState.setSelectedEnvFilter(envMac);
+      await sidebar.waitFor(
+        () =>
+          sidebar.getScreen().includes("Moved thread copy") &&
+          !sidebar.getScreen().includes("Moved thread continuation"),
+        { description: "MacBook-scoped sidebar to show departed source copy" },
+      );
 
-      const macOnly = dumpRenderer(tty.renderer);
+      const macOnly = sidebar.getScreen();
       expect(macOnly).toContain("Moved thread copy");
       expect(macOnly).not.toContain("Moved thread continuation");
       expect(macOnly).not.toContain("Remote delegated review");
     } finally {
-      await tty.destroy();
-      await stubRuntime.dispose();
+      await h.cleanup();
     }
   });
 });

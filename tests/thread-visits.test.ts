@@ -3,22 +3,16 @@ import type { VisitThreadInput } from "@t3tools/client-runtime/operations";
 import {
   EnvironmentId,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   RunId,
   RuntimeRequestId,
   ThreadId,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadShell,
-  type ServerConfig,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-import * as Effect from "effect/Effect";
 import { Atom, AtomRegistry } from "effect/reactivity";
-import type net from "node:net";
-import { createSocketRenderer } from "../src/daemon/virtualTty.ts";
-import { SurfaceManager, type SurfaceRecord } from "../src/daemon/surfaceManager.ts";
-import { NoneMuxProvider } from "../src/mux/providers/none.ts";
-import type { T3ClientRuntime } from "../src/runtime/clientRuntime.ts";
 import { createAppState } from "../src/state/appState.ts";
 import {
   buildThreadStatusContext,
@@ -30,12 +24,17 @@ import {
   toVisitedThreadShell,
   type TuiThreadVisitRuntimeLike,
 } from "../src/state/threadVisits.ts";
-import { mountSurface } from "../src/ui/mountSurface.tsx";
 import { getIcons } from "../src/ui/theme/icons.ts";
-import type { KeyEvent } from "@opentui/core";
-import { createComponent } from "solid-js";
-import { render } from "@opentui/solid";
-import { T3UiProvider, useT3Ui, type T3UiContextValue } from "../src/ui/context.tsx";
+import { createVirtualTtyHarness } from "./helpers/liveTuiHarness.ts";
+import {
+  createStubRuntime,
+  makeProjectShell,
+  makeRuntimeCommand,
+  makeServerConfig,
+  makeServerProvider,
+  makeShellSnapshot,
+  makeThreadShell as makeSharedThreadShell,
+} from "./helpers/mockRuntime.ts";
 
 const ENV_LOCAL = EnvironmentId.make("env-local");
 const ENV_REMOTE = EnvironmentId.make("env-remote");
@@ -43,68 +42,28 @@ const ENV_REMOTE = EnvironmentId.make("env-remote");
 function makeThreadShell(
   overrides: Partial<OrchestrationV2ThreadShell> = {},
 ): OrchestrationV2ThreadShell {
-  const id = overrides.id ?? ThreadId.make("thread-1");
   const createdAt = DateTime.makeUnsafe("2026-12-20T11:00:00.000Z");
   const updatedAt = DateTime.makeUnsafe("2026-12-20T11:30:00.000Z");
-  return {
-    createdBy: "user",
-    creationSource: "web",
-    id,
-    projectId: ProjectId.make("proj-1"),
+  return makeSharedThreadShell({
     title: "Visit tracking test",
-    providerInstanceId: ProviderInstanceId.make("antigravity"),
-    modelSelection: {
-      instanceId: ProviderInstanceId.make("antigravity"),
-      model: "gemini-4-neon",
-    },
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: null,
-    worktreePath: null,
-    pullRequests: [],
-    lineage: {
-      parentThreadId: null,
-      relationshipToParent: null,
-      rootThreadId: id,
-    },
-    forkedFrom: null,
-    activeProviderThreadId: null,
     latestRunId: RunId.make("run-1"),
     latestRunRequestedAt: createdAt,
     latestRunStartedAt: createdAt,
     latestRunCompletedAt: null,
-    activeRunId: null,
-    activityRunStartedAt: null,
-    activityRunStatus: null,
-    blockedOnThreadWait: false,
     status: "idle",
-    lastError: null,
-    pendingRuntimeRequest: null,
-    pendingGuestMessageCount: 0,
-    latestVisibleMessage: null,
-    latestUserMessageAt: createdAt,
-    hasActionableProposedPlan: false,
-    pendingBackgroundTasks: [],
-    providerInstanceHistory: [],
-    goal: null,
     itemCount: 2,
     visibleItemCount: 2,
     createdAt,
     updatedAt,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
     lastVisitedAt: DateTime.makeUnsafe("2026-12-20T11:15:00.000Z"),
-    deletedAt: null,
     ...overrides,
-  };
+  });
 }
 
-function makeSnapshot(threads: ReadonlyArray<OrchestrationV2ThreadShell>): OrchestrationV2ShellSnapshot {
-  return {
-    projects: [],
-    threads,
-  } as unknown as OrchestrationV2ShellSnapshot;
+function makeSnapshot(
+  threads: ReadonlyArray<OrchestrationV2ThreadShell>,
+): OrchestrationV2ShellSnapshot {
+  return makeShellSnapshot({ projects: [], threads });
 }
 
 function setupTracker(initialThreads: ReadonlyArray<OrchestrationV2ThreadShell>, nowMs: number) {
@@ -123,13 +82,13 @@ function setupTracker(initialThreads: ReadonlyArray<OrchestrationV2ThreadShell>,
         sessionGenerationAtom: () => sessionGenerationAtom,
       },
       threadCommands: {
-        visit: {
-          label: "test:thread:visit",
-          run: (_reg, value) =>
-            Effect.sync(() => {
-              visits.push(value);
-            }),
-        },
+        visit: makeRuntimeCommand<
+          { readonly environmentId: EnvironmentId; readonly input: VisitThreadInput },
+          undefined
+        >("test:thread:visit", (value) => {
+          visits.push(value);
+          return undefined;
+        }),
       },
     },
   };
@@ -427,18 +386,8 @@ describe("createTuiThreadVisitTracker", () => {
   });
 });
 
-function dumpRenderer(renderer: {
-  currentRenderBuffer: { getSpanLines(): Array<{ spans: Array<{ text: string }> }> };
-}): string {
-  return renderer.currentRenderBuffer
-    .getSpanLines()
-    .map((line) => line.spans.map((s) => s.text).join(""))
-    .join("\n");
-}
-
 describe("Surface integration for visit tracking, shared status context, and multi-env scoping", () => {
   test("ThreadSurface automatically dispatches visit on view and DetailsSurface uses bound env serverConfig + shared status context", async () => {
-    const registry = AtomRegistry.make();
     const projectId = ProjectId.make("proj-1");
     const parentId = ThreadId.make("thread-parent");
     const childId = ThreadId.make("thread-child");
@@ -478,178 +427,109 @@ describe("Surface integration for visit tracking, shared status context, and mul
       },
     });
 
-    const catalogAtom = Atom.make({
-      entries: new Map([
-        [ENV_LOCAL, { enabled: true, target: { label: "Local" }, unsupportedReason: undefined }],
-        [ENV_REMOTE, { enabled: true, target: { label: "Remote" }, unsupportedReason: undefined }],
-      ]),
-    });
-
-    const snapshotsAtom = Atom.make<ReadonlyMap<EnvironmentId, OrchestrationV2ShellSnapshot>>(
-      new Map([
-        [ENV_LOCAL, makeSnapshot([])],
-        [
-          ENV_REMOTE,
-          {
-            projects: [{ id: projectId, title: "remote-repo", workspaceRoot: "/remote", scripts: [] }],
-            threads: [parentThread, childApproval],
-          } as unknown as OrchestrationV2ShellSnapshot,
-        ],
-      ]),
-    );
-
-    const serverConfigsAtom = Atom.make<ReadonlyMap<EnvironmentId, ServerConfig>>(
-      new Map([
-        [
-          ENV_LOCAL,
-          {
-            environment: { serverVersion: "1.0.0-local" },
+    const runtime = createStubRuntime({
+      environments: [
+        {
+          environmentId: ENV_LOCAL,
+          label: "Local",
+          snapshot: makeShellSnapshot(),
+          serverConfig: makeServerConfig({
+            environment: { environmentId: ENV_LOCAL, label: "Local", serverVersion: "1.0.0-local" },
             providers: [
-              {
+              makeServerProvider({
                 instanceId: ProviderInstanceId.make("local-prov"),
-                driver: "codex",
+                driver: ProviderDriverKind.make("codex"),
                 displayName: "Local Quota",
                 models: [],
                 usageLimits: {
-                  windows: [{ label: "Local5h", usedPercent: 10 }],
+                  checkedAt: "2026-12-20T11:55:00.000Z",
+                  windows: [
+                    {
+                      id: "local-5h",
+                      kind: "session",
+                      label: "Local5h",
+                      usedPercent: 10,
+                    },
+                  ],
                 },
-              },
+              }),
             ],
             availableEditors: ["zed"],
-          } as unknown as ServerConfig,
-        ],
-        [
-          ENV_REMOTE,
-          {
-            environment: { serverVersion: "2.5.0-remote" },
+          }),
+        },
+        {
+          environmentId: ENV_REMOTE,
+          label: "Remote",
+          snapshot: makeShellSnapshot({
+            projects: [makeProjectShell({ id: projectId, title: "remote-repo", workspaceRoot: "/remote" })],
+            threads: [parentThread, childApproval],
+          }),
+          serverConfig: makeServerConfig({
+            environment: { environmentId: ENV_REMOTE, label: "Remote", serverVersion: "2.5.0-remote" },
             providers: [
-              {
+              makeServerProvider({
                 instanceId: ProviderInstanceId.make("remote-prov"),
-                driver: "claudeAgent",
+                driver: ProviderDriverKind.make("claudeAgent"),
                 displayName: "Remote Quota",
                 models: [],
                 usageLimits: {
-                  windows: [{ label: "Remote5h", usedPercent: 75 }],
+                  checkedAt: "2026-12-20T11:55:00.000Z",
+                  windows: [
+                    {
+                      id: "remote-5h",
+                      kind: "session",
+                      label: "Remote5h",
+                      usedPercent: 75,
+                    },
+                  ],
                 },
-              },
-            ],
-            availableEditors: ["code"],
-          } as unknown as ServerConfig,
-        ],
-      ]),
-    );
-
-    const stubRuntime = {
-      discovered: null,
-      hasAuth: false,
-      registry,
-      atoms: {
-        catalog: {
-          catalogValueAtom: catalogAtom,
-          sessionGenerationAtom: () => Atom.make(1),
-        },
-        allShellSnapshotsAtom: snapshotsAtom,
-        allServerConfigsAtom: serverConfigsAtom,
-        server: { configValueAtom: () => Atom.make(null) },
-        shell: { stateValueAtom: () => Atom.make(null) },
-        vcs: { status: () => Atom.make({ _tag: "Initial" }) },
-        threadCommands: {
-          visit: {
-            label: "test:thread:visit",
-            run: (_reg: unknown, value: { environmentId: EnvironmentId; input: VisitThreadInput }) =>
-              Effect.sync(() => {
-                visits.push(value);
               }),
-          },
+            ],
+            availableEditors: ["vscode"],
+          }),
         },
-        threadDetails: {
-          threadAtom: () => Atom.make(null),
-          isolatedTimelineVisibleTurnItemsAtom: () => Atom.make([]),
-          pendingRequestsAtom: () => Atom.make(null),
-          queueWorkflowAtom: () => Atom.make(null),
-          checkpointSummariesAtom: () => Atom.make([]),
-          turnSubagentsAtom: () => Atom.make(null),
-        },
+      ],
+      threadCommands: {
+        visit: makeRuntimeCommand<
+          { readonly environmentId: EnvironmentId; readonly input: VisitThreadInput },
+          undefined
+        >("test:thread:visit", (value) => {
+          visits.push(value);
+          return undefined;
+        }),
       },
-      notifyWakeup() {},
-      async dispose() {
-        await registry.dispose();
-      },
-    } as unknown as T3ClientRuntime;
+    });
 
     const appState = createAppState();
     appState.setActiveEnvironmentId(ENV_LOCAL);
-    const mux = new NoneMuxProvider();
-    const surfaceManager = new SurfaceManager({
-      runtime: stubRuntime,
-      appState,
-      mux,
-      socketPath: "/tmp/unused.sock",
-      cliEntryPath: "/unused",
-      mountFn: mountSurface,
-      onQuit: async () => {},
-    });
-
-    const fakeSocket = {
-      destroyed: false,
-      writable: true,
-      write: () => true,
-    } as unknown as net.Socket;
-
-    const threadTty = await createSocketRenderer(fakeSocket, {
-      surfaceId: "thread-remote",
-      cols: 80,
-      rows: 24,
-      pid: process.pid,
-      env: {},
-    });
-    const detailsTty = await createSocketRenderer(fakeSocket, {
-      surfaceId: "details-remote",
-      cols: 42,
-      rows: 38,
-      pid: process.pid,
-      env: {},
-    });
-
-    const threadSurface: SurfaceRecord = {
-      id: "thread-remote",
-      kind: "thread",
-      primary: false,
-      floating: false,
-      params: { environmentId: ENV_REMOTE, threadId: parentId },
-      paneId: null,
-      socket: null,
-      tty: threadTty,
-      title: "Thread",
-    };
-    const detailsSurface: SurfaceRecord = {
-      id: "details-remote",
-      kind: "details",
-      primary: false,
-      floating: false,
-      params: { environmentId: ENV_REMOTE, threadId: parentId },
-      paneId: null,
-      socket: null,
-      tty: detailsTty,
-      title: "Thread Info",
-    };
+    const h = await createVirtualTtyHarness({ runtime, appState });
 
     try {
-      await mountSurface(threadTty.renderer, threadSurface, {
-        runtime: stubRuntime,
-        appState,
-        mux,
-        surfaceManager,
+      await h.mountSurface({
+        id: "thread-remote",
+        kind: "thread",
+        cols: 80,
+        rows: 24,
+        params: { environmentId: ENV_REMOTE, threadId: parentId },
+        title: "Thread",
       });
-      await mountSurface(detailsTty.renderer, detailsSurface, {
-        runtime: stubRuntime,
-        appState,
-        mux,
-        surfaceManager,
+      const details = await h.mountSurface({
+        id: "details-remote",
+        kind: "details",
+        cols: 42,
+        rows: 38,
+        params: { environmentId: ENV_REMOTE, threadId: parentId },
+        title: "Thread Info",
       });
-      await Bun.sleep(150);
-      detailsTty.renderer.requestRender();
-      await Bun.sleep(50);
+
+      await details.waitFor(
+        () =>
+          visits.length === 1 &&
+          details.getScreen().includes("Server v2.5.0-remote") &&
+          details.getScreen().includes("Remote Quota") &&
+          details.getScreen().includes("Approval"),
+        { description: "ThreadSurface visit dispatch and DetailsSurface remote config render" },
+      );
 
       // ThreadSurface automatically dispatched an opened visit to ENV_REMOTE
       expect(visits).toEqual([
@@ -665,22 +545,19 @@ describe("Surface integration for visit tracking, shared status context, and mul
 
       // DetailsSurface uses ENV_REMOTE's serverConfig (version + providers/usageLimits, not ENV_LOCAL)
       // and renders the rolled-up subagent Approval status from shared threadStatusContext
-      const renderedDetails = dumpRenderer(detailsTty.renderer);
+      const renderedDetails = details.getScreen();
       expect(renderedDetails).toContain("Server v2.5.0-remote");
       expect(renderedDetails).not.toContain("1.0.0-local");
       expect(renderedDetails).toContain("Remote Quota");
       expect(renderedDetails).not.toContain("Local Quota");
       expect(renderedDetails).toContain("Approval");
     } finally {
-      await threadTty.destroy();
-      await detailsTty.destroy();
-      await stubRuntime.dispose();
+      await h.cleanup();
     }
   });
 
   test("excludes unsupported environments, handles thread.toggleRead commands, and scopes Sidebar inline rename to row env", async () => {
     const ENV_UNSUPPORTED = EnvironmentId.make("env-unsupported");
-    const registry = AtomRegistry.make();
     const projectId = ProjectId.make("proj-1");
     const localThreadId = ThreadId.make("thread-local");
     const remoteThreadId = ThreadId.make("thread-remote");
@@ -715,174 +592,76 @@ describe("Surface integration for visit tracking, shared status context, and mul
       lastVisitedAt: DateTime.makeUnsafe("2026-12-20T11:50:00.000Z"),
     });
 
-    const catalogAtom = Atom.make({
-      entries: new Map<
-        EnvironmentId,
-        { enabled: boolean; target: { label: string }; unsupportedReason: string | undefined }
-      >([
-        [ENV_LOCAL, { enabled: true, target: { label: "Local" }, unsupportedReason: undefined }],
-        [ENV_REMOTE, { enabled: true, target: { label: "Remote" }, unsupportedReason: undefined }],
-        [
-          ENV_UNSUPPORTED,
-          { enabled: true, target: { label: "Outdated" }, unsupportedReason: "protocol_mismatch" },
-        ],
-      ]),
-    });
-
-    const snapshotsAtom = Atom.make<ReadonlyMap<EnvironmentId, OrchestrationV2ShellSnapshot>>(
-      new Map([
-        [
-          ENV_LOCAL,
-          {
-            projects: [{ id: projectId, title: "local", workspaceRoot: "/local", scripts: [] }],
+    const runtime = createStubRuntime({
+      environments: [
+        {
+          environmentId: ENV_LOCAL,
+          label: "Local",
+          snapshot: makeShellSnapshot({
+            projects: [makeProjectShell({ id: projectId, title: "local", workspaceRoot: "/local" })],
             threads: [localUnread],
-          } as unknown as OrchestrationV2ShellSnapshot,
-        ],
-        [
-          ENV_REMOTE,
-          {
-            projects: [{ id: projectId, title: "remote", workspaceRoot: "/remote", scripts: [] }],
+          }),
+        },
+        {
+          environmentId: ENV_REMOTE,
+          label: "Remote",
+          snapshot: makeShellSnapshot({
+            projects: [makeProjectShell({ id: projectId, title: "remote", workspaceRoot: "/remote" })],
             threads: [remoteThread],
-          } as unknown as OrchestrationV2ShellSnapshot,
-        ],
-      ]),
-    );
-
-    const stubRuntime = {
-      discovered: null,
-      hasAuth: false,
-      registry,
-      atoms: {
-        catalog: {
-          catalogValueAtom: catalogAtom,
-          sessionGenerationAtom: () => Atom.make(1),
+          }),
         },
-        allShellSnapshotsAtom: snapshotsAtom,
-        allServerConfigsAtom: Atom.make(new Map()),
-        server: { configValueAtom: () => Atom.make(null) },
-        shell: { stateValueAtom: () => Atom.make(null) },
-        threadCommands: {
-          visit: {
-            label: "test:visit",
-            run: (_reg: unknown, value: { environmentId: EnvironmentId; input: VisitThreadInput }) =>
-              Effect.sync(() => {
-                visits.push(value);
-              }),
-          },
-          markUnread: {
-            label: "test:markUnread",
-            run: (
-              _reg: unknown,
-              value: { environmentId: EnvironmentId; input: { readonly threadId: ThreadId } },
-            ) =>
-              Effect.sync(() => {
-                markUnreads.push(value);
-              }),
-          },
-          updateMetadata: {
-            label: "test:updateMetadata",
-            run: (
-              _reg: unknown,
-              value: {
-                environmentId: EnvironmentId;
-                input: { readonly threadId: ThreadId; readonly title?: string };
-              },
-            ) =>
-              Effect.sync(() => {
-                metadataUpdates.push(value);
-              }),
-          },
+        {
+          environmentId: ENV_UNSUPPORTED,
+          label: "Outdated",
+          unsupportedReason: "protocol_mismatch",
         },
-        threadDetails: {
-          threadAtom: () => Atom.make(null),
-          isolatedTimelineVisibleTurnItemsAtom: () => Atom.make([]),
-          pendingRequestsAtom: () => Atom.make(null),
-          queueWorkflowAtom: () => Atom.make(null),
-          checkpointSummariesAtom: () => Atom.make([]),
-        },
+      ],
+      threadCommands: {
+        visit: makeRuntimeCommand<
+          { readonly environmentId: EnvironmentId; readonly input: VisitThreadInput },
+          undefined
+        >("test:visit", (value) => {
+          visits.push(value);
+          return undefined;
+        }),
+        markUnread: makeRuntimeCommand<
+          { readonly environmentId: EnvironmentId; readonly input: { readonly threadId: ThreadId } },
+          undefined
+        >("test:markUnread", (value) => {
+          markUnreads.push(value);
+          return undefined;
+        }),
+        updateMetadata: makeRuntimeCommand<
+          {
+            readonly environmentId: EnvironmentId;
+            readonly input: { readonly threadId: ThreadId; readonly title?: string };
+          },
+          undefined
+        >("test:updateMetadata", (value) => {
+          metadataUpdates.push(value);
+          return undefined;
+        }),
       },
-      notifyWakeup() {},
-      async dispose() {
-        await registry.dispose();
-      },
-    } as unknown as T3ClientRuntime;
+    });
 
     const appState = createAppState();
     appState.selectThread(ENV_LOCAL, localThreadId, false);
-    const mux = new NoneMuxProvider();
-    const surfaceManager = new SurfaceManager({
-      runtime: stubRuntime,
-      appState,
-      mux,
-      socketPath: "/tmp/unused.sock",
-      cliEntryPath: "/unused",
-      mountFn: mountSurface,
-      onQuit: async () => {},
-    });
+    const h = await createVirtualTtyHarness({ runtime, appState });
 
-    const fakeSocket = {
-      destroyed: false,
-      writable: true,
-      write: () => true,
-    } as unknown as net.Socket;
-    const probeTty = await createSocketRenderer(fakeSocket, {
-      surfaceId: "probe",
-      cols: 60,
-      rows: 20,
-      pid: process.pid,
-      env: {},
-    });
-    const sidebarTty = await createSocketRenderer(fakeSocket, {
-      surfaceId: "sidebar-rename",
-      cols: 44,
-      rows: 24,
-      pid: process.pid,
-      env: {},
-    });
-
-    const probeSurface: SurfaceRecord = {
-      id: "probe",
-      kind: "sidebar",
-      primary: false,
-      floating: false,
-      params: {},
-      paneId: null,
-      socket: null,
-      tty: probeTty,
-      title: "Probe",
-    };
-    const sidebarSurface: SurfaceRecord = {
-      id: "sidebar-rename",
-      kind: "sidebar",
-      primary: true,
-      floating: false,
-      params: {},
-      paneId: null,
-      socket: null,
-      tty: sidebarTty,
-      title: "Sidebar",
-    };
-
-    let capturedUi: T3UiContextValue | null = null;
     try {
-      await render(
-        () =>
-          createComponent(T3UiProvider, {
-            managerContext: { runtime: stubRuntime, appState, mux, surfaceManager },
-            surface: probeSurface,
-            get children() {
-              capturedUi = useT3Ui();
-              return null;
-            },
-          }),
-        probeTty.renderer,
-      );
+      const probe = await h.mountWithUi({
+        id: "probe",
+        kind: "sidebar",
+        cols: 60,
+        rows: 20,
+        title: "Probe",
+      });
 
       // enabledEnvironmentIds excludes ENV_UNSUPPORTED even though enabled: true
-      expect(capturedUi!.environmentIds()).toEqual([ENV_LOCAL, ENV_REMOTE]);
+      expect(probe.ui.environmentIds()).toEqual([ENV_LOCAL, ENV_REMOTE]);
 
       // thread.toggleRead on unread completed thread sends visit with server timestamp
-      await capturedUi!.dispatchCommand("thread.toggleRead");
+      await probe.ui.dispatchCommand("thread.toggleRead");
       expect(visits).toEqual([
         {
           environmentId: ENV_LOCAL,
@@ -892,44 +671,30 @@ describe("Surface integration for visit tracking, shared status context, and mul
 
       // thread.toggleRead on interrupted thread refuses to call markUnread
       appState.selectThread(ENV_REMOTE, remoteThreadId, false);
-      await capturedUi!.dispatchCommand("thread.toggleRead");
+      await probe.ui.dispatchCommand("thread.toggleRead");
       expect(markUnreads).toHaveLength(0);
 
       // Reset active thread to ENV_LOCAL so primaryEnvId() === ENV_LOCAL, then rename ENV_REMOTE row in Sidebar
       appState.selectThread(ENV_LOCAL, localThreadId, false);
-      await mountSurface(sidebarTty.renderer, sidebarSurface, {
-        runtime: stubRuntime,
-        appState,
-        mux,
-        surfaceManager,
+      const sidebar = await h.mountSurface({
+        id: "sidebar-rename",
+        kind: "sidebar",
+        primary: true,
+        cols: 44,
+        rows: 24,
+        title: "Sidebar",
       });
-      await Bun.sleep(100);
-
-      const makeKey = (name: string, sequence: string): KeyEvent => {
-        let prevented = false;
-        return {
-          name,
-          sequence,
-          ctrl: false,
-          meta: false,
-          shift: false,
-          option: false,
-          get defaultPrevented() {
-            return prevented;
-          },
-          preventDefault() {
-            prevented = true;
-          },
-        } as unknown as KeyEvent;
-      };
+      await sidebar.waitForText("Remote rename target");
 
       // Move cursor to the second thread row (Remote rename target) and press F2 + Return
-      sidebarTty.renderer.keyInput.emit("keypress", makeKey("down", "\x1b[B"));
+      sidebar.emitKey({ name: "down", sequence: "\x1b[B" });
       await Bun.sleep(30);
-      sidebarTty.renderer.keyInput.emit("keypress", makeKey("f2", "\x1bOQ"));
+      sidebar.emitKey({ name: "f2", sequence: "\x1bOQ" });
       await Bun.sleep(30);
-      sidebarTty.renderer.keyInput.emit("keypress", makeKey("return", "\r"));
-      await Bun.sleep(50);
+      sidebar.emitKey({ name: "return", sequence: "\r" });
+      await sidebar.waitFor(() => metadataUpdates.length === 1, {
+        description: "inline rename updateMetadata dispatch",
+      });
 
       expect(metadataUpdates).toEqual([
         {
@@ -938,14 +703,11 @@ describe("Surface integration for visit tracking, shared status context, and mul
         },
       ]);
     } finally {
-      await probeTty.destroy();
-      await sidebarTty.destroy();
-      await stubRuntime.dispose();
+      await h.cleanup();
     }
   });
 
   test("shares threadStatusContext across ThreadSurface header, Recent threads, and OverlaySurface switcher preview", async () => {
-    const registry = AtomRegistry.make();
     const projectId = ProjectId.make("proj-1");
     const approvalParentId = ThreadId.make("parent-running-approval");
     const approvalChildId = ThreadId.make("child-needs-approval");
@@ -1009,170 +771,77 @@ describe("Surface integration for visit tracking, shared status context, and mul
       },
     });
 
-    const catalogAtom = Atom.make({
-      entries: new Map([
-        [ENV_LOCAL, { enabled: true, target: { label: "Local" }, unsupportedReason: undefined }],
-        [ENV_REMOTE, { enabled: true, target: { label: "Remote" }, unsupportedReason: undefined }],
-      ]),
-    });
-
-    const snapshotsAtom = Atom.make<ReadonlyMap<EnvironmentId, OrchestrationV2ShellSnapshot>>(
-      new Map([
-        [
-          ENV_LOCAL,
-          {
-            projects: [{ id: projectId, title: "t3pane", workspaceRoot: "/t3pane", scripts: [] }],
+    const runtime = createStubRuntime({
+      environments: [
+        {
+          environmentId: ENV_LOCAL,
+          label: "Local",
+          snapshot: makeShellSnapshot({
+            projects: [makeProjectShell({ id: projectId, title: "t3pane", workspaceRoot: "/t3pane" })],
             threads: [approvalParent, approvalChild, remoteParent],
-          } as unknown as OrchestrationV2ShellSnapshot,
-        ],
-        [
-          ENV_REMOTE,
-          {
-            projects: [{ id: projectId, title: "remote", workspaceRoot: "/remote", scripts: [] }],
+          }),
+        },
+        {
+          environmentId: ENV_REMOTE,
+          label: "Remote",
+          snapshot: makeShellSnapshot({
+            projects: [makeProjectShell({ id: projectId, title: "remote", workspaceRoot: "/remote" })],
             threads: [remoteChild],
-          } as unknown as OrchestrationV2ShellSnapshot,
-        ],
-      ]),
-    );
-
-    const stubRuntime = {
-      discovered: null,
-      hasAuth: false,
-      registry,
-      atoms: {
-        catalog: { catalogValueAtom: catalogAtom, sessionGenerationAtom: () => Atom.make(1) },
-        allShellSnapshotsAtom: snapshotsAtom,
-        allServerConfigsAtom: Atom.make(new Map()),
-        server: { configValueAtom: () => Atom.make(null) },
-        shell: { stateValueAtom: () => Atom.make(null) },
-        threadDetails: {
-          threadAtom: () => Atom.make(null),
-          isolatedTimelineVisibleTurnItemsAtom: () => Atom.make([]),
-          pendingRequestsAtom: () => Atom.make(null),
-          queueWorkflowAtom: () => Atom.make(null),
-          checkpointSummariesAtom: () => Atom.make([]),
+          }),
         },
-      },
-      notifyWakeup() {},
-      async dispose() {
-        await registry.dispose();
-      },
-    } as unknown as T3ClientRuntime;
-
-    const appState = createAppState();
-    const mux = new NoneMuxProvider();
-    const surfaceManager = new SurfaceManager({
-      runtime: stubRuntime,
-      appState,
-      mux,
-      socketPath: "/tmp/unused.sock",
-      cliEntryPath: "/unused",
-      mountFn: mountSurface,
-      onQuit: async () => {},
+      ],
     });
 
-    const fakeSocket = {
-      destroyed: false,
-      writable: true,
-      write: () => true,
-    } as unknown as net.Socket;
+    const h = await createVirtualTtyHarness({ runtime });
+    const icons = getIcons(h.appState.tuiSettings().nerdFontIcons);
 
-    const headerApprovalTty = await createSocketRenderer(fakeSocket, {
-      surfaceId: "thread-approval",
-      cols: 100,
-      rows: 24,
-      pid: process.pid,
-      env: {},
-    });
-    const headerRemoteTty = await createSocketRenderer(fakeSocket, {
-      surfaceId: "thread-remote-working",
-      cols: 100,
-      rows: 24,
-      pid: process.pid,
-      env: {},
-    });
-    const overlayTty = await createSocketRenderer(fakeSocket, {
-      surfaceId: "overlay-switcher",
-      cols: 100,
-      rows: 26,
-      pid: process.pid,
-      env: {},
-    });
-
-    const icons = getIcons(appState.tuiSettings().nerdFontIcons);
     try {
-      await mountSurface(
-        headerApprovalTty.renderer,
-        {
-          id: "thread-approval",
-          kind: "thread",
-          primary: false,
-          floating: false,
-          params: { environmentId: ENV_LOCAL, threadId: approvalParentId },
-          paneId: null,
-          socket: null,
-          tty: headerApprovalTty,
-          title: "Thread",
-        },
-        { runtime: stubRuntime, appState, mux, surfaceManager },
-      );
-      await mountSurface(
-        headerRemoteTty.renderer,
-        {
-          id: "thread-remote-working",
-          kind: "thread",
-          primary: false,
-          floating: false,
-          params: { environmentId: ENV_LOCAL, threadId: remoteParentId },
-          paneId: null,
-          socket: null,
-          tty: headerRemoteTty,
-          title: "Thread",
-        },
-        { runtime: stubRuntime, appState, mux, surfaceManager },
-      );
-      appState.setOverlay({ kind: "thread-switcher" });
-      await mountSurface(
-        overlayTty.renderer,
-        {
-          id: "overlay-switcher",
-          kind: "overlay",
-          primary: false,
-          floating: true,
-          params: {},
-          paneId: null,
-          socket: null,
-          tty: overlayTty,
-          title: "Overlay",
-        },
-        { runtime: stubRuntime, appState, mux, surfaceManager },
-      );
+      const headerApproval = await h.mountSurface({
+        id: "thread-approval",
+        kind: "thread",
+        cols: 100,
+        rows: 24,
+        params: { environmentId: ENV_LOCAL, threadId: approvalParentId },
+        title: "Thread",
+      });
+      const headerRemote = await h.mountSurface({
+        id: "thread-remote-working",
+        kind: "thread",
+        cols: 100,
+        rows: 24,
+        params: { environmentId: ENV_LOCAL, threadId: remoteParentId },
+        title: "Thread",
+      });
+      h.appState.setOverlay({ kind: "thread-switcher" });
+      const overlay = await h.mountSurface({
+        id: "overlay-switcher",
+        kind: "overlay",
+        floating: true,
+        cols: 100,
+        rows: 26,
+        title: "Overlay",
+      });
 
-      await Bun.sleep(150);
-      headerApprovalTty.renderer.requestRender();
-      headerRemoteTty.renderer.requestRender();
-      overlayTty.renderer.requestRender();
-      await Bun.sleep(50);
+      await headerApproval.waitForText("Parent with child approval");
+      await headerRemote.waitForText("Parent with remote child");
+      await overlay.waitForText("Approval");
 
       // 1. Running parent with child subagent approval shows warning icon `!` in header (not spinner)
-      const approvalHeaderLine = dumpRenderer(headerApprovalTty.renderer).split("\n")[0] ?? "";
+      const approvalHeaderLine = headerApproval.getScreen().split("\n")[0] ?? "";
       expect(approvalHeaderLine).toContain("Parent with child approval");
       expect(approvalHeaderLine).toContain(icons.warning);
 
       // 2. Completed parent with remote delegated child running spins in header (Braille spinner frame)
-      const remoteHeaderLine = dumpRenderer(headerRemoteTty.renderer).split("\n")[0] ?? "";
+      const remoteHeaderLine = headerRemote.getScreen().split("\n")[0] ?? "";
       expect(remoteHeaderLine).toContain("Parent with remote child");
       expect(remoteHeaderLine).toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/);
 
       // 3. OverlaySurface thread-switcher preview shows rolled-up Approval badge
-      const renderedOverlay = dumpRenderer(overlayTty.renderer);
+      const renderedOverlay = overlay.getScreen();
       expect(renderedOverlay).toContain("Parent with child approval");
       expect(renderedOverlay).toContain("Approval");
     } finally {
-      await headerApprovalTty.destroy();
-      await headerRemoteTty.destroy();
-      await overlayTty.destroy();
-      await stubRuntime.dispose();
+      await h.cleanup();
     }
   });
 });

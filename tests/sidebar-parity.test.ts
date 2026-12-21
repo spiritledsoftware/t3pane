@@ -4,21 +4,14 @@ import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
 import {
   EnvironmentId,
   ProjectId,
-  ProviderInstanceId,
   RunId,
   RuntimeRequestId,
   ThreadId,
+  type OrchestrationProjectShell,
   type OrchestrationV2ThreadShell,
   type ThreadPullRequestLink,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-import * as Effect from "effect/Effect";
-import { Atom, AtomRegistry } from "effect/reactivity";
-import type net from "node:net";
-import { createSocketRenderer } from "../src/daemon/virtualTty.ts";
-import { SurfaceManager, type SurfaceRecord } from "../src/daemon/surfaceManager.ts";
-import { NoneMuxProvider } from "../src/mux/providers/none.ts";
-import type { T3ClientRuntime } from "../src/runtime/clientRuntime.ts";
 import { createAppState } from "../src/state/appState.ts";
 import {
   MAX_TIMER_DELAY_MS,
@@ -39,14 +32,17 @@ import {
   presentThreadForStatus,
   resolveThreadStatusKind,
 } from "../src/state/threadStatus.ts";
-import { formatRelativeTime, T3UiProvider, useT3Ui, type T3UiContextValue } from "../src/ui/context.tsx";
-import { mountSurface } from "../src/ui/mountSurface.tsx";
+import { formatRelativeTime } from "../src/ui/context.tsx";
 import { SidebarSurface } from "../src/ui/surfaces/SidebarSurface.tsx";
-import { render } from "@opentui/solid";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { createComponent } from "solid-js";
+import { createVirtualTtyHarness } from "./helpers/liveTuiHarness.ts";
+import {
+  createStubRuntime as createSharedStubRuntime,
+  makeProjectShell,
+  makeRuntimeCommand,
+  makeShellSnapshot,
+  makeThreadShell,
+} from "./helpers/mockRuntime.ts";
 
 const ENV_LOCAL = EnvironmentId.make("env-local");
 const ENV_REMOTE = EnvironmentId.make("env-remote");
@@ -62,58 +58,22 @@ function makeThread(
   const threadId = ThreadId.make(id);
   const createdAt = DateTime.makeUnsafe("2026-12-20T10:00:00.000Z");
   const updatedAt = DateTime.makeUnsafe("2026-12-20T10:30:00.000Z");
-  return {
-    createdBy: "user",
-    creationSource: "web",
+  return makeThreadShell({
     id: threadId,
     projectId: PROJ_1,
     title: `Thread ${id}`,
-    providerInstanceId: ProviderInstanceId.make("antigravity"),
-    modelSelection: {
-      instanceId: ProviderInstanceId.make("antigravity"),
-      model: "gemini-4-neon",
-    },
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: null,
-    worktreePath: null,
-    pullRequests: [],
-    lineage: {
-      parentThreadId: null,
-      relationshipToParent: null,
-      rootThreadId: threadId,
-    },
-    forkedFrom: null,
-    activeProviderThreadId: null,
     latestRunId: RunId.make(`run-${id}`),
     latestRunRequestedAt: createdAt,
     latestRunStartedAt: createdAt,
     latestRunCompletedAt: updatedAt,
-    activeRunId: null,
-    activityRunStartedAt: null,
-    activityRunStatus: null,
-    blockedOnThreadWait: false,
     status: "completed",
-    lastError: null,
-    pendingRuntimeRequest: null,
-    pendingGuestMessageCount: 0,
-    latestVisibleMessage: null,
-    latestUserMessageAt: createdAt,
-    hasActionableProposedPlan: false,
-    pendingBackgroundTasks: [],
-    providerInstanceHistory: [],
-    goal: null,
     itemCount: 2,
     visibleItemCount: 2,
     createdAt,
     updatedAt,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
     lastVisitedAt: updatedAt,
-    deletedAt: null,
     ...overrides,
-  };
+  });
 }
 
 function makePrLink(
@@ -146,66 +106,33 @@ function makePrLink(
   };
 }
 
-function dumpRenderer(renderer: {
-  currentRenderBuffer: { getSpanLines(): Array<{ spans: Array<{ text: string }> }> };
-}): string {
-  return renderer.currentRenderBuffer
-    .getSpanLines()
-    .map((line) => line.spans.map((s) => s.text).join(""))
-    .join("\n");
-}
-
-function createStubRuntime(
-  registry: AtomRegistry.AtomRegistry,
+function createSidebarTestRuntime(
   threads: ReadonlyArray<OrchestrationV2ThreadShell>,
-  projects: ReadonlyArray<{ id: ProjectId; title: string; workspaceRoot: string; scripts: [] }> = [
-    { id: PROJ_1, title: "t3pane", workspaceRoot: "/repo", scripts: [] },
+  projects: ReadonlyArray<OrchestrationProjectShell> = [
+    makeProjectShell({ id: PROJ_1, title: "t3pane", workspaceRoot: "/repo" }),
   ],
   recordedCommands?: Array<{ kind: string; input: unknown }>,
-): T3ClientRuntime {
-  const catalogAtom = Atom.make({
-    isReady: true,
-    entries: new Map([
-      [ENV_LOCAL, { enabled: true, target: { environmentId: ENV_LOCAL, label: "Local" } }],
-    ]),
-  });
-  const snapshotsAtom = Atom.make(new Map([[ENV_LOCAL, { projects, threads }]]));
-  const makeCmd = (kind: string) => ({
-    run: (_reg: unknown, arg: { input: unknown }) =>
-      Effect.sync(() => {
-        recordedCommands?.push({ kind, input: arg.input });
-      }),
-  });
-  return {
-    discovered: null,
-    hasAuth: false,
-    registry,
-    atoms: {
-      catalog: { catalogValueAtom: catalogAtom },
-      allShellSnapshotsAtom: snapshotsAtom,
-      allServerConfigsAtom: Atom.make(new Map()),
-      server: { configValueAtom: () => Atom.make(null) },
-      shell: { stateValueAtom: () => Atom.make(null) },
-      vcs: { status: () => Atom.make({ _tag: "Initial" }) },
-      threadCommands: {
-        snooze: makeCmd("snooze"),
-        unsnooze: makeCmd("unsnooze"),
-        archive: makeCmd("archive"),
+) {
+  const makeCmd = (kind: string) =>
+    makeRuntimeCommand<{ readonly input: unknown }, undefined>(`test:${kind}`, (arg) => {
+      recordedCommands?.push({ kind, input: arg.input });
+      return undefined;
+    });
+
+  return createSharedStubRuntime({
+    environments: [
+      {
+        environmentId: ENV_LOCAL,
+        label: "Local",
+        snapshot: makeShellSnapshot({ projects, threads }),
       },
-      threadDetails: {
-        threadAtom: () => Atom.make(null),
-        isolatedTimelineVisibleTurnItemsAtom: () => Atom.make([]),
-        pendingRequestsAtom: () => Atom.make(null),
-        queueWorkflowAtom: () => Atom.make(null),
-        checkpointSummariesAtom: () => Atom.make([]),
-        turnSubagentsAtom: () => Atom.make(null),
-      },
+    ],
+    threadCommands: {
+      snooze: makeCmd("snooze"),
+      unsnooze: makeCmd("unsnooze"),
+      archive: makeCmd("archive"),
     },
-    notifyWakeup() {},
-    async dispose() {
-      await registry.dispose();
-    },
-  } as unknown as T3ClientRuntime;
+  });
 }
 
 describe("sidebar shelf sorting & listedThreads parity", () => {
@@ -877,15 +804,11 @@ describe("sidebar row timestamps & durations parity", () => {
 
 describe("SidebarSurface, DetailsSurface, and context parity", () => {
   test("renders pinned groups together, filters dismissed PR badges, highlights open PR, and wakes expired snoozes", async () => {
-    const prevXdg = process.env.XDG_CONFIG_HOME;
-    const tempXdg = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-sidebar-parity-"));
-    process.env.XDG_CONFIG_HOME = tempXdg;
-    const registry = AtomRegistry.make();
     const nowMs = Date.now();
     const wakeSoonIso = new Date(nowMs + 600).toISOString();
     const group = { id: "grp-1", name: "Release" };
 
-    const stubRuntime = createStubRuntime(registry, [
+    const runtime = createSidebarTestRuntime([
       makeThread("t-pin", {
         title: "Pinned leader",
         group,
@@ -925,55 +848,27 @@ describe("SidebarSurface, DetailsSurface, and context parity", () => {
       }),
     ]);
 
-    const appState = createAppState();
-    const mux = new NoneMuxProvider();
-    const surfaceManager = new SurfaceManager({
-      runtime: stubRuntime,
-      appState,
-      mux,
-      socketPath: "/tmp/unused.sock",
-      cliEntryPath: "/unused",
-      mountFn: mountSurface,
-      onQuit: async () => {},
-    });
-
-    const fakeSocket = {
-      destroyed: false,
-      writable: true,
-      write: () => true,
-    } as unknown as net.Socket;
-    const tty = await createSocketRenderer(fakeSocket, {
-      surfaceId: "sidebar",
-      cols: 44,
-      rows: 26,
-      pid: process.pid,
-      env: {},
-    });
-
-    const surface: SurfaceRecord = {
-      id: "sidebar",
-      kind: "sidebar",
-      primary: true,
-      floating: false,
-      params: {},
-      paneId: null,
-      socket: null,
-      tty,
-      title: "Sidebar",
-    };
+    const h = await createVirtualTtyHarness({ runtime, isolateHome: true });
 
     try {
-      await mountSurface(tty.renderer, surface, {
-        runtime: stubRuntime,
-        appState,
-        mux,
-        surfaceManager,
+      const sidebar = await h.mountSurface({
+        id: "sidebar",
+        kind: "sidebar",
+        primary: true,
+        cols: 44,
+        rows: 26,
+        title: "Sidebar",
       });
-      await Bun.sleep(100);
-      tty.renderer.requestRender();
-      await Bun.sleep(40);
 
-      const beforeWake = dumpRenderer(tty.renderer);
+      await sidebar.waitFor(
+        () =>
+          /Pinned\s+2\b/.test(sidebar.getScreen()) &&
+          sidebar.getScreen().includes("Pinned leader") &&
+          sidebar.getScreen().includes("Group sibling"),
+        { description: "pinned group and snoozed shelf to render" },
+      );
+
+      const beforeWake = sidebar.getScreen();
       expect(beforeWake).toMatch(/Pinned\s+2\b/);
       expect(beforeWake).toContain("Release");
       expect(beforeWake).toContain("Pinned leader");
@@ -984,33 +879,25 @@ describe("SidebarSurface, DetailsSurface, and context parity", () => {
       expect(beforeWake).toMatch(/Snoozed\s+1\b/);
 
       // Wait for the hoisted one-shot snooze wake timer to fire without any snapshot update
-      await Bun.sleep(700);
-      tty.renderer.requestRender();
-      await Bun.sleep(50);
+      await sidebar.waitFor(
+        () => !/Snoozed\s+1\b/.test(sidebar.getScreen()) && sidebar.getScreen().includes("Waking soon"),
+        { description: "snoozed thread to wake automatically" },
+      );
 
-      const afterWake = dumpRenderer(tty.renderer);
+      const afterWake = sidebar.getScreen();
       expect(afterWake).not.toMatch(/Snoozed\s+1\b/);
       expect(afterWake).toContain("Waking soon");
     } finally {
-      await tty.destroy();
-      await stubRuntime.dispose();
-      if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
-      else process.env.XDG_CONFIG_HOME = prevXdg;
-      fs.rmSync(tempXdg, { recursive: true, force: true });
+      await h.cleanup();
     }
   });
 
   test("aligns thread.jump.1..9 with rendered sidebar rows across collapsed groups, boring mode, and guards snooze/archive/copy commands", async () => {
-    const prevXdg = process.env.XDG_CONFIG_HOME;
-    const tempXdg = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-sidebar-parity-"));
-    process.env.XDG_CONFIG_HOME = tempXdg;
-    const registry = AtomRegistry.make();
     const recordedCommands: Array<{ kind: string; input: unknown }> = [];
     const group = { id: "grp-col", name: "Collapsed Group" };
     const nowMs = Date.now();
 
-    const stubRuntime = createStubRuntime(
-      registry,
+    const runtime = createSidebarTestRuntime(
       [
         makeThread("t-pin", {
           title: "Pinned One",
@@ -1056,78 +943,28 @@ describe("SidebarSurface, DetailsSurface, and context parity", () => {
         }),
       ],
       [
-        { id: PROJ_1, title: "Alpha", workspaceRoot: "/alpha", scripts: [] },
-        { id: PROJ_2, title: "Beta", workspaceRoot: "/beta", scripts: [] },
+        makeProjectShell({ id: PROJ_1, title: "Alpha", workspaceRoot: "/alpha" }),
+        makeProjectShell({ id: PROJ_2, title: "Beta", workspaceRoot: "/beta" }),
       ],
       recordedCommands,
     );
 
-    const appState = createAppState();
-    appState.updatePreferences({ settledExpanded: true });
-    const mux = new NoneMuxProvider();
-    const surfaceManager = new SurfaceManager({
-      runtime: stubRuntime,
-      appState,
-      mux,
-      socketPath: "/tmp/unused.sock",
-      cliEntryPath: "/unused",
-      mountFn: mountSurface,
-      onQuit: async () => {},
-    });
-
-    const writtenOsc: string[] = [];
-    const fakeSocket = {
-      destroyed: false,
-      writable: true,
-      write: (chunk: string | Uint8Array) => {
-        writtenOsc.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
-        return true;
-      },
-    } as unknown as net.Socket;
-    const tty = await createSocketRenderer(fakeSocket, {
-      surfaceId: "sidebar",
-      cols: 44,
-      rows: 30,
-      pid: process.pid,
-      env: {},
-    });
-
-    const surface: SurfaceRecord = {
-      id: "sidebar",
-      kind: "sidebar",
-      primary: true,
-      floating: false,
-      params: {},
-      paneId: null,
-      socket: null,
-      tty,
-      title: "Sidebar",
-    };
-
-    let capturedUi: T3UiContextValue | null = null;
-    function CaptureHarness() {
-      capturedUi = useT3Ui();
-      return createComponent(SidebarSurface, { standalone: true });
-    }
+    const h = await createVirtualTtyHarness({ runtime, isolateHome: true });
+    h.appState.updatePreferences({ settledExpanded: true });
 
     try {
-      await render(
-        () =>
-          createComponent(T3UiProvider, {
-            managerContext: { runtime: stubRuntime, appState, mux, surfaceManager },
-            surface,
-            get children() {
-              return createComponent(CaptureHarness, {});
-            },
-          }),
-        tty.renderer,
-      );
-      await Bun.sleep(100);
-      tty.renderer.requestRender();
-      await Bun.sleep(40);
+      const sidebar = await h.mountWithUi({
+        id: "sidebar",
+        kind: "sidebar",
+        primary: true,
+        cols: 44,
+        rows: 30,
+        title: "Sidebar",
+        renderChild: () => createComponent(SidebarSurface, { standalone: true }),
+      });
 
-      expect(capturedUi).not.toBeNull();
-      const ui = capturedUi!;
+      await sidebar.waitForText("Pinned One");
+      const ui = sidebar.ui;
 
       // snoozeWakeClock() must advance with wall-clock Date.now() even when no snooze wake timer fired
       const mountClock = ui.snoozeWakeClock();
@@ -1137,79 +974,49 @@ describe("SidebarSurface, DetailsSurface, and context parity", () => {
       expect(ui.snoozeWakeClock()).toBeGreaterThan(mountClock);
 
       // Collapse the active group: jump #2 must skip the hidden Grouped A and land on Busy Runner / Second Active!
-      appState.setCollapsedGroups(new Set(["grp-col"]));
+      h.appState.setCollapsedGroups(new Set(["grp-col"]));
       await Bun.sleep(50);
 
       // Mount a separate T3UiProvider (simulating ThreadSurface in native split-pane mode) sharing appState
-      const peerTty = await createSocketRenderer(fakeSocket, {
-        surfaceId: "main-thread",
-        cols: 80,
-        rows: 24,
-        pid: process.pid,
-        env: {},
-      });
-      const peerSurface: SurfaceRecord = {
+      const peer = await h.mountWithUi({
         id: "main-thread",
         kind: "thread",
-        primary: false,
-        floating: false,
-        params: {},
-        paneId: null,
-        socket: null,
-        tty: peerTty,
+        cols: 80,
+        rows: 24,
         title: "Thread",
-      };
-      let peerUi: T3UiContextValue | null = null;
-      function PeerCapture() {
-        peerUi = useT3Ui();
-        return null;
-      }
+      });
       try {
-        await render(
-          () =>
-            createComponent(T3UiProvider, {
-              managerContext: { runtime: stubRuntime, appState, mux, surfaceManager },
-              surface: peerSurface,
-              get children() {
-                return createComponent(PeerCapture, {});
-              },
-            }),
-          peerTty.renderer,
-        );
-        await Bun.sleep(40);
-        expect(peerUi).not.toBeNull();
-
         // Dispatching thread.jump.2 from the peer pane must follow the sidebar's rendered rows (skipping collapsed Grouped A)
-        await peerUi!.dispatchCommand("thread.jump.2");
-        expect(appState.activeThread()?.threadId).not.toBe(ThreadId.make("t-grp-1"));
+        await peer.ui.dispatchCommand("thread.jump.2");
+        expect(h.appState.activeThread()?.threadId).not.toBe(ThreadId.make("t-grp-1"));
 
         // Owner-guarded cleanup: clearing a stale/different sidebar owner ID must not clobber the active sidebar's targets
-        appState.clearSidebarJumpTargets("old-sidebar");
-        expect(appState.sidebarJumpTargets()).not.toBeNull();
+        h.appState.clearSidebarJumpTargets("old-sidebar");
+        expect(h.appState.sidebarJumpTargets()).not.toBeNull();
       } finally {
-        await peerTty.destroy();
+        await peer.destroy();
       }
 
       await ui.dispatchCommand("thread.jump.1");
-      expect(appState.activeThread()?.threadId).toBe(ThreadId.make("t-pin"));
+      expect(h.appState.activeThread()?.threadId).toBe(ThreadId.make("t-pin"));
 
       await ui.dispatchCommand("thread.jump.2");
-      expect(appState.activeThread()?.threadId).not.toBe(ThreadId.make("t-grp-1"));
+      expect(h.appState.activeThread()?.threadId).not.toBe(ThreadId.make("t-grp-1"));
 
       // Expanded Settled shelf receives continuous jumpIndex when < 9 rows precede it
       await ui.dispatchCommand("thread.jump.4");
-      expect(appState.activeThread()?.threadId).toBe(ThreadId.make("t-settled"));
+      expect(h.appState.activeThread()?.threadId).toBe(ThreadId.make("t-settled"));
 
       // Boring mode keeps Pinned and Settled shelves while grouping Active under project folders (Alpha / Beta)
-      appState.updatePreferences({ boringSidebar: true });
-      await Bun.sleep(50);
-      tty.renderer.requestRender();
-      await Bun.sleep(30);
-      const boringRender = dumpRenderer(tty.renderer);
-      expect(boringRender).toMatch(/Pinned\s+1\b/);
-      expect(boringRender).toContain("Alpha");
-      expect(boringRender).toContain("Beta");
-      expect(boringRender).toMatch(/Settled\s+1\b/);
+      h.appState.updatePreferences({ boringSidebar: true });
+      await sidebar.waitFor(
+        () =>
+          /Pinned\s+1\b/.test(sidebar.getScreen()) &&
+          sidebar.getScreen().includes("Alpha") &&
+          sidebar.getScreen().includes("Beta") &&
+          /Settled\s+1\b/.test(sidebar.getScreen()),
+        { description: "boring sidebar shelves and project folders to render" },
+      );
 
       // Guarded snooze/archive on blocked running+approval thread must NOT dispatch and must warn
       const busyScoped = ui.allThreads().find((t) => t.thread.id === ThreadId.make("t-running"))!;
@@ -1232,32 +1039,24 @@ describe("SidebarSurface, DetailsSurface, and context parity", () => {
       expect(recordedCommands.map((c) => c.kind)).toEqual(["snooze", "archive"]);
 
       // pullRequest.copyNumber & thread.copyReference exclude dismissed tombstones
-      appState.selectThread(ENV_LOCAL, ThreadId.make("t-active-2"));
+      h.appState.selectThread(ENV_LOCAL, ThreadId.make("t-active-2"));
       await Bun.sleep(20);
       await ui.dispatchCommand("pullRequest.copyNumber");
-      expect(appState.toasts().some((t) => t.message === "No active pull request selected")).toBe(
+      expect(h.appState.toasts().some((t) => t.message === "No active pull request selected")).toBe(
         true,
       );
 
-      appState.selectThread(ENV_LOCAL, ThreadId.make("t-pin"));
+      h.appState.selectThread(ENV_LOCAL, ThreadId.make("t-pin"));
       await Bun.sleep(20);
       await ui.dispatchCommand("pullRequest.copyNumber");
-      expect(appState.toasts().some((t) => t.message === "Copied #55")).toBe(true);
+      expect(h.appState.toasts().some((t) => t.message === "Copied #55")).toBe(true);
     } finally {
-      await tty.destroy();
-      await stubRuntime.dispose();
-      if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
-      else process.env.XDG_CONFIG_HOME = prevXdg;
-      fs.rmSync(tempXdg, { recursive: true, force: true });
+      await h.cleanup();
     }
   });
 
   test("DetailsSurface excludes stack-dismissed tombstones and highlights the current open PR", async () => {
-    const prevXdg = process.env.XDG_CONFIG_HOME;
-    const tempXdg = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-sidebar-parity-"));
-    process.env.XDG_CONFIG_HOME = tempXdg;
-    const registry = AtomRegistry.make();
-    const stubRuntime = createStubRuntime(registry, [
+    const runtime = createSidebarTestRuntime([
       makeThread("t-details", {
         title: "Details PR test",
         pullRequests: [
@@ -1285,63 +1084,26 @@ describe("SidebarSurface, DetailsSurface, and context parity", () => {
 
     const appState = createAppState();
     appState.selectThread(ENV_LOCAL, ThreadId.make("t-details"));
-    const mux = new NoneMuxProvider();
-    const surfaceManager = new SurfaceManager({
-      runtime: stubRuntime,
-      appState,
-      mux,
-      socketPath: "/tmp/unused.sock",
-      cliEntryPath: "/unused",
-      mountFn: mountSurface,
-      onQuit: async () => {},
-    });
-
-    const fakeSocket = {
-      destroyed: false,
-      writable: true,
-      write: () => true,
-    } as unknown as net.Socket;
-    const tty = await createSocketRenderer(fakeSocket, {
-      surfaceId: "details",
-      cols: 44,
-      rows: 26,
-      pid: process.pid,
-      env: {},
-    });
-
-    const surface: SurfaceRecord = {
-      id: "details",
-      kind: "details",
-      primary: false,
-      floating: true,
-      params: { environmentId: ENV_LOCAL, threadId: ThreadId.make("t-details") },
-      paneId: null,
-      socket: null,
-      tty,
-      title: "Thread Info",
-    };
+    const h = await createVirtualTtyHarness({ runtime, appState, isolateHome: true });
 
     try {
-      await mountSurface(tty.renderer, surface, {
-        runtime: stubRuntime,
-        appState,
-        mux,
-        surfaceManager,
+      const details = await h.mountSurface({
+        id: "details",
+        kind: "details",
+        floating: true,
+        cols: 44,
+        rows: 26,
+        params: { environmentId: ENV_LOCAL, threadId: ThreadId.make("t-details") },
+        title: "Thread Info",
       });
-      await Bun.sleep(100);
-      tty.renderer.requestRender();
-      await Bun.sleep(40);
 
-      const rendered = dumpRenderer(tty.renderer);
+      await details.waitForText("#42");
+      const rendered = details.getScreen();
       expect(rendered).toContain("#42");
       expect(rendered).toContain("(+1)");
       expect(rendered).not.toContain("#14");
     } finally {
-      await tty.destroy();
-      await stubRuntime.dispose();
-      if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
-      else process.env.XDG_CONFIG_HOME = prevXdg;
-      fs.rmSync(tempXdg, { recursive: true, force: true });
+      await h.cleanup();
     }
   });
 });

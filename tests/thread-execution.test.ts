@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { render } from "@opentui/solid";
 import { createComponent } from "solid-js";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/models";
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
@@ -25,14 +24,8 @@ import {
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
-import * as Effect from "effect/Effect";
-import { Atom, AtomRegistry, AsyncResult } from "effect/reactivity";
-import type net from "node:net";
+import { Atom, AsyncResult } from "effect/reactivity";
 
-import { SurfaceManager, type SurfaceRecord } from "../src/daemon/surfaceManager.ts";
-import { createSocketRenderer } from "../src/daemon/virtualTty.ts";
-import { NoneMuxProvider } from "../src/mux/providers/none.ts";
-import type { T3ClientRuntime } from "../src/runtime/clientRuntime.ts";
 import { createAppState } from "../src/state/appState.ts";
 import {
   BACKGROUND_WORK_STOP_RETRY_AFTER_MS,
@@ -63,9 +56,16 @@ import {
   type ToastLevel,
 } from "../src/state/threadExecution.ts";
 import { buildThreadStatusContext, presentThreadForStatus } from "../src/state/threadStatus.ts";
-import { T3UiProvider, useT3Ui, type T3UiContextValue } from "../src/ui/context.tsx";
-import { mountSurface } from "../src/ui/mountSurface.tsx";
 import { ThreadSurface } from "../src/ui/surfaces/ThreadSurface.tsx";
+import { createVirtualTtyHarness } from "./helpers/liveTuiHarness.ts";
+import {
+  createStubRuntime,
+  makeProjectShell,
+  makeRuntimeCommand,
+  makeServerConfig,
+  makeShellSnapshot,
+  makeThreadShell,
+} from "./helpers/mockRuntime.ts";
 
 const ENV_LOCAL = EnvironmentId.make("env-local");
 const ENV_PEER = EnvironmentId.make("env-peer");
@@ -81,11 +81,8 @@ const NOW_MS = Date.parse(NOW_ISO);
 const NOW_DT = DateTime.makeUnsafe(NOW_ISO);
 
 function makeShell(overrides: Partial<OrchestrationV2ThreadShell> = {}): OrchestrationV2ThreadShell {
-  const id = overrides.id ?? THREAD_A;
-  return {
-    createdBy: "user",
-    creationSource: "web",
-    id,
+  return makeThreadShell({
+    id: THREAD_A,
     projectId: PROJ_1,
     title: "Test thread",
     providerInstanceId: PROVIDER_ID,
@@ -93,52 +90,24 @@ function makeShell(overrides: Partial<OrchestrationV2ThreadShell> = {}): Orchest
       instanceId: PROVIDER_ID,
       model: "gemini-4-neon",
     },
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: null,
-    worktreePath: null,
-    pullRequests: [],
-    lineage: {
-      parentThreadId: null,
-      relationshipToParent: null,
-      rootThreadId: id,
-    },
-    forkedFrom: null,
     activeProviderThreadId: PROVIDER_THREAD_ID,
     latestRunId: RunId.make("run-1"),
     latestRunRequestedAt: NOW_DT,
     latestRunStartedAt: NOW_DT,
     latestRunCompletedAt: null,
-    activeRunId: null,
-    activityRunStartedAt: null,
-    activityRunStatus: null,
-    blockedOnThreadWait: false,
     status: "completed",
-    lastError: null,
-    pendingRuntimeRequest: null,
-    pendingGuestMessageCount: 0,
-    latestVisibleMessage: null,
     latestUserMessageAt: NOW_DT,
-    hasActionableProposedPlan: false,
-    pendingBackgroundTasks: [],
-    providerInstanceHistory: [],
-    goal: null,
-    itemCount: 1,
-    visibleItemCount: 1,
     createdAt: NOW_DT,
     updatedAt: NOW_DT,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
+    lastVisitedAt: undefined,
     unsettledAt: null,
     snoozedUntil: null,
     snoozedAt: null,
     pinnedAt: null,
     pinOrderKey: null,
     activeOrderKey: null,
-    deletedAt: null,
     ...overrides,
-  };
+  });
 }
 
 function makeCapabilities(overrides?: {
@@ -1026,10 +995,7 @@ async function mountTestProvider(options: {
   readonly surfaceParams?: Record<string, string>;
   readonly threads?: ReadonlyArray<OrchestrationV2ThreadShell>;
   readonly detailProjectionByThread?: ReadonlyMap<string, ThreadStructure>;
-  readonly runStopByThread?: ReadonlyMap<
-    string,
-    ReturnType<typeof presentRunStop>
-  >;
+  readonly runStopByThread?: ReadonlyMap<string, ReturnType<typeof presentRunStop>>;
   readonly queueWorkflowByThread?: ReadonlyMap<string, ThreadQueueWorkflowState>;
   readonly checkpointSummariesByThread?: ReadonlyMap<
     string,
@@ -1037,169 +1003,94 @@ async function mountTestProvider(options: {
   >;
   readonly threadForceStop?: boolean;
 }) {
-  const registry = AtomRegistry.make();
   const recordedCommands: Array<{ readonly name: string; readonly payload: unknown }> = [];
 
-  const makeRecordedCmd = <R = undefined>(name: string, resultValue: R = undefined as R) => ({
-    label: name,
-    run: (_reg: unknown, payload: unknown) => {
+  const makeRecordedCmd = <R = undefined>(name: string, resultValue: R = undefined as R) =>
+    makeRuntimeCommand<unknown, R>(name, (payload) => {
       recordedCommands.push({ name, payload });
-      return Effect.succeed(resultValue);
-    },
-  });
+      return resultValue;
+    });
 
   const threads = options.threads ?? [
     makeShell({ id: THREAD_A, runtimeMode: "auto", interactionMode: "default", status: "completed" }),
   ];
 
-  const catalogAtom = Atom.make({
-    entries: new Map([
-      [ENV_LOCAL, { enabled: true, target: { label: "Local" }, unsupportedReason: undefined }],
-    ]),
-  });
-  const snapshotsAtom = Atom.make(
-    new Map([
-      [
-        ENV_LOCAL,
-        {
-          projects: [{ id: PROJ_1, title: "t3pane", workspaceRoot: "/t3pane", scripts: [] }],
+  const runtime = createStubRuntime({
+    environments: [
+      {
+        environmentId: ENV_LOCAL,
+        label: "Local",
+        snapshot: makeShellSnapshot({
+          projects: [makeProjectShell({ id: PROJ_1, title: "t3pane", workspaceRoot: "/t3pane" })],
           threads,
-        },
-      ],
-    ]),
-  );
-  const serverConfig = {
-    environment: {
-      environmentId: ENV_LOCAL,
-      capabilities: {
-        threadForceStop: options.threadForceStop ?? true,
-      },
-    },
-    providers: [],
-  };
-  const serverConfigsAtom = Atom.make(new Map([[ENV_LOCAL, serverConfig]]));
-
-  const stubRuntime = {
-    discovered: null,
-    hasAuth: false,
-    registry,
-    atoms: {
-      catalog: { catalogValueAtom: catalogAtom },
-      allShellSnapshotsAtom: snapshotsAtom,
-      allServerConfigsAtom: serverConfigsAtom,
-      server: { configValueAtom: () => Atom.make(serverConfig) },
-      shell: { stateValueAtom: () => Atom.make(null) },
-      threadDetails: {
-        threadAtom: (ref: { environmentId: EnvironmentId; threadId: ThreadId }) =>
-          Atom.make(
-            options.detailProjectionByThread?.has(ref.threadId)
-              ? {
-                  environmentId: ref.environmentId,
-                  projection: options.detailProjectionByThread.get(ref.threadId)!,
-                }
-              : null,
-          ),
-        isolatedTimelineVisibleTurnItemsAtom: () => Atom.make([]),
-        pendingRequestsAtom: () => Atom.make(null),
-        queueWorkflowAtom: (ref: { threadId: ThreadId }) =>
-          Atom.make(options.queueWorkflowByThread?.get(ref.threadId) ?? null),
-        runStopAtom: (ref: { threadId: ThreadId }) =>
-          Atom.make(options.runStopByThread?.get(ref.threadId) ?? null),
-        checkpointSummariesAtom: (ref: { threadId: ThreadId }) =>
-          Atom.make(options.checkpointSummariesByThread?.get(ref.threadId) ?? []),
-      },
-      threadCommands: {
-        startTurn: makeRecordedCmd("startTurn"),
-        interruptTurn: makeRecordedCmd("interruptTurn"),
-        setRuntimeMode: makeRecordedCmd("setRuntimeMode"),
-        setInteractionMode: makeRecordedCmd("setInteractionMode"),
-        revertCheckpoint: makeRecordedCmd("revertCheckpoint"),
-        promoteQueuedRun: makeRecordedCmd("promoteQueuedRun"),
-        cancelQueuedRun: makeRecordedCmd("cancelQueuedRun"),
-        resumeThreadQueue: makeRecordedCmd("resumeThreadQueue"),
-      },
-      orchestration: {
-        forceStopThread: makeRecordedCmd("forceStopThread", {
-          outcome: "stopped",
-          sharedWithThreadIds: [],
+        }),
+        serverConfig: makeServerConfig({
+          environment: {
+            environmentId: ENV_LOCAL,
+            label: "Local",
+            capabilities: {
+              threadForceStop: options.threadForceStop ?? true,
+            },
+          },
         }),
       },
+    ],
+    threadDetails: {
+      threadAtom: (ref) =>
+        Atom.make(
+          options.detailProjectionByThread?.has(ref.threadId)
+            ? {
+                environmentId: ref.environmentId,
+                projection: options.detailProjectionByThread.get(ref.threadId)!,
+              }
+            : null,
+        ),
+      queueWorkflowAtom: (ref) =>
+        Atom.make(options.queueWorkflowByThread?.get(ref.threadId) ?? null),
+      runStopAtom: (ref) => Atom.make(options.runStopByThread?.get(ref.threadId) ?? null),
+      checkpointSummariesAtom: (ref) =>
+        Atom.make(options.checkpointSummariesByThread?.get(ref.threadId) ?? []),
     },
-    notifyWakeup() {},
-    async dispose() {
-      await registry.dispose();
+    threadCommands: {
+      startTurn: makeRecordedCmd("startTurn"),
+      interruptTurn: makeRecordedCmd("interruptTurn"),
+      setRuntimeMode: makeRecordedCmd("setRuntimeMode"),
+      setInteractionMode: makeRecordedCmd("setInteractionMode"),
+      revertCheckpoint: makeRecordedCmd("revertCheckpoint"),
+      promoteQueuedRun: makeRecordedCmd("promoteQueuedRun"),
+      cancelQueuedRun: makeRecordedCmd("cancelQueuedRun"),
+      resumeThreadQueue: makeRecordedCmd("resumeThreadQueue"),
     },
-  } as unknown as T3ClientRuntime;
+    orchestration: {
+      forceStopThread: makeRecordedCmd("forceStopThread", {
+        outcome: "stopped",
+        sharedWithThreadIds: [],
+      }),
+    },
+  });
 
   const appState = createAppState();
   appState.selectThread(ENV_LOCAL, THREAD_A);
   appState.setRuntimeMode("auto");
   appState.setInteractionMode("default");
 
-  const mux = new NoneMuxProvider();
-  const surfaceManager = new SurfaceManager({
-    runtime: stubRuntime,
-    appState,
-    mux,
-    socketPath: "/tmp/unused.sock",
-    cliEntryPath: "/unused",
-    mountFn: mountSurface,
-    onQuit: async () => {},
-  });
-
-  const fakeSocket = {
-    destroyed: false,
-    writable: true,
-    write: () => true,
-  } as unknown as net.Socket;
-  const tty = await createSocketRenderer(fakeSocket, {
-    surfaceId: "thread-pinned-1",
-    cols: 100,
-    rows: 30,
-    pid: process.pid,
-    env: {},
-  });
-  const renderer = tty.renderer;
-
-  const surface: SurfaceRecord = {
+  const h = await createVirtualTtyHarness({ runtime, appState });
+  const mounted = await h.mountWithUi({
     id: "thread-pinned-1",
     kind: "thread",
-    title: "Pinned Thread",
+    cols: 100,
+    rows: 30,
     params: options.surfaceParams ?? {},
-    paneId: null,
-    primary: false,
-    floating: false,
-    socket: null,
-    tty,
-  };
-
-  let capturedUi: T3UiContextValue | null = null;
-  function Probe() {
-    capturedUi = useT3Ui();
-    return createComponent(ThreadSurface, { standalone: true });
-  }
-
-  await render(
-    () =>
-      createComponent(T3UiProvider, {
-        managerContext: { runtime: stubRuntime, appState, surfaceManager, mux },
-        surface,
-        get children() {
-          return createComponent(Probe, {});
-        },
-      }),
-    renderer,
-  );
-  await new Promise((r) => setTimeout(r, 20));
+    title: "Pinned Thread",
+    renderChild: () => createComponent(ThreadSurface, { standalone: true }),
+  });
+  await Bun.sleep(20);
 
   return {
-    ui: capturedUi!,
-    appState,
+    ui: mounted.ui,
+    appState: h.appState,
     recordedCommands,
-    cleanup: async () => {
-      renderer.destroy();
-      await stubRuntime.dispose();
-    },
+    cleanup: h.cleanup,
   };
 }
 

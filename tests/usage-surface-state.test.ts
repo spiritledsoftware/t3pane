@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import {
   EnvironmentId,
   ProviderDriverKind,
@@ -13,7 +13,6 @@ import {
   type UsageSummary,
 } from "@t3tools/contracts";
 
-import { ensureGtInitialized } from "../src/runtime/clientRuntime.ts";
 import {
   buildUsageSummaryInput,
   deriveUsageLimitRows,
@@ -106,10 +105,6 @@ function makeProvider(overrides: Partial<ServerProvider> = {}): ServerProvider {
     ...overrides,
   } as ServerProvider;
 }
-
-beforeAll(async () => {
-  await ensureGtInitialized();
-});
 
 describe("buildUsageSummaryInput", () => {
   test("24h window uses rolling hour resolution with sinceTime and untilTime spanning 24h", () => {

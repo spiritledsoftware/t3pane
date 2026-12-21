@@ -1,32 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import fs from "node:fs";
-import net from "node:net";
-import os from "node:os";
-import path from "node:path";
 import type { ProviderWorkspaceSnapshotRefreshState } from "@t3tools/client-runtime/providerSkills";
 import {
   EnvironmentId,
   ProjectId,
-  ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
-  type OrchestrationV2ShellSnapshot,
-  type ServerConfig,
   type ServerProvider,
 } from "@t3tools/contracts";
-import * as Effect from "effect/Effect";
-import { Atom, AtomRegistry } from "effect/reactivity";
-import {
-  FrameDecoder,
-  FrameType,
-  encodeFrame,
-  encodeJsonFrame,
-} from "../src/attach/protocol.ts";
-import { startDaemonServer } from "../src/daemon/server.ts";
-import { NoneMuxProvider } from "../src/mux/providers/none.ts";
-import type { T3ClientRuntime } from "../src/runtime/clientRuntime.ts";
+import { Atom } from "effect/reactivity";
 import { createAppState } from "../src/state/appState.ts";
-import { mountSurface } from "../src/ui/mountSurface.tsx";
 import {
   applyComposerTriggerReplacement,
   computeTriggerDescWidth,
@@ -38,39 +20,16 @@ import {
   triggerDismissKey,
   wrapTriggerIndex,
 } from "../src/ui/thread/composerTriggers.ts";
-
-const ESC = String.fromCharCode(0x1b);
-const BEL = String.fromCharCode(0x07);
-const stripAnsi = (text: string) =>
-  text
-    .replace(new RegExp(`${ESC}\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\)`, "g"), "")
-    .replace(new RegExp(`${ESC}\\[[0-?]*[ -/]*[@-~]`, "g"), "")
-    .replace(new RegExp(`${ESC}[P_^][^${ESC}]*${ESC}\\\\`, "g"), "")
-    .replace(new RegExp(`${ESC}[@-Z\\\\-_]`, "g"), "");
-
-function makeProvider(overrides: Partial<ServerProvider> = {}): ServerProvider {
-  return {
-    instanceId: ProviderInstanceId.make("antigravity"),
-    driver: ProviderDriverKind.make("antigravity"),
-    displayName: "Antigravity",
-    enabled: true,
-    installed: true,
-    version: "1.0.0",
-    status: "ready",
-    auth: { status: "authenticated" },
-    checkedAt: "2026-12-20T00:00:00.000Z",
-    models: [
-      {
-        slug: "gemini-4-neon",
-        name: "Gemini Neon",
-        capabilities: { streaming: true, tools: true },
-      },
-    ],
-    slashCommands: [],
-    skills: [],
-    ...overrides,
-  } as unknown as ServerProvider;
-}
+import { startLiveTuiSurface } from "./helpers/liveTuiHarness.ts";
+import {
+  createStubRuntime,
+  makeProjectShell,
+  makeRuntimeCommand,
+  makeServerConfig,
+  makeServerProvider,
+  makeShellSnapshot,
+  makeThreadShell,
+} from "./helpers/mockRuntime.ts";
 
 describe("composerTriggers pure helpers", () => {
   test("detects $, @, and / triggers at cursor and excludes currency amounts and colons", () => {
@@ -120,12 +79,15 @@ describe("composerTriggers pure helpers", () => {
   });
 
   test("resolves active provider with explicit selection > thread selection > first enabled", () => {
-    const p1 = makeProvider({ instanceId: ProviderInstanceId.make("codex"), displayName: "Codex" });
-    const p2 = makeProvider({
+    const p1 = makeServerProvider({
+      instanceId: ProviderInstanceId.make("codex"),
+      displayName: "Codex",
+    });
+    const p2 = makeServerProvider({
       instanceId: ProviderInstanceId.make("antigravity"),
       displayName: "Antigravity",
     });
-    const cfg = { providers: [p1, p2] } as unknown as ServerConfig;
+    const cfg = makeServerConfig({ providers: [p1, p2] });
 
     expect(resolveActiveComposerProvider(cfg, "antigravity", "codex")?.instanceId).toBe(
       p2.instanceId,
@@ -136,7 +98,7 @@ describe("composerTriggers pure helpers", () => {
 
   test("filters, deduplicates, prefers cwd workspaceSnapshots, handles uppercase queries, and avoids spurious description subsequence matches", () => {
     const cwd = "/workspace/demo-repo";
-    const provider = makeProvider({
+    const provider = makeServerProvider({
       skills: [{ name: "fallback-skill", path: "/global/SKILL.md", enabled: true }],
       workspaceSnapshots: [
         {
@@ -240,59 +202,45 @@ interface LiveHarnessOptions {
 }
 
 async function createLiveThreadHarness(options: LiveHarnessOptions) {
-  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-skill-picker-"));
-  const prevT3Home = process.env.T3_HOME;
-  process.env.T3_HOME = tmpHome;
-
   const envId = EnvironmentId.make("env-local");
   const projectId = ProjectId.make("proj-1");
   const threadId = ThreadId.make("thread-1");
   const cwd = "/workspace/demo-repo";
   const instanceId = options.provider.instanceId;
 
-  const makeConfig = (provider: ServerProvider): ServerConfig =>
-    ({
+  const makeConfig = (provider: ServerProvider) =>
+    makeServerConfig({
       environment: { environmentId: envId, label: "Local", serverVersion: "1.0.0" },
       providers: [provider],
-      availableEditors: [],
-      environmentThemes: [],
-    }) as unknown as ServerConfig;
+    });
 
   const initialConfig = makeConfig(options.provider);
-  const shellSnapshot = {
+  const shellSnapshot = makeShellSnapshot({
     projects: [
-      {
+      makeProjectShell({
         id: projectId,
         title: "demo-repo",
         workspaceRoot: cwd,
-        deletedAt: null,
-      },
+      }),
     ],
     threads: [
-      {
+      makeThreadShell({
         id: threadId,
         projectId,
         title: "Fix skill picker",
         status: "idle",
         runtimeMode: "full-access",
         interactionMode: "default",
+        providerInstanceId: instanceId,
         modelSelection: {
           instanceId,
           model: "gemini-4-neon",
         },
         worktreePath: cwd,
-        deletedAt: null,
-        archivedAt: null,
-      },
+      }),
     ],
-  } as unknown as OrchestrationV2ShellSnapshot;
+  });
 
-  const registry = AtomRegistry.make();
-  const configAtom = Atom.make<ServerConfig | null>(initialConfig);
-  const allConfigsAtom = Atom.make(new Map<EnvironmentId, ServerConfig>([[envId, initialConfig]]));
-  const allShellsAtom = Atom.make(
-    new Map<EnvironmentId, OrchestrationV2ShellSnapshot>([[envId, shellSnapshot]]),
-  );
   const refreshStateAtom = Atom.make<ProviderWorkspaceSnapshotRefreshState>(
     options.initialRefreshState ?? {
       requestedAt: null,
@@ -306,160 +254,66 @@ async function createLiveThreadHarness(options: LiveHarnessOptions) {
   const refreshTargets: Array<{ environmentId: string; instanceId: string; cwd: string }> = [];
   const startTurnCalls: Array<unknown> = [];
 
-  const runtime = {
-    discovered: null,
-    hasAuth: false,
-    registry,
-    atoms: {
-      catalog: {
-        catalogValueAtom: Atom.make({
-          isReady: true,
-          entries: new Map([
-            [envId, { enabled: true, target: { label: "Local" }, status: "connected" }],
-          ]),
-        }),
+  const runtime = createStubRuntime({
+    environments: [
+      {
+        environmentId: envId,
+        label: "Local",
+        snapshot: shellSnapshot,
+        serverConfig: initialConfig,
       },
-      allShellSnapshotsAtom: allShellsAtom,
-      allServerConfigsAtom: allConfigsAtom,
-      server: {
-        configValueAtom: () => configAtom,
-        providersValueAtom: () => Atom.make(initialConfig.providers),
-      },
-      providerWorkspaceSnapshotRefresh: (target: {
-        environmentId: EnvironmentId;
-        instanceId: ProviderInstanceId;
-        cwd: string;
-      }) => {
-        refreshTargets.push(target);
-        return refreshStateAtom;
-      },
-      shell: { stateValueAtom: () => Atom.make(null) },
-      threadDetails: {
-        threadAtom: () => Atom.make(null),
-        isolatedTimelineVisibleTurnItemsAtom: () => Atom.make([]),
-        pendingRequestsAtom: () => Atom.make(null),
-        queueWorkflowAtom: () => Atom.make(null),
-        checkpointSummariesAtom: () => Atom.make([]),
-      },
-      threadCommands: {
-        startTurn: Atom.fn(() =>
-          Effect.sync(() => {
-            startTurnCalls.push(true);
-          }),
-        ),
-      },
+    ],
+    providerWorkspaceSnapshotRefresh: (target) => {
+      refreshTargets.push(target);
+      return refreshStateAtom;
     },
-    notifyWakeup() {},
-    async dispose() {
-      await registry.dispose();
+    threadCommands: {
+      startTurn: makeRuntimeCommand("test:startTurn", (args) => {
+        startTurnCalls.push(args);
+      }),
     },
-  } as unknown as T3ClientRuntime;
+  });
 
   const appState = createAppState();
   appState.selectThread(envId, threadId, false);
-  const sockPath = path.join(
-    tmpHome,
-    `skill-live-${process.pid}-${Math.random().toString(36).slice(2)}.sock`,
-  );
 
-  let daemon: Awaited<ReturnType<typeof startDaemonServer>> | null = null;
-  let sock: net.Socket | null = null;
+  const h = await startLiveTuiSurface({
+    runtime,
+    appState,
+    isolateHome: true,
+    surfaceId: "main",
+    cols: 120,
+    rows: 36,
+  });
 
-  const cleanup = async () => {
-    sock?.destroy();
-    if (daemon) await daemon.close();
-    await runtime.dispose();
-    if (prevT3Home === undefined) delete process.env.T3_HOME;
-    else process.env.T3_HOME = prevT3Home;
-    fs.rmSync(tmpHome, { recursive: true, force: true });
+  return {
+    envId,
+    threadId,
+    cwd,
+    instanceId,
+    appState: h.appState,
+    refreshTargets,
+    startTurnCalls,
+    sendInput: h.sendKeys,
+    clearOutput: h.clearOutput,
+    getPlainOutput: h.getScreen,
+    waitForText: (needle: string, timeoutMs = 1500) => h.waitForText(needle, { timeoutMs }),
+    updateProvider(
+      nextProvider: ServerProvider,
+      nextRefreshState?: ProviderWorkspaceSnapshotRefreshState,
+    ) {
+      runtime.stub.setServerConfig(envId, makeConfig(nextProvider));
+      if (nextRefreshState) {
+        runtime.registry.set(refreshStateAtom, nextRefreshState);
+      }
+    },
+    cleanup: h.cleanup,
   };
-
-  try {
-    daemon = await startDaemonServer({
-      sessionName: `skill-live-${process.pid}`,
-      socketPath: sockPath,
-      runtime,
-      appState,
-      mux: new NoneMuxProvider(),
-      cliEntryPath: "/unused",
-      mountFn: mountSurface,
-    });
-
-    let out = "";
-    sock = net.createConnection(sockPath);
-    const decoder = new FrameDecoder();
-    await new Promise<void>((resolve, reject) => {
-      sock!.on("connect", () => {
-        sock!.write(
-          encodeJsonFrame(FrameType.HELLO, {
-            surfaceId: "main",
-            cols: 120,
-            rows: 36,
-            pid: process.pid,
-            env: { TERM: "xterm-256color" },
-          }),
-        );
-        resolve();
-      });
-      sock!.on("error", reject);
-    });
-    sock.on("data", (chunk: Buffer) => {
-      for (const f of decoder.push(chunk)) {
-        if (f.type === FrameType.OUTPUT) out += f.payload.toString("utf8");
-      }
-    });
-
-    const waitForText = async (needle: string, timeoutMs = 1500) => {
-      const deadline = Date.now() + timeoutMs;
-      while (Date.now() < deadline) {
-        if (stripAnsi(out).includes(needle)) return true;
-        await Bun.sleep(20);
-      }
-      return false;
-    };
-
-    return {
-      envId,
-      threadId,
-      cwd,
-      instanceId,
-      appState,
-      refreshTargets,
-      startTurnCalls,
-      sendInput(data: string | Buffer) {
-        sock!.write(
-          encodeFrame(FrameType.INPUT, typeof data === "string" ? Buffer.from(data, "utf8") : data),
-        );
-      },
-      clearOutput() {
-        out = "";
-      },
-      getPlainOutput() {
-        return stripAnsi(out);
-      },
-      waitForText,
-      updateProvider(
-        nextProvider: ServerProvider,
-        nextRefreshState?: ProviderWorkspaceSnapshotRefreshState,
-      ) {
-        const nextConfig = makeConfig(nextProvider);
-        registry.set(configAtom, nextConfig);
-        registry.set(allConfigsAtom, new Map([[envId, nextConfig]]));
-        if (nextRefreshState) {
-          registry.set(refreshStateAtom, nextRefreshState);
-        }
-      },
-      cleanup,
-    };
-  } catch (err) {
-    await cleanup();
-    throw err;
-  }
 }
 
 describe("TUI composer $ skill picker (live OpenTUI)", () => {
   const defaultWorkspaceProvider = () =>
-    makeProvider({
+    makeServerProvider({
       skills: [
         {
           name: "global-fallback-skill",
@@ -509,12 +363,12 @@ describe("TUI composer $ skill picker (live OpenTUI)", () => {
   test("typing $ opens provider skill picker, filters case-insensitively, and inserts $skill on Enter without submitting", async () => {
     const h = await createLiveThreadHarness({ provider: defaultWorkspaceProvider() });
     try {
-      expect(await h.waitForText("Fix skill picker", 2500)).toBe(true);
+      await h.waitForText("Fix skill picker", 2500);
 
       // Type `$` -> opens skill picker showing workspace skills only (excluding disabled/agent-only)
       h.clearOutput();
       h.sendInput("$");
-      expect(await h.waitForText("$code-review")).toBe(true);
+      await h.waitForText("$code-review");
       expect(h.getPlainOutput()).toContain("$diagnosing-bugs");
       expect(h.getPlainOutput()).not.toContain("disabled-skill");
       expect(h.getPlainOutput()).not.toContain("agent-only-skill");
@@ -525,7 +379,7 @@ describe("TUI composer $ skill picker (live OpenTUI)", () => {
       // Narrow with mixed-case `Diag` and press Enter -> inserts `$diagnosing-bugs ` without submitting
       h.clearOutput();
       h.sendInput("Diag");
-      expect(await h.waitForText("$diagnosing-bugs")).toBe(true);
+      await h.waitForText("$diagnosing-bugs");
 
       h.sendInput("\r");
       await Bun.sleep(100);
@@ -544,12 +398,12 @@ describe("TUI composer $ skill picker (live OpenTUI)", () => {
   test("Ctrl+N / Ctrl+P navigate picker instead of firing global chat.new / filePicker.toggle, and Esc keeps $HOME dismissed", async () => {
     const h = await createLiveThreadHarness({ provider: defaultWorkspaceProvider() });
     try {
-      expect(await h.waitForText("Fix skill picker", 2500)).toBe(true);
+      await h.waitForText("Fix skill picker", 2500);
 
       // Mid-sentence `$` -> Ctrl+N (0x0e) selects `$diagnosing-bugs` without starting a new thread
       h.clearOutput();
       h.sendInput("please run $");
-      expect(await h.waitForText("$code-review")).toBe(true);
+      await h.waitForText("$code-review");
 
       h.sendInput(Buffer.from([0x0e])); // Ctrl+N -> index 1 ($diagnosing-bugs)
       await Bun.sleep(40);
@@ -569,7 +423,7 @@ describe("TUI composer $ skill picker (live OpenTUI)", () => {
       // Type `$`, dismiss with Esc (stays in INSERT), then type `HOME` -> picker stays dismissed
       h.clearOutput();
       h.sendInput("$");
-      expect(await h.waitForText("$code-review")).toBe(true);
+      await h.waitForText("$code-review");
 
       h.sendInput(Buffer.from([0x1b]));
       await Bun.sleep(80);
@@ -593,12 +447,12 @@ describe("TUI composer $ skill picker (live OpenTUI)", () => {
   test("preserves single-Enter /clear execution and Escape dismissal on uppercase /Mod", async () => {
     const h = await createLiveThreadHarness({ provider: defaultWorkspaceProvider() });
     try {
-      expect(await h.waitForText("Fix skill picker", 2500)).toBe(true);
+      await h.waitForText("Fix skill picker", 2500);
 
       // Uppercase `/Mod` + Esc must dismiss cleanly (not trap in INSERT mode)
       h.clearOutput();
       h.sendInput("/Mod");
-      expect(await h.waitForText("/model")).toBe(true);
+      await h.waitForText("/model");
 
       h.sendInput(Buffer.from([0x1b])); // dismiss popover
       await Bun.sleep(60);
@@ -625,7 +479,7 @@ describe("TUI composer $ skill picker (live OpenTUI)", () => {
   test("preserves multi-step Up/Down prompt history recall even when entries end with $skill", async () => {
     const h = await createLiveThreadHarness({ provider: defaultWorkspaceProvider() });
     try {
-      expect(await h.waitForText("Fix skill picker", 2500)).toBe(true);
+      await h.waitForText("Fix skill picker", 2500);
 
       h.appState.pushPromptHistory("first prompt");
       h.appState.pushPromptHistory("run $code-review");
@@ -654,7 +508,7 @@ describe("TUI composer $ skill picker (live OpenTUI)", () => {
   });
 
   test("shows scanning state while workspace skills load on demand, then reactively populates skills", async () => {
-    const emptyProvider = makeProvider({ skills: [] });
+    const emptyProvider = makeServerProvider({ skills: [] });
     const h = await createLiveThreadHarness({
       provider: emptyProvider,
       initialRefreshState: {
@@ -666,11 +520,11 @@ describe("TUI composer $ skill picker (live OpenTUI)", () => {
       },
     });
     try {
-      expect(await h.waitForText("Fix skill picker", 2500)).toBe(true);
+      await h.waitForText("Fix skill picker", 2500);
 
       h.clearOutput();
       h.sendInput("$");
-      expect(await h.waitForText("Scanning skills…")).toBe(true);
+      await h.waitForText("Scanning skills…");
 
       // Simulate on-demand refreshProviders completing with discovered workspace skills
       h.clearOutput();
@@ -681,7 +535,7 @@ describe("TUI composer $ skill picker (live OpenTUI)", () => {
         hadSnapshot: true,
         snapshotPending: false,
       });
-      expect(await h.waitForText("$code-review")).toBe(true);
+      await h.waitForText("$code-review");
       expect(h.getPlainOutput()).toContain("$diagnosing-bugs");
     } finally {
       await h.cleanup();

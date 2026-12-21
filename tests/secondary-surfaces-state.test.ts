@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import {
   AVAILABLE_CONNECTION_STATE,
   ConnectionBlockedError,
@@ -17,7 +17,6 @@ import {
   type WorkflowRunsSnapshot,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-import { ensureGtInitialized } from "../src/runtime/clientRuntime.ts";
 import {
   MAX_VISIBLE_ARCHIVED_THREADS,
   clampSelectionIndex,
@@ -108,10 +107,6 @@ function makeProvider(overrides: Partial<ServerProvider> = {}): ServerProvider {
     ...overrides,
   } as ServerProvider;
 }
-
-beforeAll(async () => {
-  await ensureGtInitialized();
-});
 
 describe("Workflows state adapter", () => {
   test("hides top-level skipped runs by default while keeping child skipped runs", () => {
