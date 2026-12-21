@@ -21,7 +21,9 @@ import {
   type KeybindingSlot,
 } from "../runtime/tuiKeybindings.ts";
 import {
+  DEFAULT_TUI_SETTINGS,
   loadTuiSettings,
+  mergeTuiSettings,
   saveTuiSettings,
   watchTuiSettings,
   type TuiSettings,
@@ -217,11 +219,27 @@ export interface LocalDraftThread {
 
 export interface CreateAppStateOptions {
   readonly launchCwd?: string | null;
+  /**
+   * Initial in-memory `TuiSettings` overrides merged onto `DEFAULT_TUI_SETTINGS`.
+   * Applied only when `persistTuiSettings` is `false`.
+   */
+  readonly initialTuiSettings?: Partial<TuiSettings>;
+  /**
+   * Controls whether `TuiSettings` are loaded from, watched on, and saved to disk
+   * (`tui-settings.json`). Defaults to `true`. Set to `false` for full in-memory
+   * isolation (skips disk load, `watchTuiSettings`, and disk writes).
+   */
+  readonly persistTuiSettings?: boolean;
 }
 
 export function createAppState(options?: CreateAppStateOptions) {
+  const persistTuiSettings = options?.persistTuiSettings ?? true;
   const [preferences, setPreferencesSignal] = createSignal<PersistedPreferences>(loadPreferences());
-  const [tuiSettings, setTuiSettingsSignal] = createSignal<TuiSettings>(loadTuiSettings());
+  const [tuiSettings, setTuiSettingsSignal] = createSignal<TuiSettings>(
+    persistTuiSettings
+      ? loadTuiSettings()
+      : mergeTuiSettings(DEFAULT_TUI_SETTINGS, options?.initialTuiSettings ?? {}),
+  );
   const [toasts, setToasts] = createSignal<ReadonlyArray<ToastNotice>>([]);
 
   const pushToast = (message: string, level: ToastNotice["level"] = "info") => {
@@ -255,9 +273,11 @@ export function createAppState(options?: CreateAppStateOptions) {
   });
 
   // Live-reload `~/.t3/userdata/tui-settings.json` when edited externally
-  watchTuiSettings((next) => {
-    setTuiSettingsSignal(next);
-  });
+  if (persistTuiSettings) {
+    watchTuiSettings((next) => {
+      setTuiSettingsSignal(next);
+    });
+  }
 
   // Live-reload `~/.t3/userdata/tui-keybindings.json` with debounced syntax error fallback
   watchTuiKeybindings((result) => {
@@ -279,6 +299,10 @@ export function createAppState(options?: CreateAppStateOptions) {
   });
 
   const updateTuiSettings = (patch: Partial<TuiSettings>) => {
+    if (!persistTuiSettings) {
+      setTuiSettingsSignal((prev) => mergeTuiSettings(prev, patch));
+      return;
+    }
     const next = saveTuiSettings(patch);
     setTuiSettingsSignal(next);
   };

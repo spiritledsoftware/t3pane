@@ -26,6 +26,7 @@ import {
 import { NoneMuxProvider } from "../../src/mux/providers/none.ts";
 import type { MuxProvider } from "../../src/mux/types.ts";
 import type { T3ClientRuntime } from "../../src/runtime/clientRuntime.ts";
+import type { TuiSettings } from "../../src/runtime/tuiSettings.ts";
 import { createAppState, type AppState, type SurfaceKind } from "../../src/state/appState.ts";
 import { T3UiProvider, useT3Ui, type T3UiContextValue } from "../../src/ui/context.tsx";
 import { mountSurface } from "../../src/ui/mountSurface.tsx";
@@ -169,19 +170,47 @@ export async function waitFor(
   }
 }
 
+interface IsolatedEnvSnapshot {
+  readonly t3Home: string | undefined;
+  readonly xdgConfig: string | undefined;
+  readonly xdgState: string | undefined;
+}
+
 interface IsolatedEnvGuard {
   readonly dir: string;
   readonly restore: () => void;
 }
 
-function isolateTestEnv(dir: string): IsolatedEnvGuard {
-  const prevT3Home = process.env.T3_HOME;
-  const prevXdgConfig = process.env.XDG_CONFIG_HOME;
-  const prevXdgState = process.env.XDG_STATE_HOME;
+let baseIsolatedEnv: IsolatedEnvSnapshot | null = null;
+const activeIsolatedEnvStack: Array<{ readonly dir: string }> = [];
 
+function applyIsolatedEnvDir(dir: string): void {
   process.env.T3_HOME = dir;
   process.env.XDG_CONFIG_HOME = path.join(dir, "xdg-config");
   process.env.XDG_STATE_HOME = path.join(dir, "xdg-state");
+}
+
+function restoreIsolatedEnvSnapshot(snapshot: IsolatedEnvSnapshot): void {
+  if (snapshot.t3Home === undefined) delete process.env.T3_HOME;
+  else process.env.T3_HOME = snapshot.t3Home;
+  if (snapshot.xdgConfig === undefined) delete process.env.XDG_CONFIG_HOME;
+  else process.env.XDG_CONFIG_HOME = snapshot.xdgConfig;
+  if (snapshot.xdgState === undefined) delete process.env.XDG_STATE_HOME;
+  else process.env.XDG_STATE_HOME = snapshot.xdgState;
+}
+
+function isolateTestEnv(dir: string): IsolatedEnvGuard {
+  if (activeIsolatedEnvStack.length === 0) {
+    baseIsolatedEnv = {
+      t3Home: process.env.T3_HOME,
+      xdgConfig: process.env.XDG_CONFIG_HOME,
+      xdgState: process.env.XDG_STATE_HOME,
+    };
+  }
+
+  const entry = { dir };
+  activeIsolatedEnvStack.push(entry);
+  applyIsolatedEnvDir(dir);
 
   let restored = false;
   return {
@@ -189,12 +218,18 @@ function isolateTestEnv(dir: string): IsolatedEnvGuard {
     restore() {
       if (restored) return;
       restored = true;
-      if (prevT3Home === undefined) delete process.env.T3_HOME;
-      else process.env.T3_HOME = prevT3Home;
-      if (prevXdgConfig === undefined) delete process.env.XDG_CONFIG_HOME;
-      else process.env.XDG_CONFIG_HOME = prevXdgConfig;
-      if (prevXdgState === undefined) delete process.env.XDG_STATE_HOME;
-      else process.env.XDG_STATE_HOME = prevXdgState;
+      const idx = activeIsolatedEnvStack.indexOf(entry);
+      if (idx !== -1) {
+        activeIsolatedEnvStack.splice(idx, 1);
+      }
+      const top = activeIsolatedEnvStack[activeIsolatedEnvStack.length - 1];
+      if (top) {
+        applyIsolatedEnvDir(top.dir);
+      } else if (baseIsolatedEnv) {
+        const snapshot = baseIsolatedEnv;
+        baseIsolatedEnv = null;
+        restoreIsolatedEnvSnapshot(snapshot);
+      }
     },
   };
 }
@@ -472,6 +507,11 @@ export interface VirtualTtyHarnessOptions {
   readonly configureAppState?: (appState: AppState) => void;
   readonly mux?: MuxProvider;
   /**
+   * Optional in-memory `TuiSettings` overrides for the harness-created `AppState`.
+   * Ignored when a custom `appState` is provided.
+   */
+  readonly tuiSettings?: Partial<TuiSettings>;
+  /**
    * Isolates `T3_HOME`, `XDG_CONFIG_HOME`, and `XDG_STATE_HOME` under a temp dir.
    * Defaults to `true` so tests never read host preferences (e.g., `boringSidebar`).
    */
@@ -574,7 +614,19 @@ export async function createVirtualTtyHarness(
     }
 
     runtime = runtime ?? createStubRuntime();
-    const appState = options.appState ?? createAppState();
+    const useDiskTuiSettings =
+      (options.beforeStart !== undefined || options.isolateHome === false) &&
+      options.tuiSettings === undefined;
+    const appState =
+      options.appState ??
+      createAppState(
+        useDiskTuiSettings
+          ? undefined
+          : {
+              persistTuiSettings: false,
+              initialTuiSettings: options.tuiSettings,
+            },
+      );
     options.configureAppState?.(appState);
     const mux = options.mux ?? new NoneMuxProvider();
     const surfaceManager = new SurfaceManager({

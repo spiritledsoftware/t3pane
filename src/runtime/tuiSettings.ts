@@ -94,22 +94,11 @@ export function ensureTuiSettingsFile(filePath = getTuiSettingsPath()): TuiSetti
   return loadTuiSettings(filePath);
 }
 
-export function saveTuiSettings(
+export function mergeTuiSettings(
+  current: TuiSettings,
   patch: Partial<TuiSettings>,
-  filePath = getTuiSettingsPath(),
 ): TuiSettings {
-  let existingObj: Record<string, unknown> = {};
-  if (fs.existsSync(filePath)) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as unknown;
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        existingObj = { ...(parsed as Record<string, unknown>) };
-      }
-    } catch {}
-  }
-
-  const current = parseTuiSettingsObject(existingObj);
-  const next: TuiSettings = {
+  return {
     nerdFontIcons:
       typeof patch.nerdFontIcons === "boolean"
         ? patch.nerdFontIcons
@@ -126,6 +115,24 @@ export function saveTuiSettings(
         : current.ansiColors,
     leaderKey: validateLeaderKeyChord(patch.leaderKey) ?? current.leaderKey,
   };
+}
+
+export function saveTuiSettings(
+  patch: Partial<TuiSettings>,
+  filePath = getTuiSettingsPath(),
+): TuiSettings {
+  let existingObj: Record<string, unknown> = {};
+  if (fs.existsSync(filePath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        existingObj = { ...(parsed as Record<string, unknown>) };
+      }
+    } catch {}
+  }
+
+  const current = parseTuiSettingsObject(existingObj);
+  const next = mergeTuiSettings(current, patch);
 
   // Preserve any unknown future keys while writing canonical camelCase fields
   delete existingObj.nerd_font_icons;

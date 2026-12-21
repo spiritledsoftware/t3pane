@@ -200,3 +200,24 @@ createEffect(() => {
   onInput={setQuery}
 />
 ```
+
+---
+
+## 5. Terminal Display-Width Column Budgeting
+
+### 5.1 Measure and truncate terminal columns with `displayWidth` / `truncateToDisplayWidth`, not `.length` or `indexOf`
+
+- **What fails**: Computing available column widths, padding, truncation limits, or rendered-screen alignment assertions with UTF-16 string `.length` or `line.indexOf(marker)` causes **Surface** headers, badges, toasts, and column-alignment tests to overflow or misalign by 1+ cells.
+- **Why**: UTF-16 `.length` and `indexOf` count code units, not terminal columns. Several single-code-unit BMP Unicode glyphs rendered when `nerdFontIcons` is `false` (such as `☰` and `⚡`) occupy **2 terminal cells**, while combining marks occupy 0 cells and surrogate-pair glyphs occupy 2 code units. OpenTUI lays out text by terminal cell width, so any code-unit-based budget or column index drifts whenever a wide glyph precedes it on the same row.
+- **Preferred pattern**: Use `displayWidth` and `truncateToDisplayWidth` from `src/ui/paneLayout.ts` (backed by `Bun.stringWidth`) for both runtime column budgeting and rendered-screen alignment assertions in tests:
+
+```ts
+import { displayWidth, truncateToDisplayWidth } from "../ui/paneLayout.ts";
+
+// Runtime column budgeting
+const label = truncateToDisplayWidth(rawTitle, Math.max(0, maxCols - displayWidth(prefix)));
+
+// Rendered-screen alignment assertion in tests
+const idx = line.indexOf(marker);
+const column = displayWidth(line.slice(0, idx));
+```
