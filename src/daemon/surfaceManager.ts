@@ -12,6 +12,7 @@ import {
 } from "../mux/types.ts";
 import type { T3ClientRuntime } from "../runtime/clientRuntime.ts";
 import { buildEditorArgv, resolveEditorCommand } from "../runtime/editor.ts";
+import { buildOscProgramStatusClear } from "../runtime/osc.ts";
 import { buildSelfArgv } from "../runtime/paths.ts";
 import type { AppState, OverlayMode, SurfaceKind } from "../state/appState.ts";
 import { createSocketRenderer, type VirtualTtyConnection } from "./virtualTty.ts";
@@ -321,6 +322,16 @@ export class SurfaceManager {
     return this.enqueueLifecycle(() => this.openSurfaceUnlocked(kind, options));
   }
 
+  private clearSurfaceProgramStatus(
+    surface: SurfaceRecord,
+    tty: VirtualTtyConnection | null,
+  ): void {
+    if (!tty) return;
+    if (surface.kind === "single-shell" || surface.kind === "thread") {
+      tty.writeRaw?.(buildOscProgramStatusClear());
+    }
+  }
+
   private async teardownStaleSurface(surface: SurfaceRecord): Promise<void> {
     surface.paneId = null;
     const oldSock = surface.socket;
@@ -328,6 +339,7 @@ export class SurfaceManager {
     surface.socket = null;
     surface.tty = null;
     if (oldTty) {
+      this.clearSurfaceProgramStatus(surface, oldTty);
       await oldTty.destroy();
     }
     if (oldSock && !oldSock.destroyed && oldSock.writable) {
@@ -1003,6 +1015,7 @@ export class SurfaceManager {
     surface.tty = null;
 
     if (prevTty) {
+      this.clearSurfaceProgramStatus(surface, prevTty);
       await prevTty.destroy();
     }
     if (prevSocket && prevSocket !== socket) {
@@ -1163,7 +1176,10 @@ export class SurfaceManager {
       this.surfaces.delete(surface.id);
     }
 
-    if (tty) await tty.destroy();
+    if (tty) {
+      this.clearSurfaceProgramStatus(surface, tty);
+      await tty.destroy();
+    }
     if (sock && !sock.destroyed) {
       try {
         sock.write(encodeJsonFrame(FrameType.CLOSE, { code: 0 }));
@@ -1197,7 +1213,10 @@ export class SurfaceManager {
       if (!surface.primary) {
         this.surfaces.delete(surface.id);
       }
-      if (tty) await tty.destroy();
+      if (tty) {
+        this.clearSurfaceProgramStatus(surface, tty);
+        await tty.destroy();
+      }
       if (sock && !sock.destroyed) {
         try {
           sock.write(encodeJsonFrame(FrameType.DETACH, { reason: "session-detach" }));
@@ -1233,7 +1252,10 @@ export class SurfaceManager {
       const sock = surface.socket;
       surface.tty = null;
       surface.socket = null;
-      if (tty) await tty.destroy();
+      if (tty) {
+        this.clearSurfaceProgramStatus(surface, tty);
+        await tty.destroy();
+      }
       if (sock && !sock.destroyed) {
         try {
           sock.write(encodeJsonFrame(FrameType.CLOSE, { code: 0 }));

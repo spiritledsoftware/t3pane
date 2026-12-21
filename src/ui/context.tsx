@@ -84,8 +84,11 @@ import {
 } from "../state/sidebarThreads.ts";
 import {
   createOscTrackerState,
+  createProgramStatusEmitterState,
   formatThreadOscTitle,
   stepOscTrackerBatch,
+  stepSingleThreadProgramStatus,
+  stepWorkspaceProgramStatus,
 } from "../state/oscStatus.ts";
 import {
   buildThreadStatusContext,
@@ -645,8 +648,10 @@ export const T3UiProvider: ParentComponent<{
     });
   };
 
-  // Per-pane OSC 2 titles (derived from this pane's active or pinned thread)
+  // Per-pane OSC 2 titles & non-primary thread OSC 7501 program status
+  // (derived from this pane's active or pinned thread)
   let lastEmittedTitle = "";
+  let singleThreadProgramStatusState = createProgramStatusEmitterState();
   createEffect(() => {
     const tty = props.surface.tty;
     if (!tty) return;
@@ -675,10 +680,49 @@ export const T3UiProvider: ParentComponent<{
         })
       : null;
 
-    const nextTitle = formatThreadOscTitle(presented, props.surface.title, snoozeWakeClock());
+    const nowMs = snoozeWakeClock();
+    const nextTitle = formatThreadOscTitle(presented, props.surface.title, nowMs);
     if (nextTitle !== lastEmittedTitle) {
       lastEmittedTitle = nextTitle;
       tty.writeRaw(buildOscTitle(nextTitle));
+    }
+
+    if (!isNotificationOwner) {
+      const statusStep = stepSingleThreadProgramStatus({
+        state: singleThreadProgramStatusState,
+        thread: presented,
+        nowMs,
+      });
+      singleThreadProgramStatusState = statusStep.nextState;
+      for (const seq of statusStep.sequences) {
+        tty.writeRaw(seq);
+      }
+    }
+  });
+
+  // Single-owner OSC 7501 Program Status Protocol emission across all listed threads.
+  // Primary thread / single-shell pane rolls up workspace state to the root record
+  // and emits per-thread child records when 2+ threads are non-idle.
+  let workspaceProgramStatusState = createProgramStatusEmitterState();
+  createEffect(() => {
+    if (!isNotificationOwner) return;
+    const tty = props.surface.tty;
+    if (!tty) return;
+
+    const active = activeThreadShell();
+    const activeKey = active
+      ? threadKey({ environmentId: active.environmentId, threadId: active.thread.id })
+      : null;
+
+    const statusStep = stepWorkspaceProgramStatus({
+      state: workspaceProgramStatusState,
+      threads: presentedListedThreads().map((entry) => entry.presented),
+      activeThreadKey: activeKey,
+      nowMs: snoozeWakeClock(),
+    });
+    workspaceProgramStatusState = statusStep.nextState;
+    for (const seq of statusStep.sequences) {
+      tty.writeRaw(seq);
     }
   });
 

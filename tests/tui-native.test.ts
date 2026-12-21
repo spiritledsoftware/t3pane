@@ -2,11 +2,21 @@ import { describe, expect, test } from "bun:test";
 import type { ServerProvider } from "@t3tools/contracts";
 import { buildEditorArgv, resolveEditorCommand } from "../src/runtime/editor.ts";
 import {
+  PROGRAM_STATUS_APP,
+  PROGRAM_STATUS_MAX_MSG_BYTES,
+  PROGRAM_STATUS_MAX_SEQUENCE_BYTES,
+  PROGRAM_STATUS_MAX_TITLE_BYTES,
   buildOsc52Clipboard,
   buildOsc8Hyperlink,
   buildOscNotification,
+  buildOscProgramStatus,
+  buildOscProgramStatusClear,
   buildOscTitle,
+  encodeProgramStatusIdSegment,
+  encodeProgramStatusThreadId,
   formatSurfacePaneTitle,
+  isValidProgramStatusId,
+  sanitizeOsc7501Text,
 } from "../src/runtime/osc.ts";
 import type { KeyEvent } from "@opentui/core";
 import {
@@ -206,6 +216,99 @@ describe("native OSC terminal protocols & $EDITOR helpers", () => {
     expect(buildOscNotification("Done", { title: "t3pane", useOsc777: true })).toBe(
       "\x1b]777;notify;t3pane;Done\x07",
     );
+  });
+
+  test("builds spec-compliant OSC 7501 Program Status Protocol sequences", () => {
+    const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64");
+
+    expect(
+      buildOscProgramStatus({
+        state: "blocked",
+        kind: "permission",
+        app: PROGRAM_STATUS_APP,
+        msg: "Approve deploy?",
+      }),
+    ).toBe(`\x1b]7501;state=blocked:kind=permission:app=t3pane:msg=${b64("Approve deploy?")}\x1b\\`);
+
+    // kind is emitted only for blocked; progress only for working/blocked (clamped 0..100)
+    expect(
+      buildOscProgramStatus({
+        state: "working",
+        kind: "permission",
+        progress: 42.6,
+        id: "local/thread-1",
+        title: "US East",
+        msg: "Pushing image",
+      }),
+    ).toBe(
+      `\x1b]7501;state=working:progress=43:id=local/thread-1:title=${b64("US East")}:msg=${b64("Pushing image")}\x1b\\`,
+    );
+    expect(
+      buildOscProgramStatus({
+        state: "done",
+        kind: "question",
+        progress: 100,
+        app: "t3pane",
+      }),
+    ).toBe("\x1b]7501;state=done:app=t3pane\x1b\\");
+
+    // clear omits non-id keys
+    expect(buildOscProgramStatusClear()).toBe("\x1b]7501;state=clear\x1b\\");
+    expect(buildOscProgramStatusClear("local/thread-1")).toBe(
+      "\x1b]7501;state=clear:id=local/thread-1\x1b\\",
+    );
+    expect(
+      buildOscProgramStatus({
+        state: "clear",
+        id: "local/thread-1",
+        app: "t3pane",
+        msg: "ignored",
+      }),
+    ).toBe("\x1b]7501;state=clear:id=local/thread-1\x1b\\");
+
+    // Strips C0, DEL, and C1 control chars and collapses whitespace to single line
+    const sanitized = sanitizeOsc7501Text("  Line 1\n\tLine\x00\x1b\x7f\u0085\u009b 2\r\n", 100);
+    expect(sanitized).toBe("Line 1 Line 2");
+
+    // Enforces UTF-8 byte limits without splitting multi-byte characters
+    const longEmoji = "🚀".repeat(80); // 320 UTF-8 bytes
+    const clippedTitle = sanitizeOsc7501Text(longEmoji, PROGRAM_STATUS_MAX_TITLE_BYTES);
+    expect(Buffer.byteLength(clippedTitle, "utf8")).toBeLessThanOrEqual(
+      PROGRAM_STATUS_MAX_TITLE_BYTES,
+    );
+    expect(clippedTitle).toBe("🚀".repeat(48)); // 48 * 4 = 192 bytes exact
+
+    const oversizedSeq = buildOscProgramStatus({
+      state: "working",
+      app: "t3pane",
+      title: "t".repeat(400),
+      msg: "m".repeat(4000),
+    });
+    expect(Buffer.byteLength(oversizedSeq, "utf8")).toBeLessThanOrEqual(
+      PROGRAM_STATUS_MAX_SEQUENCE_BYTES,
+    );
+    const msgMatch = oversizedSeq.match(/msg=([A-Za-z0-9+/=]+)/);
+    expect(msgMatch).not.toBeNull();
+    expect(Buffer.from(msgMatch![1]!, "base64").byteLength).toBeLessThanOrEqual(
+      PROGRAM_STATUS_MAX_MSG_BYTES,
+    );
+
+    // Invalid id returns empty string and never silently falls back to root
+    expect(isValidProgramStatusId("local/thread-1")).toBe(true);
+    expect(isValidProgramStatusId("bad:id")).toBe(false);
+    expect(isValidProgramStatusId("a".repeat(33))).toBe(false);
+    expect(isValidProgramStatusId("a/b/c/d/e/f/g/h/i")).toBe(false); // depth 9 > 8
+    expect(buildOscProgramStatus({ state: "working", id: "bad:id", app: "t3pane" })).toBe("");
+    expect(buildOscProgramStatusClear("bad;id")).toBe("");
+
+    // Deterministic collision-free segment & thread ID encoding (including 36-char UUIDs)
+    expect(encodeProgramStatusThreadId("local", "thread-1")).toBe("local/thread-1");
+    const uuid = "550e8400-e29b-41d4-a716-446655440000";
+    const encodedUuidId = encodeProgramStatusThreadId(uuid, uuid);
+    expect(isValidProgramStatusId(encodedUuidId)).toBe(true);
+    expect(encodeProgramStatusIdSegment(uuid).length).toBeLessThanOrEqual(32);
+    expect(encodeProgramStatusIdSegment("h_custom")).not.toBe("h_custom");
+    expect(isValidProgramStatusId(encodeProgramStatusIdSegment("h_custom"))).toBe(true);
   });
 
   test("formats dynamic surface pane titles for running, approval, done, and idle", () => {

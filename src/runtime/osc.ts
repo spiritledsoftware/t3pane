@@ -4,9 +4,35 @@
  * - OSC 8: Clickable hyperlinks (Cmd+click in Rex/Ghostty/WezTerm/iTerm2/Kitty)
  * - OSC 0/2: Dynamic terminal & multiplexer pane titles
  * - OSC 9 / OSC 777: Non-intrusive desktop/terminal notifications
+ * - OSC 7501: Program Status Protocol (structured state for Rex/Herdr/Ghostty)
  */
 
+import { createHash } from "node:crypto";
+
 const MAX_OSC52_BYTES = 100 * 1024; // 100 KiB safety cap per terminal specs
+
+export const PROGRAM_STATUS_APP = "t3pane";
+export const PROGRAM_STATUS_MAX_SEQUENCE_BYTES = 4096;
+export const PROGRAM_STATUS_MAX_TITLE_BYTES = 192;
+export const PROGRAM_STATUS_MAX_MSG_BYTES = 2048;
+export const PROGRAM_STATUS_MAX_ID_BYTES = 128;
+export const PROGRAM_STATUS_MAX_ID_SEGMENT_BYTES = 32;
+export const PROGRAM_STATUS_MAX_ID_DEPTH = 8;
+
+const PROGRAM_STATUS_SEGMENT_RE = /^[A-Za-z0-9_.+-]{1,32}$/;
+
+export type ProgramStatusState = "idle" | "working" | "done" | "blocked" | "error" | "clear";
+export type ProgramStatusBlockedKind = "permission" | "question" | "auth";
+
+export interface OscProgramStatusReport {
+  readonly state: ProgramStatusState;
+  readonly id?: string | null;
+  readonly kind?: ProgramStatusBlockedKind | null;
+  readonly progress?: number | null;
+  readonly app?: string | null;
+  readonly title?: string | null;
+  readonly msg?: string | null;
+}
 
 function stripControlChars(input: string): string {
   // Remove C0 controls (0x00-0x1F) and DEL (0x7F) to prevent escape injection
@@ -20,6 +46,159 @@ function stripControlChars(input: string): string {
     }
   }
   return out.trim();
+}
+
+/**
+ * Sanitize free-text values (`msg`, `title`) for OSC 7501:
+ * - Converts tabs/CR/LF to single spaces and removes all C0 (U+0000-U+001F),
+ *   DEL (U+007F), and C1 (U+0080-U+009F) control characters as required by spec.
+ * - Truncates cleanly on UTF-8 code-point boundaries to at most `maxUtf8Bytes`.
+ */
+export function sanitizeOsc7501Text(input: string, maxUtf8Bytes: number): string {
+  if (!input || maxUtf8Bytes <= 0) return "";
+  let cleaned = "";
+  let pendingSpace = false;
+  for (const ch of input) {
+    const cp = ch.codePointAt(0)!;
+    if (cp === 0x09 || cp === 0x0a || cp === 0x0d) {
+      if (cleaned.length > 0) pendingSpace = true;
+      continue;
+    }
+    if (cp < 0x20 || cp === 0x7f || (cp >= 0x80 && cp <= 0x9f)) {
+      continue;
+    }
+    if (ch === " ") {
+      if (cleaned.length > 0) pendingSpace = true;
+      continue;
+    }
+    if (pendingSpace) {
+      cleaned += " ";
+      pendingSpace = false;
+    }
+    cleaned += ch;
+  }
+
+  if (Buffer.byteLength(cleaned, "utf8") <= maxUtf8Bytes) {
+    return cleaned;
+  }
+
+  let out = "";
+  let bytes = 0;
+  for (const ch of cleaned) {
+    const chBytes = Buffer.byteLength(ch, "utf8");
+    if (bytes + chBytes > maxUtf8Bytes) break;
+    out += ch;
+    bytes += chBytes;
+  }
+  return out.trimEnd();
+}
+
+/**
+ * Validate an OSC 7501 record `id`:
+ * `id := segment ("/" segment)*`, `segment := [A-Za-z0-9_.+-]{1,32}`,
+ * max 128 bytes total, max 8 levels deep.
+ */
+export function isValidProgramStatusId(id: string): boolean {
+  if (!id || Buffer.byteLength(id, "utf8") > PROGRAM_STATUS_MAX_ID_BYTES) {
+    return false;
+  }
+  const segments = id.split("/");
+  if (segments.length > PROGRAM_STATUS_MAX_ID_DEPTH) {
+    return false;
+  }
+  return segments.every((segment) => PROGRAM_STATUS_SEGMENT_RE.test(segment));
+}
+
+/**
+ * Encode an arbitrary string into a deterministic, collision-free OSC 7501 `id` segment
+ * (`[A-Za-z0-9_.+-]{1,32}`). Short valid segments pass through verbatim unless they start
+ * with `h_`, which is reserved for hashed segments.
+ */
+export function encodeProgramStatusIdSegment(raw: string): string {
+  if (PROGRAM_STATUS_SEGMENT_RE.test(raw) && !raw.startsWith("h_")) {
+    return raw;
+  }
+  const hash = createHash("sha256").update(raw, "utf8").digest("hex").slice(0, 12);
+  const clean = raw
+    .replace(/[^A-Za-z0-9_.+-]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 17);
+  return clean ? `h_${clean}_${hash}` : `h_${hash}`;
+}
+
+/**
+ * Encode a scoped `(environmentId, threadId)` pair into a valid hierarchical OSC 7501 `id`
+ * (`<env>/<thread>`, <= 65 bytes, depth 2).
+ */
+export function encodeProgramStatusThreadId(environmentId: string, threadId: string): string {
+  return `${encodeProgramStatusIdSegment(environmentId)}/${encodeProgramStatusIdSegment(threadId)}`;
+}
+
+/**
+ * Build an OSC 7501 Program Status Protocol sequence (`\x1b]7501;<pairs>\x1b\\`).
+ *
+ * Returns `""` if a non-empty `id` fails grammar/limit validation so a malformed `id`
+ * can never silently fall back to overwriting the root record.
+ */
+export function buildOscProgramStatus(report: OscProgramStatusReport): string {
+  const id = report.id ?? null;
+  if (id !== null && id !== "" && !isValidProgramStatusId(id)) {
+    return "";
+  }
+
+  if (report.state === "clear") {
+    return id ? `\x1b]7501;state=clear:id=${id}\x1b\\` : "\x1b]7501;state=clear\x1b\\";
+  }
+
+  const pairs: string[] = [`state=${report.state}`];
+
+  if (
+    report.state === "blocked" &&
+    (report.kind === "permission" || report.kind === "question" || report.kind === "auth")
+  ) {
+    pairs.push(`kind=${report.kind}`);
+  }
+
+  if (
+    (report.state === "working" || report.state === "blocked") &&
+    typeof report.progress === "number" &&
+    Number.isFinite(report.progress)
+  ) {
+    const pct = Math.max(0, Math.min(100, Math.round(report.progress)));
+    pairs.push(`progress=${pct}`);
+  }
+
+  if (id) {
+    pairs.push(`id=${id}`);
+  }
+
+  if (report.app && PROGRAM_STATUS_SEGMENT_RE.test(report.app)) {
+    pairs.push(`app=${report.app}`);
+  }
+
+  if (report.title) {
+    const safeTitle = sanitizeOsc7501Text(report.title, PROGRAM_STATUS_MAX_TITLE_BYTES);
+    if (safeTitle) {
+      pairs.push(`title=${Buffer.from(safeTitle, "utf8").toString("base64")}`);
+    }
+  }
+
+  if (report.msg) {
+    const safeMsg = sanitizeOsc7501Text(report.msg, PROGRAM_STATUS_MAX_MSG_BYTES);
+    if (safeMsg) {
+      pairs.push(`msg=${Buffer.from(safeMsg, "utf8").toString("base64")}`);
+    }
+  }
+
+  return `\x1b]7501;${pairs.join(":")}\x1b\\`;
+}
+
+/**
+ * Build an OSC 7501 clear sequence removing either a specific record (and its descendants)
+ * or every record on the terminal when `id` is omitted.
+ */
+export function buildOscProgramStatusClear(id?: string | null): string {
+  return buildOscProgramStatus({ state: "clear", id });
 }
 
 /**

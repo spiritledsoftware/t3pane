@@ -10,10 +10,15 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import {
+  buildSingleThreadProgramStatusReport,
   createOscTrackerState,
+  createProgramStatusEmitterState,
   deriveThreadOscStatus,
+  deriveThreadProgramStatus,
   formatThreadOscTitle,
   stepOscTrackerBatch,
+  stepSingleThreadProgramStatus,
+  stepWorkspaceProgramStatus,
 } from "../src/state/oscStatus.ts";
 import {
   buildThreadStatusContext,
@@ -805,6 +810,525 @@ describe("T3UiProvider OSC emission integration", () => {
       expect(secondaryCompletionNotifs).toHaveLength(0);
       // Secondary pinned pane still updated its own OSC 2 title to ✓
       expect(secondary.rawWrites.some((w) => w.includes("✓ Active build — t3pane"))).toBe(true);
+    } finally {
+      await h.cleanup();
+    }
+  });
+});
+
+function parseOsc7501(seq: string): Record<string, string> | null {
+  if (!seq.startsWith("\x1b]7501;") || !seq.endsWith("\x1b\\")) return null;
+  const body = seq.slice("\x1b]7501;".length, -"\x1b\\".length);
+  const out: Record<string, string> = {};
+  for (const pair of body.split(":")) {
+    const eq = pair.indexOf("=");
+    if (eq === -1) continue;
+    const key = pair.slice(0, eq);
+    const val = pair.slice(eq + 1);
+    out[key] =
+      key === "msg" || key === "title" ? Buffer.from(val, "base64").toString("utf8") : val;
+  }
+  return out;
+}
+
+describe("OSC 7501 Program Status Protocol state derivation and diffing", () => {
+  test("maps all thread status kinds to OSC 7501 states and blocked kinds accurately", () => {
+    const approval = presentThreadForStatus(
+      makeThreadShell({
+        title: "Deploy prod",
+        status: "running",
+        activeRunId: RunId.make("run-1"),
+        activityRunStatus: "running",
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("req-approval"),
+          kind: "command",
+          blocking: true,
+          createdAt: DateTime.makeUnsafe(NOW_ISO),
+        },
+      }),
+      { environmentId: ENV_LOCAL },
+    );
+    expect(deriveThreadProgramStatus(approval, NOW_MS)).toMatchObject({
+      state: "blocked",
+      kind: "permission",
+      detail: "Approval needed",
+      rootMessage: "Approval needed: Deploy prod",
+    });
+
+    const question = presentThreadForStatus(
+      makeThreadShell({
+        title: "Pick region",
+        status: "running",
+        activeRunId: RunId.make("run-2"),
+        activityRunStatus: "running",
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("req-q"),
+          kind: "user_input",
+          blocking: true,
+          createdAt: DateTime.makeUnsafe(NOW_ISO),
+        },
+      }),
+      { environmentId: ENV_LOCAL },
+    );
+    expect(deriveThreadProgramStatus(question, NOW_MS)).toMatchObject({
+      state: "blocked",
+      kind: "question",
+      detail: "Input needed",
+    });
+
+    const secretAuth = presentThreadForStatus(
+      makeThreadShell({
+        title: "Sign in",
+        status: "running",
+        activeRunId: RunId.make("run-auth"),
+        activityRunStatus: "running",
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("req-secret"),
+          kind: "user_input",
+          blocking: true,
+          userOnly: true,
+          createdAt: DateTime.makeUnsafe(NOW_ISO),
+        },
+      }),
+      { environmentId: ENV_LOCAL },
+    );
+    expect(deriveThreadProgramStatus(secretAuth, NOW_MS)).toMatchObject({
+      state: "blocked",
+      kind: "auth",
+      detail: "Auth needed",
+    });
+
+    const planReady = presentThreadForStatus(
+      makeThreadShell({
+        title: "Refactor auth",
+        interactionMode: "plan",
+        hasActionableProposedPlan: true,
+        status: "completed",
+      }),
+      { environmentId: ENV_LOCAL },
+    );
+    expect(deriveThreadProgramStatus(planReady, NOW_MS)).toMatchObject({
+      state: "blocked",
+      kind: "permission",
+      detail: "Plan ready for review",
+    });
+
+    const failed = presentThreadForStatus(
+      makeThreadShell({
+        title: "Migration",
+        status: "failed",
+        lastError: "Connection refused\nretrying failed",
+      }),
+      { environmentId: ENV_LOCAL },
+    );
+    expect(deriveThreadProgramStatus(failed, NOW_MS)).toMatchObject({
+      state: "error",
+      kind: null,
+      detail: "Failed: Connection refused retrying failed",
+    });
+
+    const limited = presentThreadForStatus(
+      makeThreadShell({
+        title: "Big audit",
+        status: "failed",
+        lastErrorClass: "usage_limit",
+      }),
+      { environmentId: ENV_LOCAL },
+    );
+    expect(deriveThreadProgramStatus(limited, NOW_MS)).toMatchObject({
+      state: "error",
+      kind: null,
+      detail: "Usage limit reached",
+    });
+
+    const waitingSubagents = presentThreadForStatus(
+      makeThreadShell({
+        title: "Coordinator",
+        status: "completed",
+        pendingBackgroundTasks: [{ taskId: "sub-1", kind: "subagent" }],
+        runningSubagentCount: 2,
+      }),
+      { environmentId: ENV_LOCAL },
+    );
+    expect(deriveThreadProgramStatus(waitingSubagents, NOW_MS)).toMatchObject({
+      state: "working",
+      kind: null,
+      detail: "Waiting on 2 subagents",
+      rootMessage: "Coordinator (2 subagents)",
+    });
+
+    const done = presentThreadForStatus(
+      makeThreadShell({
+        title: "Fix tests",
+        status: "completed",
+      }),
+      { environmentId: ENV_LOCAL },
+    );
+    expect(deriveThreadProgramStatus(done, NOW_MS)).toMatchObject({
+      state: "done",
+      kind: null,
+      detail: "Completed",
+    });
+
+    const stopRequested = presentThreadForStatus(
+      makeThreadShell({
+        title: "Cancelled job",
+        status: "completed",
+        latestRunStopRequested: true,
+      }),
+      { environmentId: ENV_LOCAL },
+    );
+    expect(deriveThreadProgramStatus(stopRequested, NOW_MS)).toMatchObject({
+      state: "idle",
+      kind: null,
+    });
+
+    expect(buildSingleThreadProgramStatusReport(null, NOW_MS)).toEqual({
+      state: "idle",
+      app: "t3pane",
+    });
+  });
+
+  test("steps workspace root and child records across 0 -> 1 -> 2+ -> 1 -> 0 non-idle transitions with deduplication and clearing", () => {
+    const idle = presentThreadForStatus(
+      makeThreadShell({
+        id: ThreadId.make("t-idle"),
+        title: "Idle docs",
+        status: "completed",
+        lastVisitedAt: DateTime.makeUnsafe("2026-12-20T11:50:00.000Z"),
+      }),
+      { environmentId: ENV_LOCAL },
+    );
+    const workingA = presentThreadForStatus(
+      makeThreadShell({
+        id: ThreadId.make("t-work-a"),
+        title: "Fix auth",
+        status: "running",
+        activeRunId: RunId.make("run-a"),
+        activityRunStatus: "running",
+      }),
+      { environmentId: ENV_LOCAL },
+    );
+    const blockedB = presentThreadForStatus(
+      makeThreadShell({
+        id: ThreadId.make("t-block-b"),
+        title: "Deploy prod",
+        status: "running",
+        activeRunId: RunId.make("run-b"),
+        activityRunStatus: "running",
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("req-b"),
+          kind: "command",
+          blocking: true,
+          createdAt: DateTime.makeUnsafe(NOW_ISO),
+        },
+      }),
+      { environmentId: ENV_LOCAL },
+    );
+    const doneB = presentThreadForStatus(
+      makeThreadShell({
+        id: ThreadId.make("t-block-b"),
+        title: "Deploy prod",
+        status: "completed",
+        activeRunId: null,
+        pendingRuntimeRequest: null,
+      }),
+      { environmentId: ENV_LOCAL },
+    );
+
+    let state = createProgramStatusEmitterState();
+
+    // 0 non-idle threads -> idle root only
+    const s0 = stepWorkspaceProgramStatus({ state, threads: [idle], nowMs: NOW_MS });
+    state = s0.nextState;
+    expect(s0.sequences.map(parseOsc7501)).toEqual([{ state: "idle", app: "t3pane" }]);
+
+    // Unchanged tick -> zero writes
+    const s0Dup = stepWorkspaceProgramStatus({ state, threads: [idle], nowMs: NOW_MS });
+    expect(s0Dup.sequences).toEqual([]);
+
+    // 1 non-idle thread -> root reports it directly, zero children
+    const s1 = stepWorkspaceProgramStatus({ state, threads: [idle, workingA], nowMs: NOW_MS });
+    state = s1.nextState;
+    expect(s1.sequences.map(parseOsc7501)).toEqual([
+      { state: "working", app: "t3pane", msg: "Fix auth" },
+    ]);
+
+    // 2 non-idle threads (working + blocked) -> root rolls up blocked, emits both child records
+    const s2 = stepWorkspaceProgramStatus({
+      state,
+      threads: [idle, workingA, blockedB],
+      nowMs: NOW_MS,
+    });
+    state = s2.nextState;
+    expect(s2.sequences.map(parseOsc7501)).toEqual([
+      {
+        state: "blocked",
+        kind: "permission",
+        app: "t3pane",
+        msg: "Approval needed: Deploy prod (+1 more)",
+      },
+      {
+        state: "blocked",
+        kind: "permission",
+        id: "env-local/t-block-b",
+        title: "Deploy prod",
+        msg: "Approval needed",
+      },
+      {
+        state: "working",
+        id: "env-local/t-work-a",
+        title: "Fix auth",
+        msg: "Working",
+      },
+    ]);
+
+    // Deploy prod completes while Fix auth stays working -> root + only changed child re-emitted
+    const s3 = stepWorkspaceProgramStatus({
+      state,
+      threads: [idle, workingA, doneB],
+      nowMs: NOW_MS,
+    });
+    state = s3.nextState;
+    expect(s3.sequences.map(parseOsc7501)).toEqual([
+      { state: "working", app: "t3pane", msg: "Fix auth (+1 more)" },
+      { state: "done", id: "env-local/t-block-b", title: "Deploy prod", msg: "Completed" },
+    ]);
+
+    // Back to 1 non-idle thread (doneB only) -> root updates to doneB and BOTH children are cleared
+    const s4 = stepWorkspaceProgramStatus({ state, threads: [idle, doneB], nowMs: NOW_MS });
+    state = s4.nextState;
+    expect(s4.sequences.map(parseOsc7501)).toEqual([
+      { state: "done", app: "t3pane", msg: "Completed: Deploy prod" },
+      { state: "clear", id: "env-local/t-work-a" },
+      { state: "clear", id: "env-local/t-block-b" },
+    ]);
+
+    // Back to 0 non-idle -> idle root
+    const s5 = stepWorkspaceProgramStatus({ state, threads: [idle], nowMs: NOW_MS });
+    expect(s5.sequences.map(parseOsc7501)).toEqual([{ state: "idle", app: "t3pane" }]);
+  });
+
+  test("tie-breaks workspace root toward activeThreadKey and enforces maxChildRecords cap", () => {
+    const workA = presentThreadForStatus(
+      makeThreadShell({
+        id: ThreadId.make("t-a"),
+        title: "Thread A",
+        status: "running",
+        activeRunId: RunId.make("run-a"),
+        activityRunStatus: "running",
+      }),
+      { environmentId: ENV_LOCAL },
+    );
+    const workB = presentThreadForStatus(
+      makeThreadShell({
+        id: ThreadId.make("t-b"),
+        title: "Thread B",
+        status: "running",
+        activeRunId: RunId.make("run-b"),
+        activityRunStatus: "running",
+      }),
+      { environmentId: ENV_LOCAL },
+    );
+    const workC = presentThreadForStatus(
+      makeThreadShell({
+        id: ThreadId.make("t-c"),
+        title: "Thread C",
+        status: "running",
+        activeRunId: RunId.make("run-c"),
+        activityRunStatus: "running",
+      }),
+      { environmentId: ENV_LOCAL },
+    );
+
+    const step = stepWorkspaceProgramStatus({
+      state: createProgramStatusEmitterState(),
+      threads: [workA, workB, workC],
+      activeThreadKey: threadKey({ environmentId: ENV_LOCAL, threadId: workB.id }),
+      nowMs: NOW_MS,
+      maxChildRecords: 2,
+    });
+    const parsed = step.sequences.map(parseOsc7501);
+    expect(parsed[0]).toEqual({
+      state: "working",
+      app: "t3pane",
+      msg: "Thread B (+2 more)",
+    });
+    expect(parsed.slice(1)).toEqual([
+      { state: "working", id: "env-local/t-b", title: "Thread B", msg: "Working" },
+      { state: "working", id: "env-local/t-a", title: "Thread A", msg: "Working" },
+    ]);
+  });
+
+  test("stepSingleThreadProgramStatus emits only root record and deduplicates unchanged state", () => {
+    const working = presentThreadForStatus(
+      makeThreadShell({
+        id: ThreadId.make("pinned-1"),
+        title: "Pinned task",
+        status: "running",
+        activeRunId: RunId.make("run-p"),
+        activityRunStatus: "running",
+      }),
+      { environmentId: ENV_LOCAL },
+    );
+
+    let state = createProgramStatusEmitterState();
+    const r1 = stepSingleThreadProgramStatus({ state, thread: working, nowMs: NOW_MS });
+    state = r1.nextState;
+    expect(r1.sequences.map(parseOsc7501)).toEqual([
+      { state: "working", app: "t3pane", msg: "Pinned task" },
+    ]);
+    const r2 = stepSingleThreadProgramStatus({ state, thread: working, nowMs: NOW_MS });
+    expect(r2.sequences).toEqual([]);
+  });
+});
+
+describe("T3UiProvider OSC 7501 Program Status emission & SurfaceManager teardown", () => {
+  test("emits workspace status on primary pane, single-thread status on pinned pane, nothing on sidebar, and clears on detach", async () => {
+    const projectId = ProjectId.make("proj-7501");
+    const workingId = ThreadId.make("thread-work-7501");
+    const idleId = ThreadId.make("thread-idle-7501");
+    const blockedId = ThreadId.make("thread-block-7501");
+
+    const workingThread = makeThreadShell({
+      id: workingId,
+      projectId,
+      title: "Build pipeline",
+      status: "running",
+      activeRunId: RunId.make("run-work"),
+      activityRunStatus: "running",
+    });
+    const idleThread = makeThreadShell({
+      id: idleId,
+      projectId,
+      title: "Notes",
+      status: "completed",
+      lastVisitedAt: DateTime.makeUnsafe("2026-12-20T11:50:00.000Z"),
+    });
+    const project = makeProjectShell({ id: projectId, title: "t3pane", workspaceRoot: "/t3pane" });
+    const runtime = createStubRuntime({
+      environments: [
+        {
+          environmentId: ENV_LOCAL,
+          label: "Local",
+          snapshot: makeShellSnapshot({ projects: [project], threads: [workingThread, idleThread] }),
+          snapshotStatus: "live",
+        },
+      ],
+    });
+
+    const h = await createVirtualTtyHarness({
+      runtime,
+      configureAppState: (appState) => {
+        appState.selectThread(ENV_LOCAL, idleId, false);
+      },
+    });
+
+    try {
+      const primary = await h.mountSurface({
+        id: "main-thread",
+        kind: "thread",
+        primary: true,
+        cols: 60,
+        rows: 20,
+        title: "Thread",
+      });
+      const pinned = await h.mountSurface({
+        id: "pinned-thread",
+        kind: "thread",
+        primary: false,
+        cols: 60,
+        rows: 20,
+        params: { environmentId: ENV_LOCAL, threadId: workingId },
+        title: "Pinned",
+      });
+      const sidebar = await h.mountSurface({
+        id: "sidebar",
+        kind: "sidebar",
+        primary: true,
+        cols: 32,
+        rows: 20,
+        title: "Sidebar",
+      });
+
+      const osc7501Of = (writes: readonly string[]) =>
+        writes.map(parseOsc7501).filter((p): p is Record<string, string> => p !== null);
+
+      // Even though primary pane is focused on the idle thread, workspace status reports the running background thread
+      await primary.waitFor(
+        () =>
+          osc7501Of(primary.rawWrites).some(
+            (r) => r.state === "working" && r.app === "t3pane" && r.msg === "Build pipeline",
+          ) &&
+          osc7501Of(pinned.rawWrites).some(
+            (r) => r.state === "working" && r.app === "t3pane" && r.msg === "Build pipeline",
+          ),
+        { description: "initial OSC 7501 working reports on primary and pinned panes" },
+      );
+
+      // Sidebar never emits OSC 7501
+      expect(osc7501Of(sidebar.rawWrites)).toEqual([]);
+
+      // Add a second non-idle thread (blocked on permission): primary rolls up blocked + emits both child records,
+      // while pinned pane stays focused strictly on its own pinned working thread with zero child records.
+      const blockedThread = makeThreadShell({
+        id: blockedId,
+        projectId,
+        title: "Deploy prod",
+        status: "running",
+        activeRunId: RunId.make("run-block"),
+        activityRunStatus: "running",
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("req-7501"),
+          kind: "command",
+          blocking: true,
+          createdAt: DateTime.makeUnsafe(NOW_ISO),
+        },
+      });
+      runtime.stub.setSnapshot(
+        ENV_LOCAL,
+        makeShellSnapshot({
+          projects: [project],
+          threads: [workingThread, idleThread, blockedThread],
+        }),
+      );
+
+      await primary.waitFor(
+        () =>
+          osc7501Of(primary.rawWrites).some(
+            (r) => r.state === "blocked" && r.kind === "permission" && !r.id,
+          ) &&
+          osc7501Of(primary.rawWrites).some(
+            (r) => r.state === "blocked" && r.id === `env-local/${blockedId}`,
+          ) &&
+          osc7501Of(primary.rawWrites).some(
+            (r) => r.state === "working" && r.id === `env-local/${workingId}`,
+          ),
+        { description: "primary pane multi-record OSC 7501 root + child updates" },
+      );
+
+      // Pinned pane never emits child records
+      expect(osc7501Of(pinned.rawWrites).every((r) => !r.id)).toBe(true);
+      expect(osc7501Of(sidebar.rawWrites)).toEqual([]);
+
+      // Register surfaces on SurfaceManager and verify detachAll emits OSC 7501 state=clear on thread surfaces
+      const managedPrimary = h.surfaceManager.registerSurface({
+        id: "main-thread",
+        kind: "thread",
+        primary: true,
+      });
+      managedPrimary.tty = primary.tty;
+      const managedSidebar = h.surfaceManager.registerSurface({
+        id: "sidebar",
+        kind: "sidebar",
+        primary: true,
+      });
+      managedSidebar.tty = sidebar.tty;
+
+      await h.surfaceManager.detachAll();
+
+      expect(primary.rawWrites).toContain("\x1b]7501;state=clear\x1b\\");
+      expect(sidebar.rawWrites).not.toContain("\x1b]7501;state=clear\x1b\\");
     } finally {
       await h.cleanup();
     }
