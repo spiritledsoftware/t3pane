@@ -6,6 +6,7 @@ import { AsyncResult } from "effect/reactivity";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { useSurfaceKeyContext, useT3Ui } from "../context.tsx";
+import { usePaneWidth } from "../paneWidth.tsx";
 import { KeyHintsBar, QuietAction, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
 import { VtScreen, keyEventToPtySequence } from "../terminal/vtScreen.ts";
 
@@ -42,13 +43,14 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
       process.cwd(),
   );
 
+  const paneWidth = usePaneWidth();
+
   // Estimate inner grid dimensions accurately for both standalone and single-pane right split
   const gridSize = createMemo(() => {
-    const totalW = dims().width;
     const totalH = dims().height;
-    const paneW = props.standalone ? totalW : Math.max(42, Math.floor(totalW * 0.42));
+    const paneW = paneWidth();
     return {
-      cols: Math.max(36, paneW - 2),
+      cols: Math.max(20, paneW - 2),
       rows: Math.max(8, totalH - 3),
     };
   });

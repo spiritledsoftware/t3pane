@@ -1,5 +1,5 @@
 import type { ColorInput, ScrollBoxRenderable } from "@opentui/core";
-import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
+import { useKeyboard } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type {
   ClientServerSettingsPatch,
@@ -50,6 +50,7 @@ import { formatRelativeTime, toneColor, truncateText, useSurfaceKeyContext, useT
 import { listAvailableThemes, resolveTuiTheme } from "../theme/palette.ts";
 import type { TuiIcons } from "../theme/icons.ts";
 import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TextInput, ToastStack } from "../components/Primitives.tsx";
+import { usePaneWidth } from "../paneWidth.tsx";
 
 interface SettingsSectionDef {
   readonly id: string;
@@ -103,7 +104,7 @@ export function SettingsSurface(props: {
   readonly standalone?: boolean;
 }) {
   const ui = useT3Ui();
-  const dims = useTerminalDimensions();
+  const paneWidth = usePaneWidth();
   const c = () => ui.theme().colors;
   const isFocused = () => props.standalone || props.focused === true;
 
@@ -1097,7 +1098,7 @@ export function SettingsSurface(props: {
 
   const boolColor = (v: boolean) => (v ? ui.theme().semantic.success : c().textMuted);
   const boolText = (v: boolean) => (v ? "● on" : "○ off");
-  const navWidth = () => (dims().width < 84 ? 20 : 25);
+  const navWidth = () => (paneWidth() < 64 ? 16 : paneWidth() < 84 ? 20 : 25);
 
   return (
     <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>
@@ -1880,7 +1881,7 @@ export function SettingsSurface(props: {
               {/* KEYBINDINGS */}
               <Match when={section() === "keybindings"}>
                 {(() => {
-                  const contentCols = () => Math.max(36, dims().width - navWidth() - 4);
+                  const contentCols = () => Math.max(20, paneWidth() - navWidth() - 4);
                   return (
                     <>
                       <box flexDirection="row" justifyContent="space-between" width="100%" gap={2}>

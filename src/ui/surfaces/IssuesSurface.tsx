@@ -1,4 +1,4 @@
-import { useKeyboard } from "@opentui/solid";
+import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { IssueInvolvement, IssueListState } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
@@ -8,11 +8,16 @@ import { clampSelectionIndex } from "../../state/secondarySurfaces.ts";
 import { resolveIssueIdentity } from "../../state/workspaceSurfaces.ts";
 import { formatRelativeTime, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { KeyHintsBar, QuietAction, SurfaceHeader, TabStrip, TextInput, ToastStack } from "../components/Primitives.tsx";
+import { computeTwoColumnLayout } from "../paneLayout.ts";
+import { usePaneWidth } from "../paneWidth.tsx";
 
 export function IssuesSurface(props: { readonly focused?: boolean; readonly standalone?: boolean }) {
   const ui = useT3Ui();
+  const dims = useTerminalDimensions();
+  const paneWidth = usePaneWidth();
   const c = () => ui.theme().colors;
   const isFocused = () => props.standalone || props.focused === true;
+  const splitLayout = createMemo(() => computeTwoColumnLayout(paneWidth(), dims().height));
 
   const [issueState, setIssueState] = createSignal<IssueListState>("open");
   const [involvement, setInvolvement] = createSignal<IssueInvolvement>("all");
@@ -194,8 +199,9 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
         subtitle={`${items().length} issue(s)`}
         active={isFocused()}
         right={
-          <box flexDirection="row" gap={2}>
+          <box flexDirection="row" gap={paneWidth() < 64 ? 1 : 2} flexShrink={0}>
             <TabStrip
+              compact={paneWidth() < 64}
               items={[
                 { id: "open" as const, label: "open" },
                 { id: "closed" as const, label: "closed" },
@@ -204,16 +210,18 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
               active={issueState()}
               onSelect={(st) => setIssueState(st)}
             />
-            <text fg={c().border}>│</text>
-            <TabStrip
-              items={[
-                { id: "all" as const, label: "all" },
-                { id: "assigned" as const, label: "assigned" },
-                { id: "authored" as const, label: "authored" },
-              ]}
-              active={involvement()}
-              onSelect={(inv) => setInvolvement(inv)}
-            />
+            <Show when={paneWidth() >= 76}>
+              <text fg={c().border}>│</text>
+              <TabStrip
+                items={[
+                  { id: "all" as const, label: "all" },
+                  { id: "assigned" as const, label: "assigned" },
+                  { id: "authored" as const, label: "authored" },
+                ]}
+                active={involvement()}
+                onSelect={(inv) => setInvolvement(inv)}
+              />
+            </Show>
           </box>
         }
       />
@@ -248,13 +256,14 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
         </Show>
       </box>
 
-      <box flexDirection="row" flexGrow={1} width="100%">
+      <box flexDirection={splitLayout().mode === "stacked" ? "column" : "row"} flexGrow={1} width="100%">
         {/* Left Issue List */}
         <box
           flexDirection="column"
-          width={38}
-          height="100%"
-          border={["right"]}
+          width={splitLayout().mode === "stacked" ? "100%" : splitLayout().listWidth}
+          height={splitLayout().mode === "stacked" ? splitLayout().stackedListHeight : "100%"}
+          flexShrink={0}
+          border={splitLayout().mode === "stacked" ? ["bottom"] : ["right"]}
           borderColor={c().border}
           backgroundColor={c().sidebar}
         >
@@ -272,6 +281,7 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
               <For each={items()}>
                 {(iss, idx) => {
                   const active = () => selectedIdx() === idx();
+                  const titleMax = () => Math.max(10, splitLayout().listWidth - iss.displayKey.length - 12);
                   return (
                     <box
                       flexDirection="column"
@@ -281,14 +291,14 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
                       backgroundColor={active() ? c().sidebarRowActive : undefined}
                       onMouseDown={() => setSelectedIdx(idx())}
                     >
-                      <box flexDirection="row" justifyContent="space-between">
-                        <text fg={c().accent}>
-                          <strong>{`${ui.icons().issue} ${iss.displayKey} ${truncateText(iss.title, 22)}`}</strong>
+                      <box flexDirection="row" justifyContent="space-between" gap={1} overflow="hidden">
+                        <text fg={c().accent} flexShrink={1} wrapMode="none">
+                          <strong>{`${ui.icons().issue} ${iss.displayKey} ${truncateText(iss.title, titleMax())}`}</strong>
                         </text>
-                        <text fg={c().textMuted}>{formatRelativeTime(iss.updatedAt)}</text>
+                        <text fg={c().textMuted} flexShrink={0} wrapMode="none">{formatRelativeTime(iss.updatedAt)}</text>
                       </box>
-                      <text fg={c().sidebarMutedForeground}>
-                        {truncateText(`${iss.tracker} · ${iss.state.name}`, 34)}
+                      <text fg={c().sidebarMutedForeground} wrapMode="none">
+                        {truncateText(`${iss.tracker} · ${iss.state.name}`, Math.max(14, splitLayout().listWidth - 2))}
                       </text>
                     </box>
                   );
@@ -311,18 +321,27 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
             {(iss) => (
               <box flexDirection="column" flexGrow={1}>
                 <box
-                  flexDirection="row"
+                  flexDirection={splitLayout().detailWidth < 36 ? "column" : "row"}
                   justifyContent="space-between"
+                  gap={splitLayout().detailWidth < 36 ? 0 : 1}
                   paddingLeft={1}
                   paddingRight={1}
                   backgroundColor={c().surfaceRaised}
                   border={["bottom"]}
                   borderColor={c().border}
+                  overflow="hidden"
                 >
-                  <text fg={c().text}>
-                    <strong>{`${iss().displayKey} · ${iss().title}`}</strong>
+                  <text fg={c().text} flexShrink={1} wrapMode="none">
+                    <strong>
+                      {truncateText(
+                        `${iss().displayKey} · ${iss().title}`,
+                        splitLayout().detailWidth < 36
+                          ? Math.max(12, splitLayout().detailWidth - 2)
+                          : Math.max(12, splitLayout().detailWidth - 28),
+                      )}
+                    </strong>
                   </text>
-                  <box flexDirection="row" gap={2}>
+                  <box flexDirection="row" gap={splitLayout().detailWidth < 50 ? 1 : 2} flexShrink={0}>
                     <QuietAction
                       keyHint="t"
                       label="Thread"

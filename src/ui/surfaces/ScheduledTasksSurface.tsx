@@ -1,4 +1,4 @@
-import { useKeyboard } from "@opentui/solid";
+import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { reportedScheduledRunStatus, type ScheduledTask } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
@@ -13,14 +13,19 @@ import {
 import { clampSelectionIndex } from "../../state/secondarySurfaces.ts";
 import { formatRelativeTime, toneColor, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TextInput, ToastStack } from "../components/Primitives.tsx";
+import { computeTwoColumnLayout } from "../paneLayout.ts";
+import { usePaneWidth } from "../paneWidth.tsx";
 
 export function ScheduledTasksSurface(props: {
   readonly focused?: boolean;
   readonly standalone?: boolean;
 }) {
   const ui = useT3Ui();
+  const dims = useTerminalDimensions();
+  const paneWidth = usePaneWidth();
   const c = () => ui.theme().colors;
   const isFocused = () => props.standalone || props.focused === true;
+  const splitLayout = createMemo(() => computeTwoColumnLayout(paneWidth(), dims().height));
 
   const [selectedIdx, setSelectedIdx] = createSignal(0);
   const [createOpen, setCreateOpen] = createSignal(false);
@@ -276,13 +281,14 @@ export function ScheduledTasksSurface(props: {
         </box>
       </Show>
 
-      <box flexDirection="row" flexGrow={1} width="100%">
+      <box flexDirection={splitLayout().mode === "stacked" ? "column" : "row"} flexGrow={1} width="100%">
         {/* Task List */}
         <box
           flexDirection="column"
-          width={38}
-          height="100%"
-          border={["right"]}
+          width={splitLayout().mode === "stacked" ? "100%" : splitLayout().listWidth}
+          height={splitLayout().mode === "stacked" ? splitLayout().stackedListHeight : "100%"}
+          flexShrink={0}
+          border={splitLayout().mode === "stacked" ? ["bottom"] : ["right"]}
           borderColor={c().border}
           backgroundColor={c().sidebar}
         >
@@ -304,6 +310,7 @@ export function ScheduledTasksSurface(props: {
                   const active = () => selectedIdx() === idx();
                   const statusPres = deriveScheduledTaskStatusPresentation(task);
                   const isBlocked = task.blockedByPolicy !== undefined;
+                  const titleMax = () => Math.max(10, splitLayout().listWidth - statusPres.label.length - 8);
                   return (
                     <box
                       flexDirection="column"
@@ -312,16 +319,16 @@ export function ScheduledTasksSurface(props: {
                       backgroundColor={active() ? c().sidebarRowActive : undefined}
                       onMouseDown={() => setSelectedIdx(idx())}
                     >
-                      <box flexDirection="row" justifyContent="space-between">
-                        <text fg={task.enabled && !isBlocked ? c().text : c().textMuted}>
-                          <strong>{`${isBlocked ? ui.icons().warning : task.enabled ? ui.icons().schedule : ui.icons().idle} ${truncateText(task.title, 24)}`}</strong>
+                      <box flexDirection="row" justifyContent="space-between" gap={1} overflow="hidden">
+                        <text fg={task.enabled && !isBlocked ? c().text : c().textMuted} flexShrink={1} wrapMode="none">
+                          <strong>{`${isBlocked ? ui.icons().warning : task.enabled ? ui.icons().schedule : ui.icons().idle} ${truncateText(task.title, titleMax())}`}</strong>
                         </text>
-                        <text fg={toneColor(ui.theme(), statusPres.tone)}>
+                        <text fg={toneColor(ui.theme(), statusPres.tone)} flexShrink={0} wrapMode="none">
                           {`${ui.icons()[statusPres.icon]} ${statusPres.label}`}
                         </text>
                       </box>
-                      <text fg={c().sidebarMutedForeground}>
-                        {`${formatScheduledTaskSchedule(task.schedule)} · ${task.runCount} runs`}
+                      <text fg={c().sidebarMutedForeground} wrapMode="none">
+                        {truncateText(`${formatScheduledTaskSchedule(task.schedule)} · ${task.runCount} runs`, Math.max(14, splitLayout().listWidth - 2))}
                       </text>
                     </box>
                   );
@@ -343,11 +350,23 @@ export function ScheduledTasksSurface(props: {
           >
             {(task) => (
               <box flexDirection="column" padding={1} gap={1}>
-                <box flexDirection="row" justifyContent="space-between">
-                  <text fg={c().text}>
-                    <strong>{task().title}</strong>
+                <box
+                  flexDirection={splitLayout().detailWidth < 36 ? "column" : "row"}
+                  justifyContent="space-between"
+                  gap={splitLayout().detailWidth < 36 ? 0 : 1}
+                  overflow="hidden"
+                >
+                  <text fg={c().text} flexShrink={1} wrapMode="none">
+                    <strong>
+                      {truncateText(
+                        task().title,
+                        splitLayout().detailWidth < 36
+                          ? Math.max(12, splitLayout().detailWidth - 2)
+                          : Math.max(12, splitLayout().detailWidth - 28),
+                      )}
+                    </strong>
                   </text>
-                  <box flexDirection="row" gap={2}>
+                  <box flexDirection="row" gap={splitLayout().detailWidth < 50 ? 1 : 2} flexShrink={0}>
                     <QuietAction
                       keyHint="e"
                       label={task().enabled ? "Pause" : "Enable"}

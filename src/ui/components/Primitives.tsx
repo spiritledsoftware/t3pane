@@ -13,6 +13,8 @@ import {
 } from "solid-js";
 import { toneColor, useT3Ui, type ThreadStatusBadge } from "../context.tsx";
 import { splitHighlightSegments } from "../fuzzy.ts";
+import { fitKeyHints } from "../paneLayout.ts";
+import { usePaneWidth } from "../paneWidth.tsx";
 import { computeDiffStatPips, computeShimmerCenter } from "../visuals.ts";
 import { WhichKeyBar } from "./WhichKeyBar.tsx";
 
@@ -73,6 +75,7 @@ export function SurfaceHeader(props: {
         flexDirection="row"
         justifyContent="space-between"
         alignItems="center"
+        gap={1}
         width="100%"
         height={1}
         flexShrink={0}
@@ -118,12 +121,13 @@ export function TabStrip<T extends string>(props: {
   }>;
   readonly active: T;
   readonly onSelect: (id: T) => void;
+  readonly compact?: boolean;
 }) {
   const ui = useT3Ui();
   const c = () => ui.theme().colors;
 
   return (
-    <box flexDirection="row" gap={2} flexShrink={0} overflow="hidden">
+    <box flexDirection="row" gap={props.compact ? 1 : 2} flexShrink={0} overflow="hidden">
       <For each={props.items}>
         {(item) => {
           const isActive = () => props.active === item.id;
@@ -276,17 +280,25 @@ export function KeyHintsBar(props: {
 }) {
   const ui = useT3Ui();
   const dims = useTerminalDimensions();
+  const paneWidth = usePaneWidth();
   const c = () => ui.theme().colors;
   const hidden = () =>
     !props.alwaysShow &&
     ui.compactChrome() &&
-    (dims().height < 18 || (ui.surfaceManager.isNativeSplitMode && dims().width < 70));
+    (dims().height < 18 || (ui.surfaceManager.isNativeSplitMode && paneWidth() < 70));
+
+  const visibleHints = createMemo(() => {
+    const rightReserve = props.statusRight ? props.statusRight.length + 2 : 0;
+    const available = Math.max(0, paneWidth() - 2 - rightReserve);
+    return fitKeyHints(props.hints, available, 2);
+  });
 
   return (
     <Show when={!hidden()}>
       <box
         flexDirection="row"
         justifyContent="space-between"
+        gap={1}
         width="100%"
         height={1}
         flexShrink={0}
@@ -296,7 +308,7 @@ export function KeyHintsBar(props: {
         overflow="hidden"
       >
         <box flexDirection="row" gap={2} flexShrink={1} overflow="hidden">
-          <For each={props.hints}>
+          <For each={visibleHints()}>
             {(hint) => (
               <box flexDirection="row" gap={0} flexShrink={0}>
                 <text fg={c().accent} flexShrink={0} wrapMode="none">

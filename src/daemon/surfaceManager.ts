@@ -16,6 +16,7 @@ import { buildOscProgramStatusClear } from "../runtime/osc.ts";
 import { buildSelfArgv } from "../runtime/paths.ts";
 import type { AppState, OverlayMode, SurfaceKind } from "../state/appState.ts";
 import { supportsProgramStatusSurface } from "../state/programStatus.ts";
+import { computeSinglePaneFocusRegions } from "../ui/paneLayout.ts";
 import { createSocketRenderer, type VirtualTtyConnection } from "./virtualTty.ts";
 
 export const DETAILS_FLOAT_WIDTH_COLS = 38;
@@ -959,12 +960,24 @@ export class SurfaceManager {
   private async focusNextSurfaceUnlocked(delta: 1 | -1 = 1): Promise<void> {
     if (this.isQuit) return;
     if (!this.isNativeSplitMode) {
-      const regions: Array<"sidebar" | "main" | "right"> = [];
-      if (this.appState.sidebarVisible()) regions.push("sidebar");
-      regions.push("main");
-      if (this.appState.singleRightSurface() !== null) regions.push("right");
+      const termW = this.appState.singlePaneTerminalWidth();
+      const regions =
+        termW !== null
+          ? computeSinglePaneFocusRegions({
+              terminalWidth: termW,
+              sidebarRequested: this.appState.sidebarVisible(),
+              hasRightPanel: this.appState.singleRightSurface() !== null,
+              rightMaximized:
+                this.appState.singleRightSurface() !== null && this.appState.rightPanelMaximized(),
+            })
+          : ([
+              ...(this.appState.sidebarVisible() ? (["sidebar"] as const) : []),
+              "main",
+              ...(this.appState.singleRightSurface() !== null ? (["right"] as const) : []),
+            ] as ReadonlyArray<"sidebar" | "main" | "right">);
+      if (regions.length <= 1) return;
       const idx = Math.max(0, regions.indexOf(this.appState.focusedRegion()));
-      const next = regions[(idx + delta + regions.length) % regions.length] ?? "main";
+      const next = regions[(idx + delta + regions.length) % regions.length] ?? regions[0]!;
       this.appState.setFocusedRegion(next);
       return;
     }

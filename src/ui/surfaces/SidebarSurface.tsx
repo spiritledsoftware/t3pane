@@ -16,6 +16,7 @@ import {
   type ScopedThread,
 } from "../context.tsx";
 import { QuietAction, TextInput, ToastStack, useElapsedClock, useSpinnerFrame } from "../components/Primitives.tsx";
+import { usePaneWidth } from "../paneWidth.tsx";
 import {
   pageSettledThreads,
   partitionPresentedSidebarThreads,
@@ -56,7 +57,8 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
   const [renameDraft, setRenameDraft] = createSignal("");
   const [cursorIndex, setCursorIndex] = createSignal(0);
 
-  const width = () => Math.max(20, props.standalone ? dims().width : dims().width < 90 ? 24 : 30);
+  const paneWidth = usePaneWidth();
+  const width = () => Math.max(16, paneWidth());
   const narrow = () => width() < 28;
   const shortPane = () => ui.compactChrome() && dims().height < 16;
 

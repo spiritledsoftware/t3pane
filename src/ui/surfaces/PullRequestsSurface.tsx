@@ -34,6 +34,8 @@ import {
   parseUnifiedPatch,
   type ParsedPatchLine,
 } from "../diff/patchParser.ts";
+import { computeTwoColumnLayout } from "../paneLayout.ts";
+import { usePaneWidth } from "../paneWidth.tsx";
 
 type PrDetailTab = "summary" | "timeline" | "diff" | "guide";
 
@@ -43,8 +45,10 @@ export function PullRequestsSurface(props: {
 }) {
   const ui = useT3Ui();
   const dims = useTerminalDimensions();
+  const paneWidth = usePaneWidth();
   const c = () => ui.theme().colors;
   const isFocused = () => props.standalone || props.focused === true;
+  const splitLayout = createMemo(() => computeTwoColumnLayout(paneWidth(), dims().height));
 
   const [prState, setPrState] = createSignal<PullRequestListState>("open");
   const [involvement, setInvolvement] = createSignal<PullRequestInvolvement>("all");
@@ -714,11 +718,12 @@ export function PullRequestsSurface(props: {
     <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>
       <SurfaceHeader
         title="Pull Requests"
-        subtitle={`${items().length} PR(s)`}
+        subtitle={paneWidth() >= 54 ? `${items().length} PR(s)` : undefined}
         active={isFocused()}
         right={
-          <box flexDirection="row" gap={2} flexShrink={0}>
+          <box flexDirection="row" gap={paneWidth() < 64 ? 1 : 2} flexShrink={0}>
             <TabStrip
+              compact={paneWidth() < 64}
               items={[
                 { id: "open" as const, label: "open" },
                 { id: "merged" as const, label: "merged" },
@@ -728,7 +733,7 @@ export function PullRequestsSurface(props: {
               active={prState()}
               onSelect={(st) => setPrState(st)}
             />
-            <Show when={dims().width >= 88}>
+            <Show when={paneWidth() >= 88}>
               <text fg={c().border}>│</text>
               <TabStrip
                 items={[
@@ -774,13 +779,14 @@ export function PullRequestsSurface(props: {
         </Show>
       </box>
 
-      <box flexDirection="row" flexGrow={1} width="100%">
-        {/* Left PR List (auto-narrows on small panes) */}
+      <box flexDirection={splitLayout().mode === "stacked" ? "column" : "row"} flexGrow={1} width="100%">
+        {/* Left PR List (stacks above detail on narrow panes) */}
         <box
           flexDirection="column"
-          width={dims().width < 76 ? 22 : 30}
-          height="100%"
-          border={["right"]}
+          width={splitLayout().mode === "stacked" ? "100%" : splitLayout().listWidth}
+          height={splitLayout().mode === "stacked" ? splitLayout().stackedListHeight : "100%"}
+          flexShrink={0}
+          border={splitLayout().mode === "stacked" ? ["bottom"] : ["right"]}
           borderColor={c().border}
           backgroundColor={c().sidebar}
         >
@@ -800,6 +806,8 @@ export function PullRequestsSurface(props: {
               <For each={items()}>
                 {(pr) => {
                   const active = () => selection().url === pr.url;
+                  const titleMax = () => Math.max(10, splitLayout().listWidth - String(pr.number).length - 12);
+                  const metaMax = () => Math.max(12, splitLayout().listWidth - (pr.stack ? 14 : 4));
                   return (
                     <box
                       flexDirection="column"
@@ -809,21 +817,21 @@ export function PullRequestsSurface(props: {
                       backgroundColor={active() ? c().sidebarRowActive : undefined}
                       onMouseDown={() => selectPrUrl(pr.url)}
                     >
-                      <box flexDirection="row" justifyContent="space-between" gap={1}>
+                      <box flexDirection="row" justifyContent="space-between" gap={1} overflow="hidden">
                         <text fg={stateColor(pr.state)} wrapMode="none" flexShrink={1}>
-                          <strong>{`${ui.icons().pullRequest} #${pr.number} ${truncateText(pr.title, 15)}`}</strong>
+                          <strong>{`${ui.icons().pullRequest} #${pr.number} ${truncateText(pr.title, titleMax())}`}</strong>
                         </text>
-                        <text fg={c().textMuted} flexShrink={0}>
+                        <text fg={c().textMuted} flexShrink={0} wrapMode="none">
                           {formatRelativeTime(pr.updatedAt)}
                         </text>
                       </box>
-                      <box flexDirection="row" justifyContent="space-between">
-                        <text fg={c().sidebarMutedForeground} wrapMode="none">
-                          {truncateText(`${pr.repository} · @${pr.author?.login ?? "unknown"}`, 22)}
+                      <box flexDirection="row" justifyContent="space-between" gap={1} overflow="hidden">
+                        <text fg={c().sidebarMutedForeground} wrapMode="none" flexShrink={1}>
+                          {truncateText(`${pr.repository} · @${pr.author?.login ?? "unknown"}`, metaMax())}
                         </text>
                         <Show when={pr.stack}>
                           {(st) => (
-                            <text fg={ui.theme().semantic.indigo} flexShrink={0}>
+                            <text fg={ui.theme().semantic.indigo} flexShrink={0} wrapMode="none">
                               {`stack ${st().position}/${st().size}`}
                             </text>
                           )}
@@ -864,7 +872,7 @@ export function PullRequestsSurface(props: {
                   <box flexDirection="row" justifyContent="space-between" gap={1} overflow="hidden">
                     <text fg={c().text} wrapMode="none" flexShrink={1}>
                       <a href={pr().url}>
-                        <strong>{`#${pr().number} ${truncateText(pr().title, 48)}`}</strong>
+                        <strong>{`#${pr().number} ${truncateText(pr().title, Math.max(12, splitLayout().detailWidth - 18))}`}</strong>
                       </a>
                     </text>
                     <box flexDirection="row" gap={1} flexShrink={0}>
@@ -876,6 +884,7 @@ export function PullRequestsSurface(props: {
                   </box>
                   <box flexDirection="row" justifyContent="space-between" gap={1} overflow="hidden">
                     <TabStrip
+                      compact={splitLayout().detailWidth < 50}
                       items={[
                         { id: "summary" as const, label: "Info", keyHint: "1" },
                         { id: "timeline" as const, label: "Feed", keyHint: "2" },
@@ -890,7 +899,7 @@ export function PullRequestsSurface(props: {
                       active={detailTab()}
                       onSelect={(t) => setDetailTab(t)}
                     />
-                    <box flexDirection="row" gap={2} flexShrink={0}>
+                    <box flexDirection="row" gap={splitLayout().detailWidth < 50 ? 1 : 2} flexShrink={0}>
                       <QuietAction
                         keyHint="a"
                         label="Act"
@@ -900,7 +909,7 @@ export function PullRequestsSurface(props: {
                       <Show when={allowedVerdicts().length > 0}>
                         <QuietAction
                           keyHint="S"
-                          label="Review"
+                          label={splitLayout().detailWidth < 44 ? "Rev" : "Review"}
                           color={ui.theme().semantic.success}
                           onPress={() => setReviewSubmitOpen(true)}
                         />
@@ -1235,7 +1244,7 @@ export function PullRequestsSurface(props: {
                             >
                               <text fg={c().accent} wrapMode="none" flexShrink={1}>
                                 <strong>
-                                  {`${ui.fileIcon(file().path)} ${diffFileIdx() + 1}/${parsedFiles().length}: ${truncateText(file().path, 34)}`.trim()}
+                                  {`${ui.fileIcon(file().path)} ${diffFileIdx() + 1}/${parsedFiles().length}: ${truncateText(file().path, Math.max(12, splitLayout().detailWidth - 22))}`.trim()}
                                 </strong>
                               </text>
                               <box flexDirection="row" gap={1} flexShrink={0}>

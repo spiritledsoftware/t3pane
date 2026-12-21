@@ -1,0 +1,375 @@
+import { describe, expect, test } from "bun:test";
+import {
+  computeDiffPaneLayout,
+  computeFilesPaneLayout,
+  computeSinglePaneFocusRegions,
+  computeSinglePaneLayout,
+  computeTwoColumnLayout,
+  computeUsageBarWidth,
+  computeUsagePaneLayout,
+  computeUsageRailInnerWidth,
+  computeWorktreeDrawerLayout,
+  fitKeyHints,
+} from "../src/ui/paneLayout.ts";
+
+describe("computeSinglePaneLayout and computeSinglePaneFocusRegions", () => {
+  test("never overflows or crushes main surface when right panel opens across 42, 56, 80, and 130 cols", () => {
+    for (const width of [42, 56, 80, 90, 94, 110, 130]) {
+      const layout = computeSinglePaneLayout({
+        terminalWidth: width,
+        sidebarRequested: true,
+        hasRightPanel: true,
+        rightMaximized: false,
+      });
+      expect(layout.sidebarWidth + layout.mainWidth + layout.rightWidth).toBe(width);
+      expect(layout.showMain).toBe(true);
+      expect(layout.showRight).toBe(true);
+      expect(layout.rightInnerWidth).toBe(Math.max(1, layout.rightWidth - 1));
+    }
+
+    // 42 cols: auto-hides sidebar, splits 21/21 without overflow
+    const w42 = computeSinglePaneLayout({
+      terminalWidth: 42,
+      sidebarRequested: true,
+      hasRightPanel: true,
+      rightMaximized: false,
+    });
+    expect(w42.showSidebar).toBe(false);
+    expect(w42.sidebarWidth).toBe(0);
+    expect(w42.mainWidth).toBe(21);
+    expect(w42.rightWidth).toBe(21);
+
+    // 56 cols: auto-hides sidebar, keeps main >= 28 cols and right = 28 cols
+    const w56 = computeSinglePaneLayout({
+      terminalWidth: 56,
+      sidebarRequested: true,
+      hasRightPanel: true,
+      rightMaximized: false,
+    });
+    expect(w56.showSidebar).toBe(false);
+    expect(w56.mainWidth).toBeGreaterThanOrEqual(28);
+    expect(w56.rightWidth).toBe(28);
+
+    // 80 cols: auto-hides sidebar, allocates 40/40
+    const w80 = computeSinglePaneLayout({
+      terminalWidth: 80,
+      sidebarRequested: true,
+      hasRightPanel: true,
+      rightMaximized: false,
+    });
+    expect(w80.showSidebar).toBe(false);
+    expect(w80.mainWidth).toBeGreaterThanOrEqual(36);
+    expect(w80.rightWidth).toBe(40);
+    expect(w80.rightInnerWidth).toBe(39);
+
+    // 90 cols: auto-hides sidebar, allocates 48/42
+    const w90 = computeSinglePaneLayout({
+      terminalWidth: 90,
+      sidebarRequested: true,
+      hasRightPanel: true,
+      rightMaximized: false,
+    });
+    expect(w90.showSidebar).toBe(false);
+    expect(w90.mainWidth).toBe(48);
+    expect(w90.rightWidth).toBe(42);
+
+    // 130 cols: keeps 30-col sidebar, 54-col right split (53 inner), 46-col main
+    const w130 = computeSinglePaneLayout({
+      terminalWidth: 130,
+      sidebarRequested: true,
+      hasRightPanel: true,
+      rightMaximized: false,
+    });
+    expect(w130.showSidebar).toBe(true);
+    expect(w130.sidebarWidth).toBe(30);
+    expect(w130.rightWidth).toBe(54);
+    expect(w130.rightInnerWidth).toBe(53);
+    expect(w130.mainWidth).toBe(46);
+  });
+
+  test("excludes auto-hidden Sidebar from focus regions on narrow viewports", () => {
+    expect(
+      computeSinglePaneFocusRegions({
+        terminalWidth: 80,
+        sidebarRequested: true,
+        hasRightPanel: true,
+        rightMaximized: false,
+      }),
+    ).toEqual(["main", "right"]);
+
+    expect(
+      computeSinglePaneFocusRegions({
+        terminalWidth: 130,
+        sidebarRequested: true,
+        hasRightPanel: true,
+        rightMaximized: false,
+      }),
+    ).toEqual(["sidebar", "main", "right"]);
+
+    expect(
+      computeSinglePaneFocusRegions({
+        terminalWidth: 130,
+        sidebarRequested: true,
+        hasRightPanel: true,
+        rightMaximized: true,
+      }),
+    ).toEqual(["right"]);
+  });
+
+  test("handles sidebar-only and maximized-right modes cleanly", () => {
+    const noRight80 = computeSinglePaneLayout({
+      terminalWidth: 80,
+      sidebarRequested: true,
+      hasRightPanel: false,
+      rightMaximized: false,
+    });
+    expect(noRight80.showSidebar).toBe(true);
+    expect(noRight80.sidebarWidth).toBe(24);
+    expect(noRight80.mainWidth).toBe(56);
+    expect(noRight80.rightWidth).toBe(0);
+
+    const noRight42 = computeSinglePaneLayout({
+      terminalWidth: 42,
+      sidebarRequested: true,
+      hasRightPanel: false,
+      rightMaximized: false,
+    });
+    expect(noRight42.sidebarWidth + noRight42.mainWidth).toBe(42);
+    expect(noRight42.mainWidth).toBeGreaterThanOrEqual(24);
+
+    const max80 = computeSinglePaneLayout({
+      terminalWidth: 80,
+      sidebarRequested: true,
+      hasRightPanel: true,
+      rightMaximized: true,
+    });
+    expect(max80.showSidebar).toBe(false);
+    expect(max80.showMain).toBe(false);
+    expect(max80.showRight).toBe(true);
+    expect(max80.rightWidth).toBe(80);
+    expect(max80.rightInnerWidth).toBe(80);
+  });
+});
+
+describe("computeTwoColumnLayout", () => {
+  test("collapses to stacked below 68 cols and keeps legible split at >= 68 cols", () => {
+    for (const width of [42, 46, 56]) {
+      const layout = computeTwoColumnLayout(width, 24);
+      expect(layout.mode).toBe("stacked");
+      expect(layout.listWidth).toBe(width);
+      expect(layout.detailWidth).toBe(width);
+      expect(layout.stackedListHeight).toBeGreaterThanOrEqual(4);
+      expect(layout.stackedListHeight).toBeLessThanOrEqual(8);
+    }
+
+    const w80 = computeTwoColumnLayout(80, 24);
+    expect(w80.mode).toBe("split");
+    expect(w80.listWidth).toBeGreaterThanOrEqual(24);
+    expect(w80.listWidth).toBeLessThanOrEqual(30);
+    expect(w80.detailWidth).toBeGreaterThanOrEqual(48);
+
+    const w130 = computeTwoColumnLayout(130, 38);
+    expect(w130.mode).toBe("split");
+    expect(w130.listWidth).toBe(34);
+    expect(w130.detailWidth).toBe(95);
+  });
+});
+
+describe("computeDiffPaneLayout and computeWorktreeDrawerLayout", () => {
+  test("keeps diff toolbar actions within actual pane width at 42, 53, 56, 80, and 130 cols", () => {
+    const w42 = computeDiffPaneLayout(42, 24);
+    expect(w42.treeMode).toBe("stacked");
+    expect(w42.showLayoutToggleInHeader).toBe(false);
+    expect(w42.showUnstage).toBe(false);
+    expect(w42.showPush).toBe(false);
+    expect(w42.allowSplitDiff).toBe(false);
+
+    // 53 inner cols (54-col right split in 130-col terminal)
+    const w53 = computeDiffPaneLayout(53, 38);
+    expect(w53.treeMode).toBe("stacked");
+    expect(w53.showLayoutToggleInHeader).toBe(false);
+    expect(w53.showUnstage).toBe(false);
+    expect(w53.showPush).toBe(false);
+    expect(w53.worktreesLabel).toBe("WT");
+    expect(w53.allowSplitDiff).toBe(false);
+
+    // 56 cols
+    const w56 = computeDiffPaneLayout(56, 16);
+    expect(w56.treeMode).toBe("stacked");
+    expect(w56.stackedTreeMaxHeight).toBe(3);
+    expect(w56.showHeaderSubtitle).toBe(true);
+    expect(w56.refreshLabel).toBe("Refresh");
+    expect(w56.worktreesLabel).toBe("WT");
+    expect(w56.showUnstage).toBe(false);
+    expect(w56.showPush).toBe(false);
+
+    const w80 = computeDiffPaneLayout(80, 24);
+    expect(w80.treeMode).toBe("split");
+    expect(w80.treeWidth).toBe(24);
+    expect(w80.showUnstage).toBe(true);
+    expect(w80.showPush).toBe(true);
+    expect(w80.worktreesLabel).toBe("Worktrees");
+    expect(w80.allowSplitDiff).toBe(false);
+
+    const w130 = computeDiffPaneLayout(130, 38);
+    expect(w130.treeMode).toBe("split");
+    expect(w130.treeWidth).toBe(32);
+    expect(w130.showLayoutToggleInHeader).toBe(true);
+    expect(w130.allowSplitDiff).toBe(true);
+  });
+
+  test("keeps Git Worktrees drawer header and row budgets within pane width at 42, 53, 56, 80, and 130 cols", () => {
+    const w42 = computeWorktreeDrawerLayout(42);
+    expect(w42.stackHeaderActions).toBe(true);
+    expect(w42.twoLineRows).toBe(true);
+
+    const w53 = computeWorktreeDrawerLayout(53);
+    expect(w53.stackHeaderActions).toBe(true);
+    expect(w53.twoLineRows).toBe(true);
+    expect(w53.branchMaxChars).toBeLessThanOrEqual(41);
+    expect(w53.pathMaxChars).toBeLessThanOrEqual(47);
+
+    const w56 = computeWorktreeDrawerLayout(56);
+    expect(w56.stackHeaderActions).toBe(true);
+    expect(w56.twoLineRows).toBe(false);
+    expect(w56.branchMaxChars + w56.pathMaxChars + 12).toBeLessThanOrEqual(54);
+
+    const w80 = computeWorktreeDrawerLayout(80);
+    expect(w80.stackHeaderActions).toBe(false);
+    expect(w80.twoLineRows).toBe(false);
+    expect(w80.branchMaxChars + w80.pathMaxChars + 12).toBeLessThanOrEqual(78);
+
+    const w130 = computeWorktreeDrawerLayout(130);
+    expect(w130.stackHeaderActions).toBe(false);
+    expect(w130.twoLineRows).toBe(false);
+  });
+});
+
+describe("computeFilesPaneLayout", () => {
+  test("degrades to single-column list/preview toggle below 68 cols and splits at >= 68 cols", () => {
+    const w42 = computeFilesPaneLayout(42);
+    expect(w42.singleColumn).toBe(true);
+    expect(w42.listNameMaxChars).toBeGreaterThanOrEqual(20);
+    expect(w42.headerSubtitleMaxChars).toBe(8);
+
+    const w53 = computeFilesPaneLayout(53);
+    expect(w53.singleColumn).toBe(true);
+    expect(w53.listNameMaxChars).toBeGreaterThanOrEqual(36);
+    expect(w53.headerSubtitleMaxChars).toBe(19);
+
+    const w56 = computeFilesPaneLayout(56);
+    expect(w56.singleColumn).toBe(true);
+    expect(w56.listNameMaxChars).toBe(50);
+    expect(w56.headerSubtitleMaxChars).toBe(22);
+
+    const w80 = computeFilesPaneLayout(80);
+    expect(w80.singleColumn).toBe(false);
+    expect(w80.treeWidth).toBe(24);
+
+    const w130 = computeFilesPaneLayout(130);
+    expect(w130.singleColumn).toBe(false);
+    expect(w130.treeWidth).toBe(30);
+  });
+});
+
+describe("computeUsageBarWidth and computeUsagePaneLayout", () => {
+  test("dynamically sizes daily bar charts so date + bar + amount fit on one line including narrow < 26 cols", () => {
+    for (const paneWidth of [22, 28, 42, 46, 56, 80, 130]) {
+      const labelWidth = 10; // YYYY-MM-DD
+      const valueWidth = 7; // $12.345
+      const railInnerWidth = computeUsageRailInnerWidth(paneWidth);
+      const barWidth = computeUsageBarWidth({
+        railInnerWidth,
+        labelWidth,
+        valueWidth,
+        maxBarWidth: 26,
+      });
+      // label + 1 gap + bar + 1 gap + value <= railInnerWidth
+      if (barWidth > 0) {
+        expect(labelWidth + 1 + barWidth + 1 + valueWidth).toBeLessThanOrEqual(railInnerWidth);
+      }
+      expect(barWidth).toBeLessThanOrEqual(26);
+    }
+
+    // Below 26 cols (e.g. 22 cols -> railInnerWidth = 16), bar drops to 0 instead of overestimating
+    expect(
+      computeUsageBarWidth({
+        railInnerWidth: computeUsageRailInnerWidth(22),
+        labelWidth: 10,
+        valueWidth: 7,
+        maxBarWidth: 26,
+      }),
+    ).toBe(0);
+
+    // At 130 cols, bar reaches full max width (26)
+    expect(
+      computeUsageBarWidth({
+        railInnerWidth: computeUsageRailInnerWidth(130),
+        labelWidth: 10,
+        valueWidth: 7,
+        maxBarWidth: 26,
+      }),
+    ).toBe(26);
+
+    // At 46 cols (railInnerWidth = 40), 40 - 10 - 7 - 2 = 21 -> shrinks cleanly from 26 to 21
+    expect(
+      computeUsageBarWidth({
+        railInnerWidth: computeUsageRailInnerWidth(46),
+        labelWidth: 10,
+        valueWidth: 7,
+        maxBarWidth: 26,
+      }),
+    ).toBe(21);
+  });
+
+  test("adapts Usage KPI strip, header tabs, models row, and composition bar width to actual pane width", () => {
+    const w28 = computeUsagePaneLayout(28);
+    expect(w28.railInnerWidth).toBe(22);
+    expect(w28.shortHeaderTabs).toBe(true);
+    expect(w28.compactModelsRow).toBe(true);
+
+    const w42 = computeUsagePaneLayout(42);
+    expect(w42.stackKpiStrip).toBe(true);
+    expect(w42.shortHeaderTabs).toBe(true);
+    expect(w42.compositionBarWidth).toBeLessThanOrEqual(36);
+    expect(w42.showKpiSparkline).toBe(false);
+
+    const w56 = computeUsagePaneLayout(56);
+    expect(w56.stackKpiStrip).toBe(true);
+    expect(w56.compositionBarWidth).toBeLessThanOrEqual(48);
+
+    const w80 = computeUsagePaneLayout(80);
+    expect(w80.stackKpiStrip).toBe(false);
+    expect(w80.showKpiSparkline).toBe(false);
+
+    const w130 = computeUsagePaneLayout(130);
+    expect(w130.stackKpiStrip).toBe(false);
+    expect(w130.showKpiSparkline).toBe(true);
+    expect(w130.compositionBarWidth).toBe(48);
+  });
+});
+
+describe("fitKeyHints", () => {
+  test("drops trailing hints at item boundaries so labels are never sliced mid-word", () => {
+    const hints = [
+      { key: "j/k", label: "File" },
+      { key: "[/]", label: "Hunk" },
+      { key: "a/x", label: "Stage/Unstage file" },
+      { key: "e", label: "$EDITOR" },
+      { key: "v", label: "Uni/Split" },
+      { key: "c", label: "Comment" },
+    ];
+
+    // 53-col pane -> 51 inner cols: first 3 hints take 8 + 2 + 8 + 2 + 22 = 42 cols; adding "e $EDITOR" (+2+9 = 53 > 51) is dropped cleanly
+    const fitted53 = fitKeyHints(hints, 51);
+    expect(fitted53.map((h) => h.key)).toEqual(["j/k", "[/]", "a/x"]);
+
+    // 80-col pane -> 78 inner cols: all 6 hints fit (42 + 11 + 13 + 11 = 77 <= 78)
+    const fitted80 = fitKeyHints(hints, 78);
+    expect(fitted80).toHaveLength(6);
+
+    // Very narrow 24-col pane: still returns at least the first hint if it fits
+    const fitted24 = fitKeyHints(hints, 24);
+    expect(fitted24.map((h) => h.key)).toEqual(["j/k", "[/]"]);
+  });
+});

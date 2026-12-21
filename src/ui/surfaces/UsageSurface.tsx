@@ -1,4 +1,4 @@
-import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
+import { useKeyboard } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { EnvironmentId, type UsageModelFilter } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
@@ -23,6 +23,8 @@ import {
   useT3Ui,
 } from "../context.tsx";
 import { KeyHintsBar, RailBlock, SurfaceHeader, TabStrip, ToastStack } from "../components/Primitives.tsx";
+import { computeUsageBarWidth, computeUsagePaneLayout } from "../paneLayout.ts";
+import { usePaneWidth } from "../paneWidth.tsx";
 import { renderFractionalBar, renderSparkline, sampleSparklineSeries } from "../visuals.ts";
 
 const WINDOWS: ReadonlyArray<UsageWindow> = ["24h", "7d", "30d", "90d"];
@@ -30,9 +32,10 @@ const FALLBACK_ENV_ID = EnvironmentId.make("local");
 
 export function UsageSurface(props: { readonly focused?: boolean; readonly standalone?: boolean }) {
   const ui = useT3Ui();
-  const dims = useTerminalDimensions();
+  const paneWidth = usePaneWidth();
   const c = () => ui.theme().colors;
   const isFocused = () => props.standalone || props.focused === true;
+  const layout = createMemo(() => computeUsagePaneLayout(paneWidth()));
 
   const tab = () => ui.appState.usageTab();
   const setTab = ui.appState.setUsageTab;
@@ -151,11 +154,38 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
     renderSparkline(sampleSparklineSeries(usageView().sparklineValues, 16)),
   );
 
-  const activitySparkline = createMemo(() =>
-    renderSparkline(
-      sampleSparklineSeries(usageView().sparklineValues, Math.max(24, dims().width - 28)),
-    ),
-  );
+  const activitySparkline = createMemo(() => {
+    const sparkW = layout().activitySparklineWidth;
+    if (sparkW < 8) return "";
+    return renderSparkline(sampleSparklineSeries(usageView().sparklineValues, sparkW));
+  });
+
+  const providerBarWidth = createMemo(() => {
+    const rows = byProvider();
+    const maxValLen = Math.max(8, ...rows.map((r) => formatProviderSummary(r).length));
+    return computeUsageBarWidth({
+      railInnerWidth: layout().railInnerWidth,
+      labelWidth: layout().providerLabelWidth,
+      valueWidth: maxValLen,
+      maxBarWidth: 24,
+    });
+  });
+
+  const activityLabelWidth = createMemo(() => {
+    const rows = activityRows();
+    return Math.min(12, Math.max(10, ...rows.map((d) => d.label.length)));
+  });
+
+  const activityBarWidth = createMemo(() => {
+    const rows = activityRows();
+    const maxValLen = Math.max(4, ...rows.map((d) => formatMetricValue(d).length));
+    return computeUsageBarWidth({
+      railInnerWidth: layout().railInnerWidth,
+      labelWidth: activityLabelWidth(),
+      valueWidth: maxValLen,
+      maxBarWidth: 26,
+    });
+  });
 
   // Multi-color stacked token composition segments for Tokens tab.
   // Note: upstream `UsageTokenTotals` includes `reasoningTokens` inside `outputTokens`,
@@ -164,7 +194,7 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
     const t = totals();
     const nonReasoningOutput = Math.max(0, t.output - t.reasoning);
     const total = Math.max(1, t.totalTokens);
-    const barWidth = Math.max(16, Math.min(48, dims().width - 12));
+    const barWidth = layout().compositionBarWidth;
     const raw = [
       { label: "Uncached", count: t.uncachedInput, color: ui.theme().semantic.info },
       { label: "Cache Read", count: t.cachedInput, color: ui.theme().semantic.success },
@@ -197,26 +227,34 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
   return (
     <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>
       <SurfaceHeader
-        title={`${ui.icons().usage} Usage`}
-        subtitle={`${usageInput().sinceDay.slice(5)}→${usageInput().untilDay.slice(5)}`}
+        title={paneWidth() < 36 ? "Usage" : `${ui.icons().usage} Usage`}
+        subtitle={
+          layout().showHeaderSubtitle
+            ? `${usageInput().sinceDay.slice(5)}→${usageInput().untilDay.slice(5)}`
+            : undefined
+        }
         active={isFocused()}
         right={
-          <box flexDirection="row" gap={2}>
+          <box flexDirection="row" gap={layout().compactHeaderTabs ? 1 : 2} flexShrink={0}>
             <TabStrip
+              compact={layout().compactHeaderTabs}
               items={[
                 { id: "cost" as const, label: "Cost", keyHint: "1" },
-                { id: "tokens" as const, label: "Tokens", keyHint: "2" },
-                { id: "limits" as const, label: "Limits", keyHint: "3" },
+                { id: "tokens" as const, label: layout().shortHeaderTabs ? "Tok" : "Tokens", keyHint: "2" },
+                { id: "limits" as const, label: layout().shortHeaderTabs ? "Lim" : "Limits", keyHint: "3" },
               ]}
               active={tab()}
               onSelect={(t) => setTab(t)}
             />
-            <text fg={c().border}>│</text>
-            <TabStrip
-              items={WINDOWS.map((w) => ({ id: w, label: w }))}
-              active={win()}
-              onSelect={(w) => setWin(w)}
-            />
+            <Show when={paneWidth() >= 54}>
+              <text fg={c().border}>│</text>
+              <TabStrip
+                compact={layout().compactHeaderTabs}
+                items={WINDOWS.map((w) => ({ id: w, label: w }))}
+                active={win()}
+                onSelect={(w) => setWin(w)}
+              />
+            </Show>
           </box>
         }
       />
@@ -224,7 +262,11 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
       <scrollbox flexGrow={1} width="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }} verticalScrollbarOptions={{ visible: true }}>
         <box flexDirection="column" padding={1} gap={1}>
           {/* Borderless Left-Rail Hero KPI Strip */}
-          <box flexDirection="row" gap={2} width="100%">
+          <box
+            flexDirection={layout().stackKpiStrip ? "column" : "row"}
+            gap={layout().stackKpiStrip ? 1 : 2}
+            width="100%"
+          >
             <box flexGrow={1}>
               <RailBlock railColor={c().accent} bg={c().surfaceRaised}>
                 <text fg={c().textMuted}>Total Spend</text>
@@ -255,7 +297,7 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
                   <text fg={c().textMuted} flexShrink={0} wrapMode="none">
                     Activity
                   </text>
-                  <Show when={kpiSparkline() && dims().width >= 96}>
+                  <Show when={kpiSparkline() && layout().showKpiSparkline}>
                     <text fg={ui.theme().semantic.info} flexShrink={1} wrapMode="none">
                       {kpiSparkline()}
                     </text>
@@ -302,7 +344,7 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
                       )}
                     </For>
                   </box>
-                  <box flexDirection="row" gap={2} flexWrap="wrap">
+                  <box flexDirection="row" columnGap={2} rowGap={0} flexWrap="wrap">
                     <For each={tokenCompositionSegments()}>
                       {(seg) => (
                         <box flexDirection="row" gap={0} flexShrink={0}>
@@ -330,14 +372,20 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
                 >
                   <For each={byProvider()}>
                     {(row) => (
-                      <box flexDirection="row" justifyContent="space-between" width="100%">
-                        <box flexDirection="row" gap={1}>
-                          <text fg={c().text}>{row.provider.padEnd(13)}</text>
-                          <text fg={c().accent}>
-                            {renderFractionalBar(metricValue(row) / maxProviderVal(), 24)}
+                      <box flexDirection="row" justifyContent="space-between" gap={1} width="100%" overflow="hidden">
+                        <box flexDirection="row" gap={1} flexShrink={1} overflow="hidden">
+                          <text fg={c().text} flexShrink={0} wrapMode="none">
+                            {truncateText(row.provider, layout().providerLabelWidth).padEnd(layout().providerLabelWidth)}
                           </text>
+                          <Show when={providerBarWidth() > 0}>
+                            <text fg={c().accent} flexShrink={0} wrapMode="none">
+                              {renderFractionalBar(metricValue(row) / maxProviderVal(), providerBarWidth())}
+                            </text>
+                          </Show>
                         </box>
-                        <text fg={c().textMuted}>{formatProviderSummary(row)}</text>
+                        <text fg={c().textMuted} flexShrink={0} wrapMode="none">
+                          {formatProviderSummary(row)}
+                        </text>
                       </box>
                     )}
                   </For>
@@ -346,26 +394,32 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
 
               {/* Daily / Hourly Trend with btop-style Unicode Sparkline */}
               <RailBlock railColor={ui.theme().semantic.info}>
-                <box flexDirection="row" justifyContent="space-between" width="100%">
-                  <text fg={c().text}>
+                <box flexDirection="row" justifyContent="space-between" gap={1} width="100%" overflow="hidden">
+                  <text fg={c().text} flexShrink={0} wrapMode="none">
                     <strong>{win() === "24h" ? "Hourly Activity" : "Daily Activity"}</strong>
                   </text>
                   <Show when={activitySparkline()}>
-                    <text fg={ui.theme().semantic.info} wrapMode="none">
+                    <text fg={ui.theme().semantic.info} flexShrink={1} wrapMode="none">
                       {activitySparkline()}
                     </text>
                   </Show>
                 </box>
                 <For each={activityRows()}>
                   {(d) => (
-                    <box flexDirection="row" justifyContent="space-between" width="100%">
-                      <box flexDirection="row" gap={1}>
-                        <text fg={c().textMuted}>{d.label.padEnd(12)}</text>
-                        <text fg={ui.theme().semantic.info}>
-                          {renderFractionalBar(metricValue(d) / maxActivityVal(), 26)}
+                    <box flexDirection="row" justifyContent="space-between" gap={1} width="100%" overflow="hidden">
+                      <box flexDirection="row" gap={1} flexShrink={1} overflow="hidden">
+                        <text fg={c().textMuted} flexShrink={0} wrapMode="none">
+                          {truncateText(d.label, activityLabelWidth()).padEnd(activityLabelWidth())}
                         </text>
+                        <Show when={activityBarWidth() > 0}>
+                          <text fg={ui.theme().semantic.info} flexShrink={0} wrapMode="none">
+                            {renderFractionalBar(metricValue(d) / maxActivityVal(), activityBarWidth())}
+                          </text>
+                        </Show>
                       </box>
-                      <text fg={c().text}>{formatMetricValue(d)}</text>
+                      <text fg={c().text} flexShrink={0} wrapMode="none">
+                        {formatMetricValue(d)}
+                      </text>
                     </box>
                   )}
                 </For>
@@ -378,10 +432,14 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
                 </text>
                 <For each={byModel().slice(0, 15)}>
                   {(m) => (
-                    <box flexDirection="row" justifyContent="space-between" width="100%">
-                      <text fg={c().text}>{truncateText(m.key, 44)}</text>
-                      <text fg={c().textMuted}>
-                        {`${formatModelCost(m).padStart(8)}  ${formatUsageTokens(m.tokens).padStart(8)}  ${String(m.records).padStart(4)}t`}
+                    <box flexDirection="row" justifyContent="space-between" gap={1} width="100%" overflow="hidden">
+                      <text fg={c().text} flexShrink={1} wrapMode="none">
+                        {truncateText(m.key, layout().modelNameMaxChars)}
+                      </text>
+                      <text fg={c().textMuted} flexShrink={0} wrapMode="none">
+                        {layout().compactModelsRow
+                          ? `${formatModelCost(m)} ${formatUsageTokens(m.tokens)}`
+                          : `${formatModelCost(m).padStart(8)}  ${formatUsageTokens(m.tokens).padStart(8)}  ${String(m.records).padStart(4)}t`}
                       </text>
                     </box>
                   )}
@@ -407,24 +465,26 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
                 <For each={limitRows()}>
                   {(row) => (
                     <box flexDirection="column" width="100%">
-                      <box flexDirection="row" justifyContent="space-between" width="100%">
-                        <text fg={c().text}>
+                      <box flexDirection="row" justifyContent="space-between" gap={1} width="100%" overflow="hidden">
+                        <text fg={c().text} flexShrink={1} wrapMode="none">
                           <strong>
                             {truncateText(
                               row.windowLabel ? `${row.label} · ${row.windowLabel}` : row.label,
-                              44,
+                              layout().limitLabelMaxChars,
                             )}
                           </strong>
                         </text>
-                        <text fg={toneColor(ui.theme(), row.tone)}>
+                        <text fg={toneColor(ui.theme(), row.tone)} flexShrink={0} wrapMode="none">
                           {`${ui.icons()[row.icon]} ${row.usedPercent}% used${row.resetsAt ? ` · resets ${formatRelativeTime(row.resetsAt)}` : ""}`}
                         </text>
                       </box>
-                      <box flexDirection="row" justifyContent="space-between" width="100%">
-                        <text fg={toneColor(ui.theme(), row.tone)}>
-                          {renderFractionalBar(row.usedPercent / 100, 32)}
+                      <box flexDirection="row" justifyContent="space-between" gap={1} width="100%" overflow="hidden">
+                        <text fg={toneColor(ui.theme(), row.tone)} flexShrink={0} wrapMode="none">
+                          {renderFractionalBar(row.usedPercent / 100, layout().limitsBarWidth)}
                         </text>
-                        <text fg={c().textMuted}>{truncateText(row.subtitle, 28)}</text>
+                        <text fg={c().textMuted} flexShrink={1} wrapMode="none">
+                          {truncateText(row.subtitle, Math.max(10, layout().railInnerWidth - layout().limitsBarWidth - 2))}
+                        </text>
                       </box>
                     </box>
                   )}
