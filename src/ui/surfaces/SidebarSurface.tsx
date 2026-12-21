@@ -1,7 +1,6 @@
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import { threadGroupCollapsed } from "@t3tools/client-runtime/state/thread-groups";
 import type { ThreadListSection } from "@t3tools/client-runtime/state/thread-list";
 import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import type { EnvironmentId, OrchestrationProjectShell, ScopedThreadRef } from "@t3tools/contracts";
@@ -18,12 +17,19 @@ import {
 import { QuietAction, TextInput, ToastStack, useElapsedClock, useSpinnerFrame } from "../components/Primitives.tsx";
 import { usePaneWidth } from "../paneWidth.tsx";
 import {
+  buildGroupedSectionItems,
+  findFirstSelectableRowIndex,
+  findLastSelectableRowIndex,
+  isSelectableSidebarRow,
   pageSettledThreads,
   partitionPresentedSidebarThreads,
   presentSidebarThreads,
+  resolveNextThreadAfterArchive,
   resolveSidebarRowTimeDescriptor,
+  resolveSidebarUtilityBarMode,
   resolveSnoozeActionState,
   resolveThreadPullRequestSummary,
+  stepSelectableRowIndex,
   toggleSidebarGroupCollapsed,
   type PresentedSidebarThread,
 } from "../../state/sidebarThreads.ts";
@@ -40,6 +46,7 @@ import { filterListedThreads, resolveListedAncestorRef } from "../../state/threa
 type SidebarRow =
   | { readonly kind: "header"; readonly id: string; readonly label: string; readonly count: number; readonly expanded: boolean; readonly toggle: () => void }
   | { readonly kind: "group"; readonly id: string; readonly name: string; readonly count: number; readonly expanded: boolean; readonly toggle: () => void }
+  | { readonly kind: "separator"; readonly id: string; readonly label: string }
   | { readonly kind: "project-folder"; readonly id: string; readonly project: OrchestrationProjectShell; readonly envId: EnvironmentId; readonly count: number; readonly expanded: boolean; readonly toggle: () => void }
   | { readonly kind: "draft"; readonly id: string; readonly title: string; readonly subtitle: string }
   | { readonly kind: "thread"; readonly id: string; readonly item: ScopedThread; readonly presented: EnvironmentThreadShell; readonly indent: number; readonly jumpIndex?: number }
@@ -78,7 +85,7 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
       return;
     }
     ui.appState.consumeThreadCommand(cmd.seq);
-    setCursorIndex(0);
+    setCursorIndex(findFirstSelectableRowIndex(rows()));
   });
 
   const effectiveScope = createMemo(() => {
@@ -169,53 +176,36 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
       section: ThreadListSection,
       entries: ReadonlyArray<PresentedSidebarThread<ScopedThread>>,
     ) => {
-      let i = 0;
-      while (i < entries.length) {
-        const entry = entries[i]!;
-        const group = entry.item.thread.group;
-        if (!group) {
+      for (const desc of buildGroupedSectionItems(section, entries, collapsedGroups)) {
+        if (desc.kind === "group") {
+          out.push({
+            kind: "group",
+            id: desc.id,
+            name: desc.name,
+            count: desc.count,
+            expanded: desc.expanded,
+            toggle: () => {
+              ui.appState.setCollapsedGroups((prev) =>
+                toggleSidebarGroupCollapsed(prev, section, desc.groupId),
+              );
+            },
+          });
+        } else if (desc.kind === "separator") {
+          out.push({
+            kind: "separator",
+            id: desc.id,
+            label: desc.label,
+          });
+        } else {
           out.push({
             kind: "thread",
-            id: `t:${entry.item.environmentId}:${entry.item.thread.id}`,
-            item: entry.item,
-            presented: entry.presented,
-            indent: 0,
+            id: `t:${desc.entry.item.environmentId}:${desc.entry.item.thread.id}`,
+            item: desc.entry.item,
+            presented: desc.entry.presented,
+            indent: desc.indent,
             jumpIndex: nextJumpIndex(),
           });
-          i += 1;
-          continue;
         }
-        let end = i + 1;
-        while (end < entries.length && entries[end]!.item.thread.group?.id === group.id) {
-          end += 1;
-        }
-        const members = entries.slice(i, end);
-        const expanded = !threadGroupCollapsed(section, group.id, collapsedGroups);
-        out.push({
-          kind: "group",
-          id: `grp:${section}:${group.id}`,
-          name: group.name,
-          count: members.length,
-          expanded,
-          toggle: () => {
-            ui.appState.setCollapsedGroups((prev) =>
-              toggleSidebarGroupCollapsed(prev, section, group.id),
-            );
-          },
-        });
-        if (expanded) {
-          for (const member of members) {
-            out.push({
-              kind: "thread",
-              id: `t:${member.item.environmentId}:${member.item.thread.id}`,
-              item: member.item,
-              presented: member.presented,
-              indent: 1,
-              jumpIndex: nextJumpIndex(),
-            });
-          }
-        }
-        i = end;
       }
     };
 
@@ -409,9 +399,14 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
   const nowClock = useElapsedClock(hasLiveDurationRow);
 
   createEffect(() => {
-    const len = rows().length;
-    if (len > 0 && cursorIndex() >= len) {
-      setCursorIndex(len - 1);
+    const list = rows();
+    const len = list.length;
+    if (len === 0) return;
+    const cur = cursorIndex();
+    if (cur >= len) {
+      setCursorIndex(findLastSelectableRowIndex(list));
+    } else if (!isSelectableSidebarRow(list[cur])) {
+      setCursorIndex(stepSelectableRowIndex(list, cur, 1));
     }
   });
 
@@ -500,20 +495,21 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     }
 
     const noModifiers = !key.ctrl && !key.option && !key.meta && !key.super;
-    const total = rows().length;
+    const currentRows = rows();
+    const total = currentRows.length;
     if (noModifiers && (key.name === "down" || key.name === "j")) {
       key.preventDefault();
-      if (total > 0) setCursorIndex((i) => Math.min(total - 1, i + 1));
+      if (total > 0) setCursorIndex((i) => stepSelectableRowIndex(currentRows, i, 1));
       return;
     }
     if (noModifiers && (key.name === "up" || key.name === "k")) {
       key.preventDefault();
-      setCursorIndex((i) => Math.max(0, i - 1));
+      if (total > 0) setCursorIndex((i) => stepSelectableRowIndex(currentRows, i, -1));
       return;
     }
     if (noModifiers && key.name === "g" && key.shift) {
       key.preventDefault();
-      if (total > 0) setCursorIndex(total - 1);
+      if (total > 0) setCursorIndex(findLastSelectableRowIndex(currentRows));
       return;
     }
     if (noModifiers && key.name === "return") {
@@ -576,17 +572,11 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
       return;
     }
     if (noModifiers && key.name === "e") {
-      // Cycle environment scope filter when multiple environments are connected
+      // Cycle environment scope filter while preserving/restoring selected project scope
       key.preventDefault();
       const envs = ui.environmentIds();
       if (envs.length <= 1) return;
-      const cur = ui.appState.selectedEnvFilter();
-      const next = !cur ? envs[0]! : (envs[envs.indexOf(cur) + 1] ?? null);
-      ui.appState.setSelectedEnvFilter(next);
-      const curProj = ui.appState.selectedProjectRef();
-      if (next && curProj && curProj.environmentId !== next) {
-        ui.appState.setSelectedProjectRef(null);
-      }
+      const next = ui.appState.cycleEnvironmentFilter(envs);
       ui.appState.pushToast(
         next ? `Environment: ${ui.environmentLabels().get(next) ?? next}` : "Environment: All",
         "info",
@@ -693,7 +683,25 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     }
     if (noModifiers && key.name === "a") {
       key.preventDefault();
-      ui.archiveThread(row.presented);
+      const renderedThreads = currentRows
+        .filter((r): r is Extract<SidebarRow, { kind: "thread" }> => r.kind === "thread")
+        .map((r) => ({ environmentId: r.item.environmentId, threadId: r.item.thread.id }));
+      const archivedRef = { environmentId, threadId: thread.id };
+      const archived = ui.archiveThread(row.presented, { candidates: renderedThreads });
+      if (archived) {
+        const nextTarget = resolveNextThreadAfterArchive(renderedThreads, archivedRef);
+        if (nextTarget) {
+          const nextRowIdx = currentRows.findIndex(
+            (r) =>
+              r.kind === "thread" &&
+              r.item.environmentId === nextTarget.environmentId &&
+              r.item.thread.id === nextTarget.threadId,
+          );
+          if (nextRowIdx >= 0) {
+            setCursorIndex(nextRowIdx);
+          }
+        }
+      }
       return;
     }
     if (noModifiers && key.name === "d") {
@@ -714,9 +722,14 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
     }
   });
 
-  const activeFilterProject = createMemo(
-    () => ui.selectedProject()?.project.title ?? "All projects",
-  );
+  const activeFilterProject = createMemo(() => {
+    const selected = ui.selectedProject();
+    if (selected) return selected.project.title;
+    if (!ui.activeShellSnapshot() && ui.appState.pendingLaunchCwd() !== null) {
+      return "…";
+    }
+    return "All projects";
+  });
   const activeFilterEnvLabel = createMemo(() => {
     const eid = ui.appState.selectedEnvFilter();
     return eid ? ui.environmentLabels().get(eid) ?? eid : `All (${ui.environmentIds().length})`;
@@ -881,14 +894,8 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
             wrapMode="none"
             onMouseDown={() => {
               const envs = ui.environmentIds();
-              const cur = ui.appState.selectedEnvFilter();
-              const idx = cur ? envs.indexOf(cur) : -1;
-              const next = envs[idx + 1] ?? null;
-              ui.appState.setSelectedEnvFilter(next);
-              const curProj = ui.appState.selectedProjectRef();
-              if (next && curProj && curProj.environmentId !== next) {
-                ui.appState.setSelectedProjectRef(null);
-              }
+              if (envs.length <= 1) return;
+              ui.appState.cycleEnvironmentFilter(envs);
             }}
           >
             {truncateText(`${ui.icons().server} ${activeFilterEnvLabel()}`, Math.max(8, width() - 6))}
@@ -960,6 +967,36 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
           <For each={rows()}>
             {(row, idx) => {
               const isCursor = () => isFocused() && cursorIndex() === idx();
+
+              if (row.kind === "separator") {
+                const sepLabel = row.label ? ` ${row.label} ` : "";
+                const innerW = Math.max(4, width() - (props.standalone ? 2 : 3));
+                const dashTotal = Math.max(2, innerW - sepLabel.length);
+                const leftDash = "─".repeat(Math.max(1, Math.min(2, Math.floor(dashTotal / 2))));
+                const rightDash = "─".repeat(Math.max(1, dashTotal - leftDash.length));
+                return (
+                  <box
+                    flexDirection="row"
+                    width="100%"
+                    height={1}
+                    paddingLeft={1}
+                    paddingRight={1}
+                    overflow="hidden"
+                  >
+                    <text fg={c().sidebarBorder} wrapMode="none">
+                      {leftDash}
+                    </text>
+                    <Show when={row.label}>
+                      <text fg={c().sidebarMutedForeground} wrapMode="none">
+                        {sepLabel}
+                      </text>
+                    </Show>
+                    <text fg={c().sidebarBorder} wrapMode="none">
+                      {rightDash}
+                    </text>
+                  </box>
+                );
+              }
 
               if (row.kind === "header" || row.kind === "group" || row.kind === "project-folder") {
                 const prefix = () => {
@@ -1196,33 +1233,66 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
 
       {/* Bottom Utility Navigation Rail (collapses automatically on short compact panes) */}
       <Show when={!shortPane()}>
-        <box
-          flexDirection="row"
-          justifyContent="space-around"
-          alignItems="center"
-          width="100%"
-          height={ui.compactChrome() ? 1 : 2}
-          flexShrink={0}
-          backgroundColor={ui.compactChrome() ? c().canvas : c().chrome}
-          border={ui.compactChrome() ? [] : ["top"]}
-          borderColor={c().sidebarBorder}
-        >
-          <text fg={c().sidebarMutedForeground} onMouseDown={() => void ui.dispatchCommand("settings.open")}>
-            {narrow() ? ui.icons().settings : `${ui.icons().settings} Set`}
-          </text>
-          <text fg={c().sidebarMutedForeground} onMouseDown={() => void ui.dispatchCommand("pullRequests.open")}>
-            {narrow() ? ui.icons().pullRequest : `${ui.icons().pullRequest} PRs`}
-          </text>
-          <text fg={c().sidebarMutedForeground} onMouseDown={() => void ui.dispatchCommand("issues.open")}>
-            {narrow() ? ui.icons().issue : `${ui.icons().issue} Iss`}
-          </text>
-          <text fg={c().sidebarMutedForeground} onMouseDown={() => void ui.dispatchCommand("usage.open")}>
-            {narrow() ? ui.icons().usage : `${ui.icons().usage} Use`}
-          </text>
-          <text fg={c().sidebarMutedForeground} onMouseDown={() => void ui.dispatchCommand("workflows.open")}>
-            {narrow() ? ui.icons().workflow : `${ui.icons().workflow} Wf`}
-          </text>
-        </box>
+        {(() => {
+          const barMode = () => resolveSidebarUtilityBarMode(width(), Boolean(props.standalone));
+          const formatItem = (icon: string, label: string, compactLabel = label) => {
+            const mode = barMode();
+            if (mode === "icons-only") return icon;
+            if (mode === "compact-labels") return `${icon} ${compactLabel}`;
+            return `${icon} ${label}`;
+          };
+          return (
+            <box
+              flexDirection="row"
+              justifyContent="space-between"
+              alignItems="center"
+              width="100%"
+              height={ui.compactChrome() ? 1 : 2}
+              flexShrink={0}
+              paddingLeft={1}
+              paddingRight={1}
+              backgroundColor={ui.compactChrome() ? c().canvas : c().chrome}
+              border={ui.compactChrome() ? [] : ["top"]}
+              borderColor={c().sidebarBorder}
+            >
+              <text
+                fg={c().sidebarMutedForeground}
+                wrapMode="none"
+                onMouseDown={() => void ui.dispatchCommand("settings.open")}
+              >
+                {formatItem(ui.icons().settings, "Set")}
+              </text>
+              <text
+                fg={c().sidebarMutedForeground}
+                wrapMode="none"
+                onMouseDown={() => void ui.dispatchCommand("pullRequests.open")}
+              >
+                {formatItem(ui.icons().pullRequest, "PRs", "PR")}
+              </text>
+              <text
+                fg={c().sidebarMutedForeground}
+                wrapMode="none"
+                onMouseDown={() => void ui.dispatchCommand("issues.open")}
+              >
+                {formatItem(ui.icons().issue, "Iss")}
+              </text>
+              <text
+                fg={c().sidebarMutedForeground}
+                wrapMode="none"
+                onMouseDown={() => void ui.dispatchCommand("usage.open")}
+              >
+                {formatItem(ui.icons().usage, "Use")}
+              </text>
+              <text
+                fg={c().sidebarMutedForeground}
+                wrapMode="none"
+                onMouseDown={() => void ui.dispatchCommand("workflows.open")}
+              >
+                {formatItem(ui.icons().workflow, "Wf")}
+              </text>
+            </box>
+          );
+        })()}
       </Show>
 
       <Show when={props.standalone}>

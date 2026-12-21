@@ -15,6 +15,7 @@ import { buildEditorArgv, resolveEditorCommand } from "../runtime/editor.ts";
 import { buildOscProgramStatusClear } from "../runtime/osc.ts";
 import { buildSelfArgv } from "../runtime/paths.ts";
 import type { AppState, OverlayMode, SurfaceKind } from "../state/appState.ts";
+import { resolveSinglePaneSidebarAction } from "../state/sidebarThreads.ts";
 import { supportsProgramStatusSurface } from "../state/programStatus.ts";
 import { computeSinglePaneFocusRegions } from "../ui/paneLayout.ts";
 import { createSocketRenderer, type VirtualTtyConnection } from "./virtualTty.ts";
@@ -484,11 +485,17 @@ export class SurfaceManager {
     if (!this.isNativeSplitMode) {
       // Single-pane mode routes inside SinglePaneShell
       if (kind === "sidebar") {
-        const nextVisible = !this.appState.sidebarVisible();
-        this.appState.setSidebarVisible(nextVisible);
-        if (!nextVisible && this.appState.focusedRegion() === "sidebar") {
-          this.appState.setFocusedRegion("main");
-        }
+        const next = resolveSinglePaneSidebarAction(
+          {
+            sidebarVisible: this.appState.sidebarVisible(),
+            focusedRegion: this.appState.focusedRegion(),
+            rightPanelMaximized: this.appState.rightPanelMaximized(),
+          },
+          options?.noToggle ? "focus" : "toggle",
+        );
+        this.appState.setRightPanelMaximized(next.rightPanelMaximized);
+        this.appState.setSidebarVisible(next.sidebarVisible);
+        this.appState.setFocusedRegion(next.focusedRegion);
         return null;
       }
       if (

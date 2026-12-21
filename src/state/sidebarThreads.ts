@@ -6,6 +6,7 @@ import {
 } from "@t3tools/client-runtime/state/models";
 import {
   adjacentGroupMembers,
+  threadGroupCollapsed,
   toggleThreadGroupCollapse,
 } from "@t3tools/client-runtime/state/thread-groups";
 import {
@@ -28,6 +29,7 @@ import {
 import type {
   EnvironmentId,
   OrchestrationV2ThreadShell,
+  ScopedThreadRef,
   ThreadPullRequestLink,
 } from "@t3tools/contracts";
 import {
@@ -402,4 +404,227 @@ export function resolveSidebarRowTimeDescriptor(
     kind: "relative",
     timestampIso: resolveThreadActivityTimestamp(presented),
   };
+}
+
+export interface SinglePaneSidebarState {
+  readonly sidebarVisible: boolean;
+  readonly focusedRegion: "sidebar" | "main" | "right";
+  readonly rightPanelMaximized: boolean;
+}
+
+/**
+ * Pure routing helper for toggling or focusing the Sidebar in single-pane mode:
+ * - Opening a hidden (or maximized-right-obscured) Sidebar immediately focuses it.
+ * - Toggling a visible Sidebar hides it and returns focus to `main` if Sidebar was focused.
+ * - Focusing the Sidebar guarantees it is visible and focused.
+ */
+export function resolveSinglePaneSidebarAction(
+  state: SinglePaneSidebarState,
+  action: "toggle" | "focus",
+): SinglePaneSidebarState {
+  if (action === "focus" || !state.sidebarVisible || state.rightPanelMaximized) {
+    return {
+      sidebarVisible: true,
+      focusedRegion: "sidebar",
+      rightPanelMaximized: false,
+    };
+  }
+  return {
+    sidebarVisible: false,
+    focusedRegion: state.focusedRegion === "sidebar" ? "main" : state.focusedRegion,
+    rightPanelMaximized: false,
+  };
+}
+
+export interface ThreadModeBadgeDescriptor {
+  readonly label: string;
+  readonly tone: "approve" | "insert" | "normal" | "unfocused";
+}
+
+/**
+ * Resolve the Thread Surface statusline mode badge label and semantic tone.
+ * When unfocused (e.g. while navigating the Sidebar), never show an active green
+ * `INSERT` badge; render a muted `NORMAL` badge unless an approval is pending.
+ */
+export function resolveThreadModeBadge(options: {
+  readonly focused: boolean;
+  readonly composerFocused: boolean;
+  readonly hasPendingApproval: boolean;
+  readonly pendingMotion: string | null;
+}): ThreadModeBadgeDescriptor {
+  if (options.hasPendingApproval) {
+    return { label: " APPROVE ", tone: "approve" };
+  }
+  if (!options.focused) {
+    return { label: " NORMAL ", tone: "unfocused" };
+  }
+  if (options.composerFocused) {
+    return { label: " INSERT ", tone: "insert" };
+  }
+  const m = options.pendingMotion;
+  return { label: m ? ` NORMAL ${m} ` : " NORMAL ", tone: "normal" };
+}
+
+export type GroupedSectionItem<T extends SidebarThreadEntry> =
+  | {
+      readonly kind: "group";
+      readonly id: string;
+      readonly groupId: string;
+      readonly name: string;
+      readonly count: number;
+      readonly expanded: boolean;
+    }
+  | {
+      readonly kind: "separator";
+      readonly id: string;
+      readonly label: string;
+    }
+  | {
+      readonly kind: "thread";
+      readonly entry: PresentedSidebarThread<T>;
+      readonly indent: 0 | 1;
+    };
+
+/**
+ * Build grouped section rows for a sidebar shelf, inserting a visual separator
+ * whenever ungrouped threads immediately follow a thread group so group
+ * membership is unambiguous.
+ */
+export function buildGroupedSectionItems<T extends SidebarThreadEntry>(
+  section: ThreadListSection,
+  entries: ReadonlyArray<PresentedSidebarThread<T>>,
+  collapsedGroups: ReadonlySet<string>,
+): GroupedSectionItem<T>[] {
+  const out: GroupedSectionItem<T>[] = [];
+  let prevWasGroup = false;
+  let i = 0;
+
+  while (i < entries.length) {
+    const entry = entries[i]!;
+    const group = entry.item.thread.group;
+    if (!group) {
+      if (prevWasGroup) {
+        out.push({
+          kind: "separator",
+          id: `sep:${section}:ungrouped:${i}`,
+          label: section === "active" ? "Threads" : "Ungrouped",
+        });
+        prevWasGroup = false;
+      }
+      out.push({
+        kind: "thread",
+        entry,
+        indent: 0,
+      });
+      i += 1;
+      continue;
+    }
+
+    let end = i + 1;
+    while (end < entries.length && entries[end]!.item.thread.group?.id === group.id) {
+      end += 1;
+    }
+    const members = entries.slice(i, end);
+    const expanded = !threadGroupCollapsed(section, group.id, collapsedGroups);
+    out.push({
+      kind: "group",
+      id: `grp:${section}:${group.id}`,
+      groupId: group.id,
+      name: group.name,
+      count: members.length,
+      expanded,
+    });
+    if (expanded) {
+      for (const member of members) {
+        out.push({
+          kind: "thread",
+          entry: member,
+          indent: 1,
+        });
+      }
+    }
+    prevWasGroup = true;
+    i = end;
+  }
+
+  return out;
+}
+
+export function isSelectableSidebarRow(row: { readonly kind: string } | undefined): boolean {
+  return row !== undefined && row.kind !== "separator";
+}
+
+export function findFirstSelectableRowIndex(
+  rows: ReadonlyArray<{ readonly kind: string }>,
+): number {
+  const idx = rows.findIndex((r) => isSelectableSidebarRow(r));
+  return idx >= 0 ? idx : 0;
+}
+
+export function findLastSelectableRowIndex(
+  rows: ReadonlyArray<{ readonly kind: string }>,
+): number {
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    if (isSelectableSidebarRow(rows[i])) return i;
+  }
+  return 0;
+}
+
+/**
+ * Step the Sidebar cursor by `delta` (+1 or -1), skipping non-interactive
+ * separator rows.
+ */
+export function stepSelectableRowIndex(
+  rows: ReadonlyArray<{ readonly kind: string }>,
+  currentIndex: number,
+  delta: 1 | -1,
+): number {
+  if (rows.length === 0) return 0;
+  let next = currentIndex + delta;
+  while (next >= 0 && next < rows.length) {
+    if (isSelectableSidebarRow(rows[next])) return next;
+    next += delta;
+  }
+  return Math.max(0, Math.min(rows.length - 1, currentIndex));
+}
+
+/**
+ * Resolve the next thread to select after archiving `archived`: prefers the next
+ * thread after it in `orderedThreads`, falls back to the immediately preceding
+ * thread when archiving the last entry, or returns `null` if no others remain.
+ */
+export function resolveNextThreadAfterArchive(
+  orderedThreads: ReadonlyArray<ScopedThreadRef>,
+  archived: ScopedThreadRef,
+): ScopedThreadRef | null {
+  const idx = orderedThreads.findIndex(
+    (t) => t.environmentId === archived.environmentId && t.threadId === archived.threadId,
+  );
+  if (idx < 0) {
+    return (
+      orderedThreads.find(
+        (t) => !(t.environmentId === archived.environmentId && t.threadId === archived.threadId),
+      ) ?? null
+    );
+  }
+  return orderedThreads[idx + 1] ?? orderedThreads[idx - 1] ?? null;
+}
+
+export type SidebarUtilityBarMode = "spaced-labels" | "compact-labels" | "icons-only";
+
+/**
+ * Choose label density for the Sidebar bottom utility rail given the outer
+ * sidebar width and whether it is standalone (no right border), always reserving
+ * 1ch left + 1ch right horizontal padding so items never sit flush against the border.
+ */
+export function resolveSidebarUtilityBarMode(
+  width: number,
+  standalone: boolean,
+): SidebarUtilityBarMode {
+  const borderCells = standalone ? 0 : 1;
+  const horizontalPadding = 2; // 1ch left + 1ch right
+  const innerWidth = width - borderCells - horizontalPadding;
+  if (innerWidth >= 28) return "spaced-labels";
+  if (innerWidth >= 27) return "compact-labels";
+  return "icons-only";
 }

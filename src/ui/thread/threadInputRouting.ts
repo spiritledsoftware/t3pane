@@ -10,7 +10,7 @@ export interface ThreadInputKey {
   readonly super?: boolean | undefined;
 }
 
-export type ThreadModePillTone = "warning" | "indigo" | "success" | "info";
+export type ThreadModePillTone = "warning" | "indigo" | "success" | "info" | "unfocused";
 
 export interface ThreadModePill {
   readonly label: string;
@@ -18,6 +18,7 @@ export interface ThreadModePill {
 }
 
 export function resolveThreadModePill(state: {
+  readonly focused?: boolean;
   readonly hasLiveApproval: boolean;
   readonly hasResumableUserInput: boolean;
   readonly composerFocused: boolean;
@@ -28,6 +29,9 @@ export function resolveThreadModePill(state: {
   }
   if (state.hasResumableUserInput) {
     return { label: " INPUT ", tone: "indigo" };
+  }
+  if (state.focused === false) {
+    return { label: " NORMAL ", tone: "unfocused" };
   }
   if (state.composerFocused) {
     return { label: " INSERT ", tone: "success" };

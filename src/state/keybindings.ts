@@ -467,6 +467,7 @@ export const DEFAULT_TUI_KEYBINDINGS: ReadonlyArray<RawUserKeybindingRule> = [
   { key: "ctrl+p", command: "filePicker.toggle", when: "!terminalFocus && !overlayOpen && !composerMenuOpen" },
   { key: "alt+shift+f", command: "projectSearch.toggle", when: "!terminalFocus && !overlayOpen" },
   { key: "ctrl+b", command: "sidebar.toggle", when: "!terminalFocus" },
+  { key: "alt+b", command: "sidebar.focus", when: "!terminalFocus && !overlayOpen" },
   { key: "alt+[", command: "navigation.back", when: "!terminalFocus && !overlayOpen" },
   { key: "alt+]", command: "navigation.forward", when: "!terminalFocus && !overlayOpen" },
   { key: "ctrl+n", command: "chat.new", when: "!terminalFocus && !overlayOpen && !composerMenuOpen" },
