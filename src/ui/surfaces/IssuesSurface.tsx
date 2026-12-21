@@ -14,7 +14,7 @@ import {
 } from "../../state/workspaceSurfaces.ts";
 import { formatRelativeTime, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { MarkdownView } from "../components/MarkdownView.tsx";
-import { KeyHintsBar, QuietAction, SurfaceHeader, TabStrip, TextInput, ToastStack } from "../components/Primitives.tsx";
+import { AutoScrollBox, KeyHintsBar, QuietAction, SurfaceHeader, TabStrip, TextInput, ToastStack } from "../components/Primitives.tsx";
 import { computeIssueDetailHeaderLayout, computeTwoColumnLayout } from "../paneLayout.ts";
 import { usePaneWidth } from "../paneWidth.tsx";
 
@@ -349,7 +349,7 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
           borderColor={c().border}
           backgroundColor={c().sidebar}
         >
-          <scrollbox flexGrow={1} width="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }}>
+          <AutoScrollBox flexGrow={1} width="100%">
             <Show
               when={items().length > 0}
               fallback={
@@ -387,7 +387,7 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
                 }}
               </For>
             </Show>
-          </scrollbox>
+          </AutoScrollBox>
         </box>
 
         {/* Right Issue Detail */}
@@ -461,7 +461,7 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
                   </box>
                 </Show>
 
-                <scrollbox flexGrow={1} width="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }} verticalScrollbarOptions={{ visible: true }}>
+                <AutoScrollBox flexGrow={1} width="100%">
                   <box flexDirection="column" padding={1} gap={1}>
                     <text fg={c().textMuted}>
                       {`${iss().tracker} · ${iss().scope} · ${iss().state.name}`}
@@ -485,7 +485,7 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
                       </For>
                     </Show>
                   </box>
-                </scrollbox>
+                </AutoScrollBox>
               </box>
             )}
           </Show>

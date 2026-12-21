@@ -1,5 +1,5 @@
 import type { ColorInput } from "@opentui/core";
-import { useTerminalDimensions, type InputProps } from "@opentui/solid";
+import { useTerminalDimensions, type InputProps, type ScrollBoxProps } from "@opentui/solid";
 import {
   For,
   Show,
@@ -590,6 +590,43 @@ export function TextInput(props: InputProps) {
       backgroundColor={backgroundColor()}
       focusedBackgroundColor={colors.focusedBackgroundColor ?? backgroundColor()}
       placeholderColor={colors.placeholderColor ?? c().placeholder}
+    />
+  );
+}
+
+export type AutoScrollBoxProps = Omit<ScrollBoxProps, "verticalScrollbarOptions"> & {
+  readonly verticalScrollbarOptions?: Omit<
+    NonNullable<ScrollBoxProps["verticalScrollbarOptions"]>,
+    "visible"
+  >;
+};
+
+/**
+ * Overflow-aware vertical scrollbox wrapping OpenTUI's `<scrollbox>`.
+ * Leaves vertical scrollbar visibility on OpenTUI's native `"auto"` policy so
+ * the vertical scrollbar is hidden whenever content fits (`scrollHeight <= viewport.height`)
+ * and appears automatically when vertical scrolling is available.
+ * Defaults horizontal scrolling and horizontal scrollbar to disabled unless overridden.
+ */
+export function AutoScrollBox(props: AutoScrollBoxProps) {
+  const [local, rest] = splitProps(props, [
+    "scrollX",
+    "horizontalScrollbarOptions",
+    "verticalScrollbarOptions",
+  ]);
+
+  const scrollX = () => local.scrollX ?? false;
+  const horizontalScrollbarOptions = () =>
+    scrollX()
+      ? local.horizontalScrollbarOptions
+      : { visible: false, ...local.horizontalScrollbarOptions };
+
+  return (
+    <scrollbox
+      {...rest}
+      scrollX={scrollX()}
+      horizontalScrollbarOptions={horizontalScrollbarOptions()}
+      verticalScrollbarOptions={local.verticalScrollbarOptions}
     />
   );
 }

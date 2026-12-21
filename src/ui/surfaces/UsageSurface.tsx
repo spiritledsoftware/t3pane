@@ -22,7 +22,7 @@ import {
   useSurfaceKeyContext,
   useT3Ui,
 } from "../context.tsx";
-import { KeyHintsBar, RailBlock, SurfaceHeader, TabStrip, ToastStack } from "../components/Primitives.tsx";
+import { AutoScrollBox, KeyHintsBar, RailBlock, SurfaceHeader, TabStrip, ToastStack } from "../components/Primitives.tsx";
 import { computeUsageBarWidth, computeUsagePaneLayout } from "../paneLayout.ts";
 import { usePaneWidth } from "../paneWidth.tsx";
 import { renderFractionalBar, renderSparkline, sampleSparklineSeries } from "../visuals.ts";
@@ -259,7 +259,7 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
         }
       />
 
-      <scrollbox flexGrow={1} width="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }} verticalScrollbarOptions={{ visible: true }}>
+      <AutoScrollBox flexGrow={1} width="100%">
         <box flexDirection="column" padding={1} gap={1}>
           {/* Borderless Left-Rail Hero KPI Strip */}
           <box
@@ -493,7 +493,7 @@ export function UsageSurface(props: { readonly focused?: boolean; readonly stand
             </RailBlock>
           </Show>
         </box>
-      </scrollbox>
+      </AutoScrollBox>
 
       <KeyHintsBar
         hints={[

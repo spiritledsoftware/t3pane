@@ -10,6 +10,7 @@ import {
 } from "../../state/workspaceSurfaces.ts";
 import { truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import {
+  AutoScrollBox,
   HighlightedText,
   KeyHintsBar,
   QuietAction,
@@ -319,7 +320,7 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
               </Show>
             </box>
 
-            <scrollbox flexGrow={1} width="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }}>
+            <AutoScrollBox flexGrow={1} width="100%">
               <For each={entries()}>
                 {(entry, idx) => {
                   const rowVisual = createMemo(() =>
@@ -416,21 +417,18 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
                   );
                 }}
               </For>
-            </scrollbox>
+            </AutoScrollBox>
           </box>
         </Show>
 
         {/* Right Syntax-Highlighted Code Preview (full width in narrow preview mode) */}
         <Show when={showPreview()}>
-          <scrollbox
+          <AutoScrollBox
             ref={(el) => {
               previewScrollRef = el;
             }}
             flexGrow={1}
             height="100%"
-            scrollX={false}
-            horizontalScrollbarOptions={{ visible: false }}
-            verticalScrollbarOptions={{ visible: true }}
           >
             <Show
               when={fileContent()}
@@ -457,7 +455,7 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
                 </box>
               )}
             </Show>
-          </scrollbox>
+          </AutoScrollBox>
         </Show>
       </box>
 

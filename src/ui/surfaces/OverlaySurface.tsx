@@ -41,7 +41,7 @@ import {
   type ScopedProject,
   type ScopedThread,
 } from "../context.tsx";
-import { HighlightedText, QuietAction, RailBlock, TextInput } from "../components/Primitives.tsx";
+import { AutoScrollBox, HighlightedText, QuietAction, RailBlock, TextInput } from "../components/Primitives.tsx";
 import { fuzzyFilterRank, fuzzyMatch } from "../fuzzy.ts";
 import {
   chunkKeymapGridRows,
@@ -1926,15 +1926,12 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
 
         {/* Keymap & Key Sequences Cheat-Sheet Modal */}
         <Show when={mode().kind === "keymap-cheatsheet"}>
-          <scrollbox
+          <AutoScrollBox
             ref={(el) => {
               keymapScrollRef = el;
             }}
             flexGrow={1}
             width="100%"
-            scrollX={false}
-            horizontalScrollbarOptions={{ visible: false }}
-            verticalScrollbarOptions={{ visible: true }}
           >
             <box flexDirection="column" padding={1} gap={1}>
               <RailBlock railColor={c().accent}>
@@ -2031,7 +2028,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
                 </box>
               </RailBlock>
             </box>
-          </scrollbox>
+          </AutoScrollBox>
           <box
             flexDirection="row"
             justifyContent="space-between"
@@ -2141,12 +2138,9 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
 
           <box flexDirection="row" flexGrow={1} width="100%">
             {/* Left Fuzzy Results List */}
-            <scrollbox
+            <AutoScrollBox
               width={showSplitPreview() ? "46%" : "100%"}
               height="100%"
-              scrollX={false}
-              horizontalScrollbarOptions={{ visible: false }}
-              verticalScrollbarOptions={{ visible: true }}
             >
               <Show
                 when={entries().length > 0}
@@ -2247,7 +2241,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
                   }}
                 </For>
               </Show>
-            </scrollbox>
+            </AutoScrollBox>
 
             {/* Right Live Telescope Preview Pane */}
             <Show when={showSplitPreview()}>
@@ -2260,13 +2254,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
                 paddingLeft={1}
                 paddingRight={1}
               >
-                <scrollbox
-                  flexGrow={1}
-                  width="100%"
-                  scrollX={false}
-                  horizontalScrollbarOptions={{ visible: false }}
-                  verticalScrollbarOptions={{ visible: true }}
-                >
+                <AutoScrollBox flexGrow={1} width="100%">
                   <Show
                     when={selectedEntry()?.preview}
                     keyed
@@ -2315,7 +2303,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
                       return null;
                     }}
                   </Show>
-                </scrollbox>
+                </AutoScrollBox>
               </box>
             </Show>
           </box>

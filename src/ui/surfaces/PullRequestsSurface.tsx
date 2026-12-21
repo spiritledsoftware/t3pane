@@ -33,7 +33,7 @@ import {
 import { clampSelectionIndex } from "../../state/secondarySurfaces.ts";
 import { formatRelativeTime, toneColor, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { MarkdownView } from "../components/MarkdownView.tsx";
-import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TabStrip, TextInput, ToastStack } from "../components/Primitives.tsx";
+import { AutoScrollBox, KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TabStrip, TextInput, ToastStack } from "../components/Primitives.tsx";
 import {
   lineToPullRequestReviewPosition,
   parseUnifiedPatch,
@@ -869,7 +869,7 @@ export function PullRequestsSurface(props: {
           borderColor={c().border}
           backgroundColor={c().sidebar}
         >
-          <scrollbox flexGrow={1} width="100%" scrollX={false} horizontalScrollbarOptions={{ visible: false }}>
+          <AutoScrollBox flexGrow={1} width="100%">
             <Show
               when={items().length > 0}
               fallback={
@@ -921,7 +921,7 @@ export function PullRequestsSurface(props: {
                 }}
               </For>
             </Show>
-          </scrollbox>
+          </AutoScrollBox>
         </box>
 
         {/* Right PR Detail Panel */}
@@ -1141,13 +1141,7 @@ export function PullRequestsSurface(props: {
                   </box>
                 </Show>
 
-                <scrollbox
-                  flexGrow={1}
-                  width="100%"
-                  scrollX={false}
-                  horizontalScrollbarOptions={{ visible: false }}
-                  verticalScrollbarOptions={{ visible: true }}
-                >
+                <AutoScrollBox flexGrow={1} width="100%">
                   <box flexDirection="column" padding={1} gap={1}>
                     {/* TAB 1: SUMMARY */}
                     <Show when={detailTab() === "summary"}>
@@ -1493,7 +1487,7 @@ export function PullRequestsSurface(props: {
                       </Show>
                     </Show>
                   </box>
-                </scrollbox>
+                </AutoScrollBox>
               </box>
             )}
           </Show>
