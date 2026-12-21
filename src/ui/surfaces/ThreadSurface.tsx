@@ -145,6 +145,7 @@ import {
   type TimelineBlock,
 } from "../thread/timeline.ts";
 import { buildContextMeter, clampHighlightIndices, sliceInlineDiff } from "../visuals.ts";
+import { MarkdownView } from "../components/MarkdownView.tsx";
 import { DetailsSurface } from "./DetailsSurface.tsx";
 
 function StreamingAssistantMarkdown(props: {
@@ -153,6 +154,7 @@ function StreamingAssistantMarkdown(props: {
   readonly fallbackText: string;
   readonly findQuery: string | null;
   readonly liveStream: boolean;
+  readonly isStreaming: boolean;
 }) {
   const ui = useT3Ui();
   const liveText = useDynamicAtom<string | null>(
@@ -167,12 +169,7 @@ function StreamingAssistantMarkdown(props: {
 
   return (
     <box flexDirection="column" width="100%">
-      <markdown
-        content={content()}
-        syntaxStyle={ui.syntaxStyle()}
-        conceal={false}
-        streaming={props.liveStream}
-      />
+      <MarkdownView content={content()} streaming={props.isStreaming} />
     </box>
   );
 }
@@ -2927,6 +2924,7 @@ export function ThreadSurface(props: {
                           fallbackText={item.text}
                           findQuery={ui.appState.threadFindQuery()}
                           liveStream={!isLinkedReadOnly()}
+                          isStreaming={!isLinkedReadOnly() && isOrchestrationV2WorkActive(item.status)}
                         />
                       </box>
                     );
@@ -2963,11 +2961,7 @@ export function ThreadSurface(props: {
                           </box>
                         </box>
                         <Show when={isOpen()}>
-                          <markdown
-                            content={item.markdown ?? ""}
-                            syntaxStyle={ui.syntaxStyle()}
-                            conceal={false}
-                          />
+                          <MarkdownView content={item.markdown ?? ""} />
                         </Show>
                       </RailBlock>
                     );

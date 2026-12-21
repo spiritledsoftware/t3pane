@@ -32,6 +32,7 @@ import {
 } from "../../state/pullRequestsSurface.ts";
 import { clampSelectionIndex } from "../../state/secondarySurfaces.ts";
 import { formatRelativeTime, toneColor, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
+import { MarkdownView } from "../components/MarkdownView.tsx";
 import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TabStrip, TextInput, ToastStack } from "../components/Primitives.tsx";
 import {
   lineToPullRequestReviewPosition,
@@ -1172,11 +1173,7 @@ export function PullRequestsSurface(props: {
                         </RailBlock>
                       </Show>
                       <Show when={detail()?.body}>
-                        <markdown
-                          content={detail()!.body}
-                          syntaxStyle={ui.syntaxStyle()}
-                          conceal={false}
-                        />
+                        <MarkdownView content={detail()!.body} />
                       </Show>
                     </Show>
 
@@ -1246,11 +1243,7 @@ export function PullRequestsSurface(props: {
                                         <text fg={c().textMuted}>
                                           {`@${cm.author?.login ?? "unknown"} · ${formatRelativeTime(cm.createdAt)}`}
                                         </text>
-                                        <markdown
-                                          content={cm.body}
-                                          syntaxStyle={ui.syntaxStyle()}
-                                          conceal={false}
-                                        />
+                                        <MarkdownView content={cm.body} />
                                       </box>
                                     )}
                                   </For>
@@ -1284,11 +1277,7 @@ export function PullRequestsSurface(props: {
                               <text fg={c().accent}>
                                 {`@${cm.author?.login ?? "unknown"} · ${formatRelativeTime(cm.createdAt)}`}
                               </text>
-                              <markdown
-                                content={cm.body}
-                                syntaxStyle={ui.syntaxStyle()}
-                                conceal={false}
-                              />
+                              <MarkdownView content={cm.body} />
                             </box>
                           )}
                         </For>

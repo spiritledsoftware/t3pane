@@ -12,6 +12,7 @@ import {
 } from "../../state/scheduledTasksSurface.ts";
 import { clampSelectionIndex } from "../../state/secondarySurfaces.ts";
 import { formatRelativeTime, toneColor, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
+import { MarkdownView } from "../components/MarkdownView.tsx";
 import { KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TextInput, ToastStack } from "../components/Primitives.tsx";
 import { computeTwoColumnLayout } from "../paneLayout.ts";
 import { usePaneWidth } from "../paneWidth.tsx";
@@ -432,7 +433,7 @@ export function ScheduledTasksSurface(props: {
                   <text fg={c().textMuted}>
                     <strong>Prompt</strong>
                   </text>
-                  <markdown content={task().prompt} syntaxStyle={ui.syntaxStyle()} conceal={false} />
+                  <MarkdownView content={task().prompt} />
                 </RailBlock>
               </box>
             )}
