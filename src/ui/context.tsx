@@ -53,7 +53,7 @@ import {
   buildOscTitle,
 } from "../runtime/osc.ts";
 import { useAtom, useDynamicAtom } from "../runtime/solidBridge.ts";
-import type { SurfaceKind } from "../state/appState.ts";
+import { composerScopeKeyForTarget, type SurfaceKind } from "../state/appState.ts";
 import {
   extractScriptCommandId,
   getCommandMetadata,
@@ -1145,6 +1145,12 @@ export const T3UiProvider: ParentComponent<{
     });
   });
 
+  const focusMainThreadForDraft = () => {
+    if (surfaceManager.isNativeSplitMode) {
+      void surfaceManager.focusSurface("main-thread");
+    }
+  };
+
   const startNewDraftForProject = (
     envId: EnvironmentId,
     projectId: ProjectId | null,
@@ -1165,6 +1171,7 @@ export const T3UiProvider: ParentComponent<{
           : null;
     if (options?.workspaceMode !== undefined) {
       appState.startNewDraft(envId, projectId, { ...options, baseBranch });
+      focusMainThreadForDraft();
       return;
     }
     const cfg = resolveConfigForEnv(envId);
@@ -1185,6 +1192,7 @@ export const T3UiProvider: ParentComponent<{
       workspaceMode: mode,
       baseBranch,
     });
+    focusMainThreadForDraft();
   };
 
   const inFlightPlanToggleKeys = new Set<string>();
@@ -1464,11 +1472,17 @@ export const T3UiProvider: ParentComponent<{
       return false;
     }
     const draft = target.isPinned ? null : appState.activeDraft();
+    const composerScopeKey = composerScopeKeyForTarget(
+      hasResolvedThread ? target.ref : null,
+      draft?.draftId ?? null,
+    );
+    const scopedQuote = appState.getReplyQuote(composerScopeKey);
+    const scopedAttachments = appState.getComposerAttachments(composerScopeKey);
     const messageId = MessageId.make(crypto.randomUUID());
-    const quotePrefix = appState.replyQuote() ? `> ${appState.replyQuote()}\n\n` : "";
+    const quotePrefix = scopedQuote ? `> ${scopedQuote}\n\n` : "";
     const attachSuffix =
-      appState.composerAttachments().length > 0
-        ? `\n\n${appState.composerAttachments().map((p) => `@${p}`).join(" ")}`
+      scopedAttachments.length > 0
+        ? `\n\n${scopedAttachments.map((p) => `@${p}`).join(" ")}`
         : "";
     const fullText = `${quotePrefix}${trimmed}${attachSuffix}`;
 
@@ -1521,8 +1535,7 @@ export const T3UiProvider: ParentComponent<{
       });
       if (!res.ok) return false;
       appState.pushPromptHistory(trimmed);
-      appState.setReplyQuote(null);
-      appState.setComposerAttachments([]);
+      appState.clearComposerContext(composerScopeKey);
       return true;
     }
 
@@ -1615,8 +1628,7 @@ export const T3UiProvider: ParentComponent<{
       return false;
     }
     appState.pushPromptHistory(trimmed);
-    appState.setReplyQuote(null);
-    appState.setComposerAttachments([]);
+    appState.clearComposerContext(composerScopeKey);
     if (options.background) {
       appState.pushToast("Started background thread", "success");
     } else {
@@ -2077,6 +2089,7 @@ export const T3UiProvider: ParentComponent<{
             workspaceMode: "local",
             baseBranch: null,
           });
+          focusMainThreadForDraft();
           appState.pushToast("New local thread draft", "info");
         }
         return;
@@ -2104,6 +2117,7 @@ export const T3UiProvider: ParentComponent<{
           workspaceMode: "local",
           baseBranch: null,
         });
+        focusMainThreadForDraft();
         appState.pushToast("New scratch thread", "info");
         return;
       }
@@ -2418,6 +2432,7 @@ export const T3UiProvider: ParentComponent<{
           baseBranch: match.thread.branch ?? null,
           worktreePath: match.thread.worktreePath,
         });
+        focusMainThreadForDraft();
         appState.pushToast(`Reusing worktree: ${match.thread.branch ?? match.thread.worktreePath}`, "success");
         return;
       }

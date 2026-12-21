@@ -93,6 +93,15 @@ export interface ActiveReferenceHint {
   readonly citeText?: string;
 }
 
+export function composerScopeKeyForTarget(
+  target: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId } | null | undefined,
+  draftId?: string | null,
+): string {
+  if (target) return `thread:${target.environmentId}:${target.threadId}`;
+  if (draftId) return `draft:${draftId}`;
+  return "global";
+}
+
 export type OverlayMode =
   | { readonly kind: "none" }
   | { readonly kind: "command-palette"; readonly initialQuery?: string }
@@ -551,6 +560,7 @@ export function createAppState(options?: CreateAppStateOptions) {
         setWorkspaceModeRaw(options.workspaceMode);
         setWorkspaceModeExplicit(false);
       }
+      setComposerAttachmentsForKey(composerScopeKeyForTarget(null, cur.draftId), []);
       patchActiveDraft({
         environmentId,
         projectId,
@@ -581,8 +591,58 @@ export function createAppState(options?: CreateAppStateOptions) {
     setSelectedModel(null);
     setSelectedEffort(null);
   };
-  const [composerAttachments, setComposerAttachments] = createSignal<ReadonlyArray<string>>([]);
-  const [replyQuote, setReplyQuote] = createSignal<string | null>(null);
+  const activeComposerScopeKey = createMemo(() =>
+    composerScopeKeyForTarget(activeThread(), activeDraft()?.draftId ?? null),
+  );
+  const [composerAttachmentsByKey, setComposerAttachmentsByKey] = createSignal<
+    ReadonlyMap<string, ReadonlyArray<string>>
+  >(new Map());
+  const [replyQuotesByKey, setReplyQuotesByKey] = createSignal<ReadonlyMap<string, string>>(
+    new Map(),
+  );
+  const getComposerAttachments = (key: string): ReadonlyArray<string> =>
+    composerAttachmentsByKey().get(key) ?? [];
+  const setComposerAttachmentsForKey = (
+    key: string,
+    next: ReadonlyArray<string> | ((prev: ReadonlyArray<string>) => ReadonlyArray<string>),
+  ) => {
+    setComposerAttachmentsByKey((prev) => {
+      const existing = prev.get(key) ?? [];
+      const resolved = typeof next === "function" ? next(existing) : next;
+      if (resolved.length === 0 && !prev.has(key)) return prev;
+      const updated = new Map(prev);
+      if (resolved.length === 0) updated.delete(key);
+      else updated.set(key, resolved);
+      return updated;
+    });
+  };
+  const getReplyQuote = (key: string): string | null => replyQuotesByKey().get(key) ?? null;
+  const setReplyQuoteForKey = (key: string, quote: string | null) => {
+    setReplyQuotesByKey((prev) => {
+      const normalized = quote !== null && quote.length > 0 ? quote : null;
+      const existing = prev.get(key) ?? null;
+      if (existing === normalized) return prev;
+      const updated = new Map(prev);
+      if (normalized === null) updated.delete(key);
+      else updated.set(key, normalized);
+      return updated;
+    });
+  };
+  const clearComposerContext = (key?: string) => {
+    const scopeKey = key ?? activeComposerScopeKey();
+    batch(() => {
+      setReplyQuoteForKey(scopeKey, null);
+      setComposerAttachmentsForKey(scopeKey, []);
+    });
+  };
+  const composerAttachments = (): ReadonlyArray<string> =>
+    getComposerAttachments(activeComposerScopeKey());
+  const setComposerAttachments = (
+    next: ReadonlyArray<string> | ((prev: ReadonlyArray<string>) => ReadonlyArray<string>),
+  ) => setComposerAttachmentsForKey(activeComposerScopeKey(), next);
+  const replyQuote = (): string | null => getReplyQuote(activeComposerScopeKey());
+  const setReplyQuote = (quote: string | null) =>
+    setReplyQuoteForKey(activeComposerScopeKey(), quote);
   const [threadFindQuery, setThreadFindQuery] = createSignal<string | null>(null);
 
   // Settings / secondary surface shared selection
@@ -798,7 +858,10 @@ export function createAppState(options?: CreateAppStateOptions) {
       setWorkspaceModeRaw(draft.workspaceMode);
       setBaseBranchRaw(draft.baseBranch);
       clearComposerModelSelection();
+      setThreadFindQuery(null);
       setSingleMainView("thread");
+      setFocusedRegion("main");
+      setThreadMode("insert");
     });
   };
 
@@ -1002,6 +1065,11 @@ export function createAppState(options?: CreateAppStateOptions) {
     workspaceModeExplicit,
     baseBranch,
     setBaseBranch,
+    getComposerAttachments,
+    setComposerAttachmentsForKey,
+    getReplyQuote,
+    setReplyQuoteForKey,
+    clearComposerContext,
     composerAttachments,
     setComposerAttachments,
     replyQuote,
