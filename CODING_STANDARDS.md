@@ -1,8 +1,8 @@
 # Coding Standards
 
-Review checklist for recurring OpenTUI + SolidJS pitfalls in `t3pane` that `tsc` and `oxlint` do not catch.
+Review checklist for recurring OpenTUI + SolidJS pitfalls and UI conventions in `t3pane`.
 
-Terminology follows [`GLOSSARY.md`](./GLOSSARY.md) (**Surface**, **Native Pane**, **Chord**, **Key Sequence**, **Chord Prefix**, **Command**, **Context Key**, **When Expression**).
+Terminology follows [`GLOSSARY.md`](./GLOSSARY.md) (**Surface**, **Native Pane**, **Chord**, **Key Sequence**, **Chord Prefix**, **Command**).
 
 ---
 
@@ -11,8 +11,8 @@ Terminology follows [`GLOSSARY.md`](./GLOSSARY.md) (**Surface**, **Native Pane**
 ### 1.1 `preventDefault()` does not stop sibling listeners
 
 - **What fails**: Calling `key.preventDefault()` in one `useKeyboard` callback does not prevent other mounted `useKeyboard` callbacks from executing for the same keypress.
-- **Why**: All `useKeyboard` hooks subscribe to the renderer's single shared `EventEmitter` (`renderer.keyInput`). `preventDefault()` only flips `key.defaultPrevented = true`; it does not stop propagation. Global **Key Sequence** dispatch attaches via `renderer.keyInput.prependListener("keypress", ...)` in `T3UiProvider` so it runs before child **Surface** listeners.
-- **Preferred pattern**: Guard the top of every **Surface** `useKeyboard` listener on `key.defaultPrevented`, active **Chord Prefixes**, and focus/overlay state:
+- **Why**: All `useKeyboard` hooks subscribe to the renderer's single shared `EventEmitter` (`renderer.keyInput`). `preventDefault()` only flips `key.defaultPrevented = true`; it does not stop propagation. Global **Key Sequence** dispatch (`handleGlobalKeypress` in `src/ui/context.tsx`) attaches via `renderer.keyInput.prependListener("keypress", handleGlobalKeypress)` in `T3UiProvider` so it runs before child **Surface** listeners and marks handled events with `key.preventDefault()`.
+- **Preferred pattern**: Guard the top of every **Surface** `useKeyboard` listener on `key.defaultPrevented`, active **Chord Prefixes**, whether the **Surface** is focused, and whether no overlay is active:
 
 ```tsx
 useKeyboard((key) => {
@@ -36,16 +36,25 @@ if (noModifiers && key.name === "j") {
 }
 ```
 
-### 1.3 Standalone-only **Surface** `useKeyboard` branches must check `props.standalone`
+### 1.3 Mode-specific **Surface** `useKeyboard` branches must gate on `props.standalone`
 
-- **What fails**: A **Surface** that handles shell-level **Chords** unconditionally double-fires when mounted inside `SinglePaneShell` alongside global keybinding dispatch (`T3UiProvider` / `useGlobalShortcuts`).
-- **Why**: In a standalone **Native Pane**, the **Surface** owns pane-local navigation; inside `SinglePaneShell`, global keybinding dispatch already handles those **Commands**. Because `EventEmitter` notifies every listener, both fire unless gated.
-- **Preferred pattern**: Gate standalone-only **Chord** handling with `props.standalone`:
+- **What fails**: A **Surface** that handles standalone-only or `SinglePaneShell`-only **Chords** unconditionally fires in the wrong mounting mode, colliding with shell navigation or duplicating a **Command** across modes.
+- **Why**: `mountSurface` (`src/ui/mountSurface.tsx`) wraps **both** `SinglePaneShell` and standalone **Native Panes** in `T3UiProvider`, so global `prependListener` dispatch (`handleGlobalKeypress`) runs in both modes (and relies on `key.preventDefault()` plus §1.1's `key.defaultPrevented` check to prevent double-firing). However, some **Surface**-local **Chords** apply only in a standalone **Native Pane** (e.g., `OverlaySurface` cycling appearance in standalone `theme-picker` mode) or only inside `SinglePaneShell` (e.g., `SidebarSurface` handling `Tab` to switch focus to the main region).
+- **Preferred pattern**: Gate standalone-only branches on `props.standalone` and `SinglePaneShell`-only branches on `!props.standalone`:
 
 ```tsx
-if (props.standalone && noModifiers && key.name === "q") {
+// Standalone Native Pane only (e.g., OverlaySurface.tsx)
+if (props.standalone && !key.ctrl && !key.super && (key.option || key.meta) && key.shift && key.name.toLowerCase() === "a") {
   key.preventDefault();
-  // standalone-only behavior
+  void ui.dispatchCommand("appearance.cycle");
+  return;
+}
+
+// SinglePaneShell only (e.g., SidebarSurface.tsx)
+if (key.name === "tab" && !props.standalone) {
+  key.preventDefault();
+  ui.appState.setFocusedRegion("main");
+  return;
 }
 ```
 
@@ -121,9 +130,9 @@ createEffect(() => {
 
 ### 3.1 Prefer row `<box>` + `<text fg={...}>` over `<span fg={...}>`
 
-- **What fails**: Styling inline text runs with `<span fg={c().accent}>` drops the foreground color (and fails type-checking or silently renders unstyled depending on props).
-- **Why**: OpenTUI's `SpanProps` omits `fg`; foreground color styling is supported on `<text>`, not `<span>`.
-- **Preferred pattern**: Compose multi-colored inline segments with a zero-gap horizontal `<box>` and `<text fg={...}>` children:
+- **What fails**: Styling inline text runs with `<span fg={c().accent}>` fails type-checking and does not apply a foreground color.
+- **Why**: `@opentui/solid`'s `SpanProps` omits `fg` at the TypeScript level; foreground color styling is supported on `<text>`, not `<span>`.
+- **Preferred pattern**: Follow the repo convention of composing multi-colored inline segments with a zero-gap horizontal `<box>` and `<text fg={...}>` children:
 
 ```tsx
 <box flexDirection="row" gap={0}>
@@ -139,7 +148,7 @@ createEffect(() => {
 ### 4.1 Prefer the shared themed `TextInput` primitive over raw `<input>`
 
 - **What fails**: Raw OpenTUI `<input>` elements render with low-contrast or unreadable text and placeholders on light themes and ANSI-16 palettes.
-- **Why**: OpenTUI's `<input>` defaults to hardcoded `#FFFFFF` text and `#666666` placeholder colors unless all five color props (`textColor`, `focusedTextColor`, `backgroundColor`, `focusedBackgroundColor`, `placeholderColor`) are explicitly supplied on every instance.
+- **Why**: OpenTUI's `<input>` (`TextareaRenderable`) defaults `textColor` to `#FFFFFF` and `placeholderColor` to `#666666` (with focused colors falling back to the base props when omitted), leaving text and placeholders mismatched unless all five color props (`textColor`, `focusedTextColor`, `backgroundColor`, `focusedBackgroundColor`, `placeholderColor`) are explicitly bound to the active theme.
 - **Preferred pattern**: Use the shared themed `TextInput` primitive from `src/ui/components/Primitives.tsx` (tracked in #8), which binds all five color props from `useT3Ui().theme().colors` while allowing per-instance overrides. If a raw `<input>` is temporarily unavoidable before migration, all five theme-bound color props must be passed explicitly:
 
 ```tsx
