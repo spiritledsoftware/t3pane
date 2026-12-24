@@ -12,3 +12,4 @@ packages/t3pane/LICENSE
 .worktrees/
 coverage/
 .tear-failures/
+offrig.local.toml
