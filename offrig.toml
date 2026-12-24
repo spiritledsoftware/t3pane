@@ -1,0 +1,29 @@
+# Project Environment specification for developing `t3pane` with `offrig`.
+# Personal Rig selection and local overrides belong in gitignored `offrig.local.toml`.
+#
+# The `vendor/t3code` submodule must be checked out locally before the first Run:
+# its sources sync as plain files and `bun install` needs them for the workspace globs.
+
+[env]
+# Curated Ubuntu 24.04 + mise base (no `image`/`dockerfile`). CI installs the latest Bun
+# (`oven-sh/setup-bun` with `bun-version: latest`) and the repo pins no Bun version,
+# so the Environment resolves `bun@latest` the same way.
+setup = "mise use -g bun@latest"
+
+[deps]
+lockfiles = ["bun.lock"]
+# Mirrors `.github/workflows/ci.yml`; installs root deps plus every workspace package.
+command = "bun install --frozen-lockfile"
+
+[sync]
+# Gitignored test/build residue stays in the Sandbox and is never written back.
+remote_only = [".bun/", "coverage/", ".tear-failures/"]
+
+[resources]
+cpu = 4
+memory_mib = 8192
+disk_mib = 20480
+
+[run.env]
+# Non-interactive tooling: frozen installs, no watch mode, no spinner or prompts.
+CI = "1"
