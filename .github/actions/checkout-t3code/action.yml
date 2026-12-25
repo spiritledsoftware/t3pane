@@ -1,0 +1,61 @@
+name: Cached sparse checkout of vendor/t3code
+description: >-
+  Restores the vendor/t3code submodule working tree from the Actions cache,
+  or shallow-fetches just the commit pinned by the superproject gitlink with a
+  sparse checkout of the workspace packages declared in package.json.
+
+runs:
+  using: composite
+  steps:
+    - name: Read pinned vendor/t3code commit
+      id: pin
+      shell: bash
+      run: |
+        set -euo pipefail
+        sha="$(git rev-parse 'HEAD:vendor/t3code')"
+        paths_hash="$(grep -oE 'vendor/t3code/packages/[A-Za-z0-9._-]+' package.json | sort -u | git hash-object --stdin)"
+        echo "sha=$sha" >> "$GITHUB_OUTPUT"
+        echo "paths_hash=$paths_hash" >> "$GITHUB_OUTPUT"
+
+    - name: Restore vendor/t3code from cache
+      id: cache
+      uses: actions/cache/restore@v6
+      with:
+        path: vendor/t3code
+        key: t3code-submodule-v1-${{ steps.pin.outputs.sha }}-${{ steps.pin.outputs.paths_hash }}-${{ hashFiles('.github/actions/checkout-t3code/action.yml') }}
+
+    - name: Sparse fetch pinned vendor/t3code commit
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        sha="${{ steps.pin.outputs.sha }}"
+        url="$(git config --file .gitmodules submodule.vendor/t3code.url)"
+
+        # Sparse set = exactly the vendor/t3code workspaces declared in the
+        # root package.json, so this stays correct as that list evolves.
+        paths=()
+        while IFS= read -r p; do
+          paths+=("${p#vendor/t3code/}")
+        done < <(grep -oE 'vendor/t3code/packages/[A-Za-z0-9._-]+' package.json | sort -u)
+        if [ "${#paths[@]}" -eq 0 ]; then
+          echo "::error::No vendor/t3code workspace packages found in package.json"
+          exit 1
+        fi
+
+        rm -rf vendor/t3code
+        mkdir -p vendor/t3code
+        git -C vendor/t3code init --quiet
+        git -C vendor/t3code remote add origin "$url"
+        git -C vendor/t3code -c protocol.version=2 fetch --depth 1 --no-tags --filter=blob:none origin "$sha"
+        git -C vendor/t3code sparse-checkout init --cone
+        git -C vendor/t3code sparse-checkout set "${paths[@]}"
+        git -C vendor/t3code -c checkout.workers=0 checkout --detach FETCH_HEAD
+        echo "Sparse-checked out ${#paths[@]} vendor/t3code packages at $sha"
+
+    - name: Save vendor/t3code to cache
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: vendor/t3code
+        key: t3code-submodule-v1-${{ steps.pin.outputs.sha }}-${{ steps.pin.outputs.paths_hash }}-${{ hashFiles('.github/actions/checkout-t3code/action.yml') }}

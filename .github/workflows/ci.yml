@@ -21,11 +21,56 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 1
-          submodules: true
+      - uses: ./.github/actions/checkout-t3code
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
+      - name: Cache Bun packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-${{ runner.arch }}-
       - run: bun install --frozen-lockfile
-      - run: bun run typecheck
-      - run: bun run lint
-      - run: bun test tests
+      - name: Run typecheck, lint, & tests in parallel
+        shell: bash
+        run: |
+          set -uo pipefail
+          log_dir="$(mktemp -d)"
+          trap 'rm -rf "$log_dir"' EXIT
+
+          bun run typecheck >"$log_dir/typecheck.log" 2>&1 &
+          pid_typecheck=$!
+          bun run lint >"$log_dir/lint.log" 2>&1 &
+          pid_lint=$!
+          bun test tests >"$log_dir/test.log" 2>&1 &
+          pid_test=$!
+
+          rc=0
+          wait "$pid_typecheck"
+          rc_typecheck=$?
+          wait "$pid_lint"
+          rc_lint=$?
+          wait "$pid_test"
+          rc_test=$?
+
+          for pair in \
+            "Typecheck:typecheck:$rc_typecheck" \
+            "Lint:lint:$rc_lint" \
+            "Tests:test:$rc_test"; do
+            IFS=':' read -r label name code <<< "$pair"
+            if [ "$code" -eq 0 ]; then
+              echo "::group::${label} (passed)"
+            else
+              echo "::group::${label} (failed, exit ${code})"
+              rc=1
+            fi
+            cat "$log_dir/${name}.log"
+            echo "::endgroup::"
+            if [ "$code" -ne 0 ]; then
+              echo "::error::${label} failed (exit ${code})"
+            fi
+          done
+
+          exit "$rc"
