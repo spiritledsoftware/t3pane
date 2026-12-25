@@ -8,6 +8,7 @@ import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { usePaneWidth } from "../paneWidth.tsx";
 import { KeyHintsBar, QuietAction, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
+import { VtRenderScheduler } from "../terminal/vtRenderScheduler.ts";
 import { VtScreen, keyEventToPtySequence } from "../terminal/vtScreen.ts";
 
 /**
@@ -57,11 +58,15 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
 
   // Dedicated headless VT100 emulator instance per mounted TerminalSurface
   const vt = new VtScreen(gridSize().cols, gridSize().rows, 1000);
+  const renderScheduler = new VtRenderScheduler(() => {
+    setRenderTick((t) => t + 1);
+  });
   let fedSessionKey = "";
   let fedChunkCount = 0;
   let fedLastChunkLen = 0;
 
   onCleanup(() => {
+    renderScheduler.dispose();
     vt.dispose();
   });
 
@@ -89,7 +94,7 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
   createEffect(() => {
     const { cols, rows } = gridSize();
     vt.resize(cols, rows);
-    setRenderTick((t) => t + 1);
+    renderScheduler.flush();
     const e = envId();
     if (!e) return;
     void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.terminal.resize, {
@@ -107,7 +112,7 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
       fedChunkCount = 0;
       fedLastChunkLen = 0;
       vt.reset();
-      setRenderTick((t) => t + 1);
+      renderScheduler.flush();
     }
     if (res._tag !== "Success") return;
 
@@ -122,6 +127,7 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
       vt.reset();
       fedChunkCount = 0;
       fedLastChunkLen = 0;
+      renderScheduler.flush();
     }
 
     let delta = "";
@@ -142,7 +148,7 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
 
     if (delta.length > 0) {
       vt.write(delta, () => {
-        setRenderTick((t) => t + 1);
+        renderScheduler.schedule();
       });
     }
   });
@@ -175,7 +181,7 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
     if (!e || !data) return;
     if (vt.isScrolledUp) {
       vt.scrollToBottom();
-      setRenderTick((t) => t + 1);
+      renderScheduler.flush();
     }
     void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.terminal.write, {
       environmentId: e,
@@ -273,13 +279,13 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
     if (key.shift && key.name === "pageup") {
       key.preventDefault();
       vt.scrollLines(-Math.max(4, Math.floor(gridSize().rows / 2)));
-      setRenderTick((t) => t + 1);
+      renderScheduler.flush();
       return;
     }
     if (key.shift && key.name === "pagedown") {
       key.preventDefault();
       vt.scrollLines(Math.max(4, Math.floor(gridSize().rows / 2)));
-      setRenderTick((t) => t + 1);
+      renderScheduler.flush();
       return;
     }
 
@@ -291,11 +297,11 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
       } else if (key.name === "k" || key.name === "up") {
         key.preventDefault();
         vt.scrollLines(-3);
-        setRenderTick((t) => t + 1);
+        renderScheduler.flush();
       } else if (key.name === "j" || key.name === "down") {
         key.preventDefault();
         vt.scrollLines(3);
-        setRenderTick((t) => t + 1);
+        renderScheduler.flush();
       } else if (key.name === "n") {
         key.preventDefault();
         spawnNewTab();
@@ -344,7 +350,7 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
                 const e = envId();
                 if (!e) return;
                 vt.reset();
-                setRenderTick((t) => t + 1);
+                renderScheduler.flush();
                 void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.terminal.clear, {
                   environmentId: e,
                   input: { threadId: threadId(), terminalId: terminalId() },
