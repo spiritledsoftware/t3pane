@@ -48,11 +48,18 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 1
-          submodules: true
           persist-credentials: false
+      - uses: ./.github/actions/checkout-t3code
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
+      - name: Cache Bun packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-${{ runner.arch }}-
       - run: bun install --frozen-lockfile ${{ matrix.install_flags }}
       - name: Verify tag matches package version
         run: |
@@ -87,6 +94,7 @@ jobs:
           name: t3pane-${{ matrix.label }}
           path: dist/
           retention-days: 1
+          compression-level: 0
           if-no-files-found: error
 
   publish-release:
@@ -158,11 +166,18 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 1
-          submodules: true
           persist-credentials: false
+      - uses: ./.github/actions/checkout-t3code
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
+      - name: Cache Bun packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-${{ runner.arch }}-
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
