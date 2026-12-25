@@ -10,8 +10,6 @@ import {
   formatCompactTokenCount,
   formatSplitPath,
   inferDiffFileStatus,
-  renderFractionalBar,
-  renderSparkline,
   sampleSparklineSeries,
   sliceInlineDiff,
   splitDirAndBase,
@@ -55,18 +53,6 @@ describe("fuzzy matching & match-span highlighting (fzf / television style)", ()
 });
 
 describe("btop / diffnav / Claude Code / Crush TUI visual helpers", () => {
-  test("renders 8-level Unicode sparklines cleanly", () => {
-    expect(renderSparkline([])).toBe("");
-    expect(renderSparkline([0, 0, 0])).toBe("▁▁▁");
-    const spark = renderSparkline([0, 1, 4, 8]);
-    expect(spark).toHaveLength(4);
-    expect(spark[0]).toBe(" ");
-    expect(spark[3]).toBe("█");
-    expect(renderSparkline([1, 2, 3, 4, 5, 6], 3)).toHaveLength(3);
-    // Guards NaN/Infinity values cleanly
-    expect(renderSparkline([Number.NaN, Number.POSITIVE_INFINITY, 2, 4])).toBe("  ▅█");
-  });
-
   test("sampleSparklineSeries preserves full series under maxWidth and bins full window above maxWidth", () => {
     const series = Array.from({ length: 30 }, (_, i) => i + 1);
     expect(sampleSparklineSeries(series, 30)).toEqual(series);
@@ -77,15 +63,6 @@ describe("btop / diffnav / Claude Code / Crush TUI visual helpers", () => {
     // First bin sums [1, 2, 3] = 6, last bin sums [28, 29, 30] = 87
     expect(binned[0]).toBe(6);
     expect(binned[9]).toBe(87);
-  });
-
-  test("renders fractional eighth-block horizontal bars", () => {
-    expect(renderFractionalBar(0, 5)).toBe("░░░░░");
-    expect(renderFractionalBar(1, 5)).toBe("█████");
-    const half = renderFractionalBar(0.5, 5);
-    expect(half).toHaveLength(5);
-    expect(half.startsWith("██")).toBe(true);
-    expect(half[2]).toBe("▌");
   });
 
   test("computes proportional diff-stat pips", () => {

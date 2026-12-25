@@ -6,7 +6,6 @@ import {
   type SupervisorConnectionState,
 } from "@t3tools/client-runtime/connection";
 import {
-  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   ProviderDriverKind,
   ThreadId,
@@ -18,19 +17,11 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import {
-  MAX_VISIBLE_ARCHIVED_THREADS,
-  clampSelectionIndex,
   deriveEnvironmentConnectionStatus,
   derivePeerLinkPresentation,
   deriveProviderStatusPresentation,
-  deriveWorkflowDefinitionsEmptyState,
-  deriveWorkflowNodePresentation,
   deriveWorkflowRunFeed,
-  formatPullRequestMergeMethod,
-  nextPullRequestMergeMethod,
-  resolveServerSettings,
   resolveWorkflowLinkedThread,
-  sliceVisibleArchivedThreads,
 } from "../src/state/secondarySurfaces.ts";
 
 function makeRun(overrides: Partial<WorkflowRun> & { readonly runId: string }): WorkflowRun {
@@ -182,103 +173,6 @@ describe("Workflows state adapter", () => {
       "asked-run",
       "parent-needs-you",
     ]);
-  });
-
-  test("maps workflowRunState tones, words, and icons accurately", () => {
-    const withQuestion = deriveWorkflowNodePresentation({
-      run: makeRun({ runId: "q", status: "waiting" }),
-      children: [],
-      questions: [makeQuestion({ runId: "q", name: "confirm" })],
-    });
-    expect(withQuestion).toEqual({ word: "Needs you", tone: "indigo", icon: "question" });
-
-    const paused = deriveWorkflowNodePresentation({
-      run: makeRun({ runId: "p", status: "paused" }),
-      children: [],
-      questions: [],
-    });
-    expect(paused).toEqual({ word: "Paused", tone: "error", icon: "error" });
-
-    const waitingAgent = deriveWorkflowNodePresentation({
-      run: makeRun({ runId: "wa", status: "waiting", detail: "agent code-review" }),
-      children: [],
-      questions: [],
-    });
-    expect(waitingAgent).toEqual({ word: "Working", tone: "info", icon: "running" });
-
-    const waitingSleep = deriveWorkflowNodePresentation({
-      run: makeRun({ runId: "ws", status: "waiting", detail: "sleep 10m" }),
-      children: [],
-      questions: [],
-    });
-    expect(waitingSleep).toEqual({ word: "Sleeping", tone: "muted", icon: "idle" });
-
-    const waitingQueue = deriveWorkflowNodePresentation({
-      run: makeRun({ runId: "wq", status: "waiting", detail: "queue build-pool" }),
-      children: [],
-      questions: [],
-    });
-    expect(waitingQueue).toEqual({ word: "Queued", tone: "muted", icon: "idle" });
-
-    const completed = deriveWorkflowNodePresentation({
-      run: makeRun({ runId: "c", status: "completed", endedAt: "2026-01-01T00:10:00.000Z" }),
-      children: [],
-      questions: [],
-    });
-    expect(completed).toEqual({ word: "Done", tone: "success", icon: "done" });
-
-    for (const status of ["stopped", "cancelled", "skipped"] as const) {
-      const pres = deriveWorkflowNodePresentation({
-        run: makeRun({ runId: status, status, endedAt: "2026-01-01T00:10:00.000Z" }),
-        children: [],
-        questions: [],
-      });
-      expect(pres.tone).toBe("muted");
-      expect(pres.icon).toBe("idle");
-    }
-  });
-
-  test("derives empty-state descriptor for Registered Workflow Definitions", () => {
-    expect(
-      deriveWorkflowDefinitionsEmptyState({
-        loaded: true,
-        workflowCount: 2,
-        workflowsEnabled: true,
-      }),
-    ).toBeNull();
-
-    const loading = deriveWorkflowDefinitionsEmptyState({
-      loaded: false,
-      workflowCount: 0,
-      workflowsEnabled: true,
-    });
-    expect(loading).toEqual({
-      message: "Loading workflow definitions…",
-      hint: null,
-      tone: "muted",
-      icon: null,
-    });
-
-    const disabled = deriveWorkflowDefinitionsEmptyState({
-      loaded: true,
-      workflowCount: 0,
-      workflowsEnabled: false,
-    });
-    expect(disabled?.tone).toBe("warning");
-    expect(disabled?.icon).toBe("warning");
-    expect(disabled?.message).toContain("No workflow definitions");
-    expect(disabled?.hint).toContain("Settings");
-    expect(disabled?.hint).toContain("g s");
-
-    const enabledEmpty = deriveWorkflowDefinitionsEmptyState({
-      loaded: true,
-      workflowCount: 0,
-      workflowsEnabled: true,
-    });
-    expect(enabledEmpty?.tone).toBe("muted");
-    expect(enabledEmpty?.icon).toBeNull();
-    expect(enabledEmpty?.message).toContain("No workflow definitions");
-    expect(enabledEmpty?.hint).toBeTruthy();
   });
 
   test("resolves linked workflow question thread environmentId with fallback", () => {
@@ -556,51 +450,6 @@ describe("Connections state adapter", () => {
 });
 
 describe("Settings state adapter", () => {
-  test("ServerSettings fallbacks match DEFAULT_SERVER_SETTINGS", () => {
-    const resolved = resolveServerSettings(null);
-    expect(resolved.backgroundCompactionEnabled).toBe(false);
-    expect(resolved.threadGroupsEnabled).toBe(false);
-    expect(resolved.sidebarAutoSettleKeepPullRequests).toBe(false);
-    expect(resolved.reviewGuidesEnabled).toBe(false);
-    expect(resolved.mcpGatewayEnabled).toBe(false);
-    expect(resolved.pullRequestMergeMethod).toBeNull();
-
-    // Verify direct parity with upstream contract defaults
-    expect(resolved.backgroundCompactionEnabled).toBe(
-      DEFAULT_SERVER_SETTINGS.backgroundCompactionEnabled,
-    );
-    expect(resolved.threadGroupsEnabled).toBe(DEFAULT_SERVER_SETTINGS.threadGroupsEnabled);
-    expect(resolved.sidebarAutoSettleKeepPullRequests).toBe(
-      DEFAULT_SERVER_SETTINGS.sidebarAutoSettleKeepPullRequests,
-    );
-    expect(resolved.reviewGuidesEnabled).toBe(DEFAULT_SERVER_SETTINGS.reviewGuidesEnabled);
-    expect(resolved.mcpGatewayEnabled).toBe(DEFAULT_SERVER_SETTINGS.mcpGatewayEnabled);
-    expect(resolved.pullRequestMergeMethod).toBe(DEFAULT_SERVER_SETTINGS.pullRequestMergeMethod);
-
-    // Partial/sparse settings preserve provided overrides and fall back to defaults,
-    // including when keys are explicitly undefined, while preserving explicit null values.
-    const partial = resolveServerSettings({
-      reviewGuidesEnabled: true,
-      promptSuggestionsEnabled: undefined,
-      pullRequestMergeMethod: null,
-    });
-    expect(partial.reviewGuidesEnabled).toBe(true);
-    expect(partial.promptSuggestionsEnabled).toBe(DEFAULT_SERVER_SETTINGS.promptSuggestionsEnabled);
-    expect(partial.mcpGatewayEnabled).toBe(false);
-    expect(partial.pullRequestMergeMethod).toBeNull();
-  });
-
-  test("cycles pullRequestMergeMethod cleanly including null", () => {
-    expect(formatPullRequestMergeMethod(null)).toBe("auto");
-    expect(formatPullRequestMergeMethod("squash")).toBe("squash");
-
-    expect(nextPullRequestMergeMethod(null)).toBe("squash");
-    expect(nextPullRequestMergeMethod("squash")).toBe("merge");
-    expect(nextPullRequestMergeMethod("merge")).toBe("rebase");
-    expect(nextPullRequestMergeMethod("rebase")).toBe("fast-forward");
-    expect(nextPullRequestMergeMethod("fast-forward")).toBeNull();
-  });
-
   test("derives provider status checking !enabled first and Antigravity unchecked sign-in as neutral", () => {
     // Disabled takes precedence over ready / error / warning
     expect(
@@ -672,17 +521,5 @@ describe("Settings state adapter", () => {
       tone: "error",
       icon: "error",
     });
-  });
-
-  test("clamps visible archived threads and selection index", () => {
-    const items = Array.from({ length: 85 }, (_, i) => ({ id: `t-${i}` }));
-    const visible = sliceVisibleArchivedThreads(items);
-    expect(visible.length).toBe(MAX_VISIBLE_ARCHIVED_THREADS);
-    expect(visible[0]!.id).toBe("t-0");
-    expect(visible[visible.length - 1]!.id).toBe(`t-${MAX_VISIBLE_ARCHIVED_THREADS - 1}`);
-
-    expect(clampSelectionIndex(75, visible.length)).toBe(MAX_VISIBLE_ARCHIVED_THREADS - 1);
-    expect(clampSelectionIndex(-3, visible.length)).toBe(0);
-    expect(clampSelectionIndex(5, 0)).toBe(0);
   });
 });

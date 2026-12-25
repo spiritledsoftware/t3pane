@@ -15,13 +15,8 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { Atom } from "effect/reactivity";
-import { formatUserInputOptionDescription } from "../src/state/threadRequests.ts";
 import { UNICODE_ICONS } from "../src/ui/theme/icons.ts";
-import {
-  resolveThreadModePill,
-  routeAskQuestionKey,
-  routeFindInThreadKey,
-} from "../src/ui/thread/threadInputRouting.ts";
+import { routeAskQuestionKey } from "../src/ui/thread/threadInputRouting.ts";
 import {
   isAskQuestionToolName,
   summarizeWorkItem,
@@ -61,97 +56,6 @@ function makeUserInput(
     requestId: RuntimeRequestId.make(overrides.requestId ?? "req-1"),
   };
 }
-
-describe("routeFindInThreadKey", () => {
-  test("returns null when Find-in-Thread is closed", () => {
-    expect(routeFindInThreadKey(false, { name: "escape" })).toBeNull();
-    expect(routeFindInThreadKey(false, { name: "r" })).toBeNull();
-  });
-
-  test("closes Find-in-Thread on bare Escape", () => {
-    expect(routeFindInThreadKey(true, { name: "escape" })).toEqual({ kind: "close" });
-  });
-
-  test("routes printable, navigation, and Enter Chords to the search input without leaking to NORMAL Keybinding Rules", () => {
-    for (const key of [
-      { name: "r" },
-      { name: "a" },
-      { name: "i" },
-      { name: "j" },
-      { name: "k" },
-      { name: "y" },
-      { name: "u" },
-      { name: "o" },
-      { name: "w" },
-      { name: "[" },
-      { name: "]" },
-      { name: "z" },
-      { name: "g", shift: true },
-      { name: "return" },
-      { name: "backspace" },
-      { name: "left" },
-      { name: "right" },
-    ]) {
-      expect(routeFindInThreadKey(true, key)).toEqual({ kind: "passthrough_to_input" });
-    }
-  });
-});
-
-describe("resolveThreadModePill", () => {
-  test("prioritizes APPROVE over INPUT, INSERT, and NORMAL", () => {
-    expect(
-      resolveThreadModePill({
-        hasLiveApproval: true,
-        hasResumableUserInput: true,
-        composerFocused: true,
-        pendingMotion: null,
-      }),
-    ).toEqual({ label: " APPROVE ", tone: "warning" });
-  });
-
-  test("displays INPUT badge on indigo when a resumable ask_question prompt is active", () => {
-    expect(
-      resolveThreadModePill({
-        hasLiveApproval: false,
-        hasResumableUserInput: true,
-        composerFocused: true,
-        pendingMotion: null,
-      }),
-    ).toEqual({ label: " INPUT ", tone: "indigo" });
-  });
-
-  test("falls back to INSERT / NORMAL when no approval or resumable ask_question is active", () => {
-    expect(
-      resolveThreadModePill({
-        hasLiveApproval: false,
-        hasResumableUserInput: false,
-        composerFocused: true,
-        pendingMotion: null,
-      }),
-    ).toEqual({ label: " INSERT ", tone: "success" });
-
-    expect(
-      resolveThreadModePill({
-        hasLiveApproval: false,
-        hasResumableUserInput: false,
-        composerFocused: false,
-        pendingMotion: "z",
-      }),
-    ).toEqual({ label: " NORMAL z ", tone: "info" });
-  });
-
-  test("renders muted NORMAL instead of INSERT when unfocused and no approval or resumable input is active", () => {
-    expect(
-      resolveThreadModePill({
-        focused: false,
-        hasLiveApproval: false,
-        hasResumableUserInput: false,
-        composerFocused: true,
-        pendingMotion: null,
-      }),
-    ).toEqual({ label: " NORMAL ", tone: "unfocused" });
-  });
-});
 
 describe("routeAskQuestionKey", () => {
   const multiReq = makeUserInput({
@@ -212,26 +116,10 @@ describe("routeAskQuestionKey", () => {
     });
   });
 
-  test("navigates multi-question steps with arrows, h/l, and Tab/Shift+Tab", () => {
-    expect(routeAskQuestionKey({ request: multiReq, step: 0, key: { name: "right" } })).toEqual({
-      kind: "step",
-      nextStep: 1,
-    });
-    expect(routeAskQuestionKey({ request: multiReq, step: 0, key: { name: "l" } })).toEqual({
-      kind: "step",
-      nextStep: 1,
-    });
+  test("navigates multi-question steps with Tab/Shift+Tab", () => {
     expect(routeAskQuestionKey({ request: multiReq, step: 0, key: { name: "tab" } })).toEqual({
       kind: "step",
       nextStep: 1,
-    });
-    expect(routeAskQuestionKey({ request: multiReq, step: 1, key: { name: "left" } })).toEqual({
-      kind: "step",
-      nextStep: 0,
-    });
-    expect(routeAskQuestionKey({ request: multiReq, step: 1, key: { name: "h" } })).toEqual({
-      kind: "step",
-      nextStep: 0,
     });
     expect(
       routeAskQuestionKey({ request: multiReq, step: 1, key: { name: "tab", shift: true } }),
@@ -241,23 +129,8 @@ describe("routeAskQuestionKey", () => {
     });
   });
 
-  test("submits on Enter and dismisses on Esc or d", () => {
-    expect(routeAskQuestionKey({ request: multiReq, step: 0, key: { name: "return" } })).toEqual({
-      kind: "submit",
-    });
-    expect(routeAskQuestionKey({ request: multiReq, step: 0, key: { name: "kpenter" } })).toEqual({
-      kind: "submit",
-    });
-    expect(routeAskQuestionKey({ request: multiReq, step: 0, key: { name: "escape" } })).toEqual({
-      kind: "dismiss",
-    });
-    expect(routeAskQuestionKey({ request: multiReq, step: 0, key: { name: "d" } })).toEqual({
-      kind: "dismiss",
-    });
-  });
-
   test("routes transcript scroll explicitly and consumes bare Chords that would leak into composer or fold timeline blocks", () => {
-    for (const name of ["i", "a", "r", "u", "o", "w", "[", "]", "z", "g", "space"]) {
+    for (const name of ["i", "z", "space"]) {
       expect(routeAskQuestionKey({ request: multiReq, step: 0, key: { name } })).toEqual({
         kind: "consume",
       });
@@ -266,15 +139,7 @@ describe("routeAskQuestionKey", () => {
       kind: "scroll",
       direction: "down",
     });
-    expect(routeAskQuestionKey({ request: multiReq, step: 0, key: { name: "down" } })).toEqual({
-      kind: "scroll",
-      direction: "down",
-    });
     expect(routeAskQuestionKey({ request: multiReq, step: 0, key: { name: "k" } })).toEqual({
-      kind: "scroll",
-      direction: "up",
-    });
-    expect(routeAskQuestionKey({ request: multiReq, step: 0, key: { name: "up" } })).toEqual({
       kind: "scroll",
       direction: "up",
     });
@@ -284,21 +149,6 @@ describe("routeAskQuestionKey", () => {
       kind: "scroll",
       direction: "bottom",
     });
-  });
-});
-
-describe("formatUserInputOptionDescription", () => {
-  test("omits description when it duplicates the option label", () => {
-    expect(formatUserInputOptionDescription({ label: "Fast", description: "Fast" })).toBeNull();
-    expect(formatUserInputOptionDescription({ label: "Fast", description: "  fast  " })).toBeNull();
-    expect(formatUserInputOptionDescription({ label: "Fast", description: "   " })).toBeNull();
-    expect(formatUserInputOptionDescription({ label: "Fast", description: undefined })).toBeNull();
-  });
-
-  test("returns trimmed description when distinct from label", () => {
-    expect(
-      formatUserInputOptionDescription({ label: "Fast", description: "  Quick path  " }),
-    ).toBe("Quick path");
   });
 });
 

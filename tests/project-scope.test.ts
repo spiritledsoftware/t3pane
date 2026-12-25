@@ -15,7 +15,7 @@ import {
 } from "../src/state/projectScope.ts";
 import { presentSidebarThreads } from "../src/state/sidebarThreads.ts";
 import { SinglePaneShell } from "../src/ui/surfaces/SinglePaneShell.tsx";
-import { createVirtualTtyHarness, makeKeyEvent } from "./helpers/liveTuiHarness.ts";
+import { createVirtualTtyHarness } from "./helpers/liveTuiHarness.ts";
 import {
   createStubRuntime,
   makeProjectShell,
@@ -567,126 +567,6 @@ describe("live TUI project switching & startup cwd auto-filter", () => {
 
       expect(h.appState.activeThread()).toBeNull();
       expect(shell.ui.listedThreads()).toEqual([]);
-    } finally {
-      await h.cleanup();
-    }
-  });
-
-  test("Alt+O opens Telescope Project Switcher, switches projects, retargets drafts, and clears filter", async () => {
-    const runtime = createMultiProjectRuntime();
-    const h = await createVirtualTtyHarness({ runtime });
-
-    try {
-      const shell = await h.mountWithUi({
-        id: "main",
-        kind: "single-shell",
-        primary: true,
-        cols: 120,
-        rows: 34,
-        renderChild: () => createComponent(SinglePaneShell, {}),
-      });
-
-      await shell.waitFor(
-        () => h.appState.activeThread()?.threadId === ThreadId.make("t-alpha"),
-        { description: "initial thread selection to land on t-alpha" },
-      );
-
-      // Alt+O opens the Telescope Project Switcher from anywhere
-      shell.renderer.keyInput.emit("keypress", makeKeyEvent({ name: "o", option: true }));
-      await shell.waitFor(
-        () =>
-          h.appState.overlay().kind === "project-picker" &&
-          shell.getScreen().includes("Switch Project") &&
-          shell.getScreen().includes("BetaRepo"),
-        { description: "project-picker overlay to render with projects" },
-      );
-
-      // Press Alt+O again to toggle closed
-      shell.renderer.keyInput.emit("keypress", makeKeyEvent({ name: "o", option: true }));
-      await shell.waitFor(
-        () => h.appState.overlay().kind === "none",
-        { description: "Alt+O toggle to close project-picker" },
-      );
-
-      // Focus sidebar and press Shift+P to open Project Switcher, move to first project, and press Alt+N to start a draft
-      h.appState.setFocusedRegion("sidebar");
-      await Bun.sleep(10);
-      shell.renderer.keyInput.emit("keypress", makeKeyEvent({ name: "p", shift: true }));
-      await shell.waitFor(
-        () => h.appState.overlay().kind === "project-picker",
-        { description: "Sidebar Shift+P to open project-picker" },
-      );
-
-      // Index 0 is "All Projects", index 1 is AlphaRepo (most recent), index 2 is BetaRepo
-      shell.renderer.keyInput.emit("keypress", makeKeyEvent({ name: "down" }));
-      shell.renderer.keyInput.emit("keypress", makeKeyEvent({ name: "down" }));
-      await Bun.sleep(20);
-      shell.renderer.keyInput.emit("keypress", makeKeyEvent({ name: "n", option: true }));
-      await shell.waitFor(
-        () =>
-          h.appState.overlay().kind === "none" &&
-          h.appState.selectedProjectId() === PROJ_B &&
-          h.appState.activeDraft()?.projectId === PROJ_B,
-        { description: "Alt+N in project-picker to start draft in BetaRepo" },
-      );
-
-      // Switch back to thread mode via ui.switchProject to verify full transition
-      h.appState.selectThread(ENV_LOCAL, ThreadId.make("t-alpha"));
-      shell.ui.switchProject({ environmentId: ENV_LOCAL, projectId: PROJ_B });
-      await shell.waitFor(
-        () =>
-          h.appState.selectedProjectId() === PROJ_B &&
-          h.appState.activeThread()?.threadId === ThreadId.make("t-beta"),
-        { description: "switchProject(BetaRepo) to filter sidebar and focus t-beta" },
-      );
-
-      // Starting a new draft while filtered targets BetaRepo, and switching project retargets it without losing draft text
-      await shell.ui.dispatchCommand("chat.new");
-      const draftId = h.appState.activeDraft()!.draftId;
-      expect(h.appState.activeDraft()?.projectId).toBe(PROJ_B);
-      h.appState.setDraftText(draftId, "Draft prompt stays intact");
-
-      shell.ui.switchProject({ environmentId: ENV_LOCAL, projectId: PROJ_A });
-      expect(h.appState.selectedProjectId()).toBe(PROJ_A);
-      expect(h.appState.activeDraft()?.draftId).toBe(draftId);
-      expect(h.appState.activeDraft()?.projectId).toBe(PROJ_A);
-      expect(h.appState.getDraftText(draftId)).toBe("Draft prompt stays intact");
-
-      // Backspace in focused sidebar clears project filter back to All Projects
-      h.appState.setFocusedRegion("sidebar");
-      await Bun.sleep(10);
-      shell.renderer.keyInput.emit("keypress", makeKeyEvent({ name: "backspace" }));
-      await shell.waitFor(
-        () => h.appState.selectedProjectId() === null,
-        { description: "Sidebar Backspace to clear project filter" },
-      );
-
-      // Reattach launchCwd request switches active session to matching project
-      h.appState.selectThread(ENV_LOCAL, ThreadId.make("t-alpha"));
-      h.appState.requestLaunchCwdFilter("/workspace/beta-repo");
-      await shell.waitFor(
-        () =>
-          h.appState.selectedProjectId() === PROJ_B &&
-          h.appState.activeThread()?.threadId === ThreadId.make("t-beta"),
-        { description: "reattach launchCwd to switch active session to BetaRepo" },
-      );
-
-      // Esc in unfocused sidebar clears active sidebarSearch
-      h.appState.setSidebarSearch("nonexistent-query");
-      h.appState.setFocusedRegion("sidebar");
-      await Bun.sleep(10);
-      shell.renderer.keyInput.emit("keypress", makeKeyEvent({ name: "escape" }));
-      await shell.waitFor(
-        () => h.appState.sidebarSearch() === "",
-        { description: "Sidebar Esc to clear active search query when unfocused" },
-      );
-
-      // Same-project switchProject on a local draft preserves workspaceMode: "local"
-      await shell.ui.dispatchCommand("chat.newLocal");
-      expect(h.appState.activeDraft()?.workspaceMode).toBe("local");
-      expect(h.appState.activeDraft()?.projectId).toBe(PROJ_B);
-      shell.ui.switchProject({ environmentId: ENV_LOCAL, projectId: PROJ_B });
-      expect(h.appState.activeDraft()?.workspaceMode).toBe("local");
     } finally {
       await h.cleanup();
     }

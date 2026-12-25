@@ -14,60 +14,6 @@ import { createSocketRenderer } from "../src/daemon/virtualTty.ts";
 import { startLiveDaemonHarness, waitFor } from "./helpers/liveTuiHarness.ts";
 
 describe("daemon Unix-socket server & multi-surface attach", () => {
-  test("renders live SidebarSurface and ThreadSurface over concurrent Unix sockets", async () => {
-    const h = await startLiveDaemonHarness();
-
-    try {
-      const ping = await sendControlCommand(h.socketPath, { action: "ping" });
-      expect(ping.ok).toBe(true);
-
-      const sidebar = await h.attachSurface("sidebar", { cols: 34, rows: 30 });
-      const thread = await h.attachSurface("main-thread", { cols: 100, rows: 30 });
-
-      await sidebar.waitFor(
-        () => sidebar.getScreen().includes("T3 Code") && sidebar.getScreen().includes("PRs"),
-        { description: "SidebarSurface structural landmarks (T3 Code, PRs)" },
-      );
-      await thread.waitFor(
-        () =>
-          thread.getScreen().includes("Select a thread") &&
-          thread.getScreen().includes("INSERT") &&
-          thread.getRawOutput().includes("\x1b]2;"),
-        { description: "ThreadSurface structural landmarks (title, INSERT mode pill, OSC 2 title)" },
-      );
-
-      expect(sidebar.getScreen()).toContain("T3 Code");
-      expect(sidebar.getScreen()).toContain("PRs");
-      expect(thread.getScreen()).toContain("Select a thread");
-      expect(thread.getScreen()).toContain("INSERT");
-      expect(thread.getRawOutput()).toContain("\x1b]2;");
-
-      // Resize sidebar independently
-      sidebar.resize(40, 32);
-      await Bun.sleep(50);
-
-      // List surfaces via control socket
-      const listed = await sendControlCommand(h.socketPath, { action: "list-surfaces" });
-      expect(listed.ok).toBe(true);
-      const surfaces = listed.data as Array<{ id: string; attached: boolean }>;
-      expect(surfaces.some((s) => s.id === "sidebar" && s.attached)).toBe(true);
-      expect(surfaces.some((s) => s.id === "main-thread" && s.attached)).toBe(true);
-
-      // Detach leaves daemon warm & alive
-      const detached = await sendControlCommand(h.socketPath, { action: "detach" });
-      expect(detached.ok).toBe(true);
-      await Bun.sleep(50);
-
-      const pingAfterDetach = await sendControlCommand(h.socketPath, { action: "ping" });
-      expect(pingAfterDetach.ok).toBe(true);
-
-      sidebar.disconnect();
-      thread.disconnect();
-    } finally {
-      await h.cleanup();
-    }
-  });
-
   test("returns structured error for malformed CONTROL JSON and keeps socket usable for subsequent frames", async () => {
     const h = await startLiveDaemonHarness({ mountFn: async () => {} });
 

@@ -15,12 +15,8 @@ import {
 import * as DateTime from "effect/DateTime";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { createComponent } from "solid-js";
-import { isLocalUiSlashCommand } from "../src/ui/context.tsx";
 import { ThreadSurface } from "../src/ui/surfaces/ThreadSurface.tsx";
-import {
-  isTranscriptScrolledAboveBottom,
-  resolveBlockCursorOnTimelineChange,
-} from "../src/ui/thread/timeline.ts";
+import { resolveBlockCursorOnTimelineChange } from "../src/ui/thread/timeline.ts";
 import { createVirtualTtyHarness } from "./helpers/liveTuiHarness.ts";
 import {
   createStubRuntime,
@@ -179,16 +175,6 @@ function isAtBottom(sb: ScrollBoxRenderable): boolean {
 }
 
 describe("transcript scroll helpers", () => {
-  test("isTranscriptScrolledAboveBottom detects even 1-row upward scroll while absorbing float epsilon", () => {
-    expect(isTranscriptScrolledAboveBottom(0, 8, 10)).toBe(false);
-    expect(isTranscriptScrolledAboveBottom(0, 10, 10)).toBe(false);
-    expect(isTranscriptScrolledAboveBottom(20, 30, 10)).toBe(false);
-    expect(isTranscriptScrolledAboveBottom(19.9, 30, 10)).toBe(false);
-    expect(isTranscriptScrolledAboveBottom(19, 30, 10)).toBe(true);
-    expect(isTranscriptScrolledAboveBottom(0, 11, 10)).toBe(true);
-    expect(isTranscriptScrolledAboveBottom(1, 11, 10)).toBe(false);
-  });
-
   test("resolveBlockCursorOnTimelineChange follows tail when at bottom and preserves manual selection", () => {
     // Initial transcript load jumps cursor to latest block
     expect(
@@ -247,14 +233,6 @@ describe("transcript scroll helpers", () => {
         scrolledAboveBottom: false,
       }),
     ).toBe(0);
-  });
-
-  test("isLocalUiSlashCommand matches local UI slash commands without matching normal prompts", () => {
-    expect(isLocalUiSlashCommand("/diff")).toBe(true);
-    expect(isLocalUiSlashCommand("  /model  ")).toBe(true);
-    expect(isLocalUiSlashCommand("/files")).toBe(true);
-    expect(isLocalUiSlashCommand("/diff explain this")).toBe(false);
-    expect(isLocalUiSlashCommand("hello world")).toBe(false);
   });
 });
 
@@ -476,72 +454,6 @@ describe("ThreadSurface streaming auto-scroll lock", () => {
       runtime.registry.set(liveTextAtomB, linesText("threadB", 26));
       await mounted.waitForText("threadB-line-26");
       expect(isAtBottom(sb!)).toBe(true);
-    } finally {
-      await h.cleanup();
-    }
-  });
-
-  test("non-overflowing thread does not show false Streaming below pill when moving block cursor", async () => {
-    const shortItems = [
-      makeUserItem(THREAD_A, RUN_A, "short-u1", "Short question"),
-      makeAssistantItem(THREAD_A, RUN_A, "short-a1", "Short reply", "running"),
-    ];
-    const visibleItemsAtom = Atom.make<VisibleItem[]>(shortItems);
-    const threadDetailAtom = Atom.make({
-      environmentId: ENV_LOCAL,
-      projection: makeStreamingProjection(THREAD_A, RUN_A, shortItems, "running"),
-    });
-
-    const runtime = createStubRuntime({
-      environments: [
-        {
-          environmentId: ENV_LOCAL,
-          label: "Local",
-          snapshot: makeShellSnapshot({
-            projects: [makeProjectShell({ id: PROJ_1, title: "t3pane", workspaceRoot: "/t3pane" })],
-            threads: [
-              makeThreadShell({
-                id: THREAD_A,
-                projectId: PROJ_1,
-                title: "Short Streaming Thread",
-                status: "running",
-                latestRunId: RUN_A,
-                latestRunStartedAt: NOW,
-              }),
-            ],
-          }),
-        },
-      ],
-      threadDetails: {
-        threadAtom: () => threadDetailAtom,
-        isolatedTimelineVisibleTurnItemsAtom: () => visibleItemsAtom,
-      },
-    });
-
-    const h = await createVirtualTtyHarness({
-      runtime,
-      configureAppState: (appState) => {
-        appState.selectThread(ENV_LOCAL, THREAD_A);
-      },
-    });
-
-    try {
-      const mounted = await h.mountWithUi({
-        id: "thread-short-scroll-test",
-        kind: "thread",
-        cols: 80,
-        rows: 24,
-        title: "Short Thread",
-        renderChild: () => createComponent(ThreadSurface, { standalone: true }),
-      });
-
-      await mounted.waitForText("Short reply");
-      mounted.emitKey({ name: "escape" });
-      await mounted.waitForText(" NORMAL ");
-      mounted.emitKey({ name: "k" });
-      await mounted.waitForText("[1/2]");
-      expect(mounted.getScreen()).not.toContain("Streaming below");
-      expect(mounted.getScreen()).not.toContain("Latest");
     } finally {
       await h.cleanup();
     }

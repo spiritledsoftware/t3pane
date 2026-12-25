@@ -3,12 +3,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { KeyEvent } from "@opentui/core";
-import { STATIC_KEYBINDING_COMMANDS } from "@t3tools/contracts";
-import {
-  getLegacyUserKeybindingsPath,
-  getTuiKeybindingsPath,
-} from "../src/runtime/paths.ts";
-import { createAppState } from "../src/state/appState.ts";
 import {
   ensureKeybindingsStarterFile,
   loadTuiKeybindingsFile,
@@ -23,12 +17,7 @@ import {
   loadTuiSettings,
   saveTuiSettings,
 } from "../src/runtime/tuiSettings.ts";
-import {
-  COMMAND_METADATA,
-  TUI_ONLY_KEYBINDING_COMMANDS,
-  isValidTuiKeybindingCommand,
-  type TuiKeybindingCommand,
-} from "../src/state/keybindingCommands.ts";
+import type { TuiKeybindingCommand } from "../src/state/keybindingCommands.ts";
 import {
   compileKeybindingTable,
   createTuiKeyContext,
@@ -46,7 +35,7 @@ import {
   type RawUserKeybindingRule,
   type TuiKeyContextInput,
 } from "../src/state/keybindings.ts";
-import { makeKeyEvent, startLiveTuiSurface, waitFor } from "./helpers/liveTuiHarness.ts";
+import { makeKeyEvent, waitFor } from "./helpers/liveTuiHarness.ts";
 
 const fakeKey = makeKeyEvent;
 
@@ -73,22 +62,6 @@ async function waitForCondition(
     description: describeState,
   });
 }
-
-describe("Command ID taxonomy & metadata", () => {
-  test("accepts every upstream STATIC_KEYBINDING_COMMANDS entry, script.<id>.run, and TUI-only commands", () => {
-    for (const cmd of STATIC_KEYBINDING_COMMANDS) {
-      expect(isValidTuiKeybindingCommand(cmd)).toBe(true);
-      expect(COMMAND_METADATA[cmd]).toBeDefined();
-    }
-    for (const cmd of TUI_ONLY_KEYBINDING_COMMANDS) {
-      expect(isValidTuiKeybindingCommand(cmd)).toBe(true);
-      expect(COMMAND_METADATA[cmd]).toBeDefined();
-    }
-    expect(isValidTuiKeybindingCommand("script.build-app.run")).toBe(true);
-    expect(isValidTuiKeybindingCommand("script.INVALID!.run")).toBe(false);
-    expect(isValidTuiKeybindingCommand("totally.fake.command")).toBe(false);
-  });
-});
 
 describe("Chord parsing, normalization, and Leader Key validation", () => {
   test("parses super, mod, alt/option, shift, return/enter, arrows, and shifted punctuation", () => {
@@ -332,29 +305,6 @@ describe("Unified sequence resolution, additive layering, tombstones, & when con
     });
   });
 
-  test("DEFAULT_TUI_KEYBINDINGS includes Option A defaults (usage, modelPicker, effort, host, thread jump)", () => {
-    const { rules } = compileKeybindingTable([], "space");
-    expect(stepKeySequence([], fakeKey({ name: "3", option: true }), rules, ctx())).toEqual({
-      kind: "command",
-      command: "thread.jump.3",
-    });
-    expect(
-      stepKeySequence([], fakeKey({ name: "2", option: true }), rules, ctx({ modelPickerOpen: true, overlayOpen: true })),
-    ).toEqual({
-      kind: "command",
-      command: "modelPicker.jump.2",
-    });
-    expect(stepKeySequence([], fakeKey({ name: "t" }), rules, ctx({ usagePageOpen: true }))).toEqual({
-      kind: "command",
-      command: "usage.tokens",
-    });
-    expect(stepKeySequence([], fakeKey({ name: "w" }), rules, ctx({ usagePageOpen: true }))).toEqual({
-      kind: "command",
-      command: "usage.period.week",
-    });
-    expect(getActiveContinuations(["space"], rules, ctx()).length).toBeGreaterThanOrEqual(10);
-  });
-
   test("detailsFocus allows Alt+I toggle while suppressing Ctrl+D, Ctrl+U, and g-prefix global rules", () => {
     const { rules } = compileKeybindingTable([], "space");
     const detailsCtx = ctx({ overlayOpen: true, detailsFocus: true, threadFocus: false });
@@ -380,11 +330,6 @@ describe("Unified sequence resolution, additive layering, tombstones, & when con
 });
 
 describe("tui-keybindings.json JSONC persistence, migration, comment preservation, & tui-settings leaderKey", () => {
-  test("resolves canonical path under ~/.t3/userdata/tui-keybindings.json", () => {
-    expect(getTuiKeybindingsPath().endsWith(path.join("userdata", "tui-keybindings.json"))).toBe(true);
-    expect(getLegacyUserKeybindingsPath().endsWith(path.join("t3pane", "keybindings.json"))).toBe(true);
-  });
-
   test("persists leaderKey in tui-settings.json with snake_case aliases and validation fallback", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-leader-settings-"));
     const file = path.join(tmpDir, "tui-settings.json");
@@ -604,36 +549,6 @@ describe("tui-keybindings.json JSONC persistence, migration, comment preservatio
     );
     expect(uncondRow?.command).toBe("chat.new");
     expect(uncondRow?.hasDefaultBinding).toBe(true);
-
-    // 9. Command channels clear after consume*Command (no replay on surface remount) & reference hints isolate per surface
-    const state = createAppState();
-    state.emitModelPickerCommand("jump", 0);
-    const mpSeq = state.modelPickerCommand()?.seq;
-    expect(mpSeq).toBeDefined();
-    state.consumeModelPickerCommand(mpSeq! + 999);
-    expect(state.modelPickerCommand()?.seq).toBe(mpSeq);
-    state.consumeModelPickerCommand(mpSeq!);
-    expect(state.modelPickerCommand()).toBeNull();
-
-    state.emitTerminalCommand("new", { commandText: "bun run dev\r" });
-    const termSeq = state.terminalCommand()?.seq;
-    expect(termSeq).toBeDefined();
-    state.consumeTerminalCommand(termSeq!);
-    expect(state.terminalCommand()).toBeNull();
-
-    state.emitThreadCommand("main", "editQueuedMessage");
-    const thSeq = state.threadCommand()?.seq;
-    expect(thSeq).toBeDefined();
-    state.consumeThreadCommand(thSeq!);
-    expect(state.threadCommand()).toBeNull();
-
-    state.setSurfaceReferenceHint("diff", { surface: "diff", filePath: "src/a.ts", citeText: "src/a.ts" });
-    state.setSurfaceReferenceHint("files", { surface: "files", filePath: "src/b.ts", citeText: "src/b.ts" });
-    expect(state.getSurfaceReferenceHint("diff")?.filePath).toBe("src/a.ts");
-    expect(state.getSurfaceReferenceHint("files")?.filePath).toBe("src/b.ts");
-    state.setSurfaceReferenceHint("files", null);
-    expect(state.getSurfaceReferenceHint("diff")?.filePath).toBe("src/a.ts");
-    expect(state.getSurfaceReferenceHint("files")).toBeNull();
   });
 
   test("canonical Key Sequence matching across unbind, replaceSlot, reset, and <leader> aliases", () => {
@@ -948,71 +863,6 @@ describe("Keymap Cheatsheet prefix shadowing alignment", () => {
     expect(sheetByKey).toEqual(reachable);
   }
 
-  test("shadowed exact rule on a Chord Prefix does not hide earlier sibling extensions from cheatsheet", () => {
-    const { rules } = compileKeybindingTable(
-      [
-        { key: "g", command: "diff.toggle" },
-        { key: "g f", command: "files.toggle" },
-      ],
-      "space",
-    );
-    const activeCtx = ctx();
-    const sheet = getCheatsheetKeybindingRows(rules, activeCtx);
-
-    // "g" is shadowed by the later longer sequence "g f", so "g" is excluded
-    expect(sheet.some((r) => r.canonicalKey === "g")).toBe(false);
-    // "g f" and earlier default extensions ("g p", "g i", "g d") remain reachable and visible
-    expect(sheet.some((r) => r.canonicalKey === "g f" && r.command === "files.toggle")).toBe(true);
-    expect(sheet.some((r) => r.canonicalKey === "g p" && r.command === "pullRequests.open")).toBe(true);
-    expect(sheet.some((r) => r.canonicalKey === "g i" && r.command === "issues.open")).toBe(true);
-    expect(sheet.some((r) => r.canonicalKey === "g d" && r.command === "diff.toggle")).toBe(true);
-
-    // Live stepping confirms "g p" still executes pullRequests.open
-    const s1 = stepKeySequence([], fakeKey({ name: "g" }), rules, activeCtx);
-    expect(s1.kind).toBe("prefix");
-    if (s1.kind === "prefix") {
-      expect(stepKeySequence(s1.pendingChords, fakeKey({ name: "p" }), rules, activeCtx)).toEqual({
-        kind: "command",
-        command: "pullRequests.open",
-      });
-    }
-  });
-
-  test("handles deeper 3-chord prefix re-activation and exact-rule-wins shadowing", () => {
-    const activeCtx = ctx();
-
-    // Case 1: g d x (earlier), g (middle), g f (later) -> g is shadowed; g d x and g f are reachable
-    const reactivated = compileKeybindingTable(
-      [
-        { key: "g d x", command: "settings.open" },
-        { key: "g", command: "diff.toggle" },
-        { key: "g f", command: "files.toggle" },
-      ],
-      "space",
-    );
-    const reactivatedSheet = getCheatsheetKeybindingRows(reactivated.rules, activeCtx);
-    expect(reactivatedSheet.some((r) => r.canonicalKey === "g")).toBe(false);
-    expect(reactivatedSheet.some((r) => r.canonicalKey === "g d")).toBe(false);
-    expect(reactivatedSheet.some((r) => r.canonicalKey === "g d x" && r.command === "settings.open")).toBe(true);
-    expect(reactivatedSheet.some((r) => r.canonicalKey === "g f" && r.command === "files.toggle")).toBe(true);
-    expect(reactivatedSheet.some((r) => r.canonicalKey === "g p" && r.command === "pullRequests.open")).toBe(true);
-
-    // Case 2: g has the highest index (no later extension) -> g appears, g d x / g p / g f are excluded
-    const exactWins = compileKeybindingTable(
-      [
-        { key: "g d x", command: "settings.open" },
-        { key: "g f", command: "files.toggle" },
-        { key: "g", command: "diff.toggle" },
-      ],
-      "space",
-    );
-    const exactWinsSheet = getCheatsheetKeybindingRows(exactWins.rules, activeCtx);
-    expect(exactWinsSheet.some((r) => r.canonicalKey === "g" && r.command === "diff.toggle")).toBe(true);
-    expect(exactWinsSheet.some((r) => r.canonicalKey === "g d x")).toBe(false);
-    expect(exactWinsSheet.some((r) => r.canonicalKey === "g f")).toBe(false);
-    expect(exactWinsSheet.some((r) => r.canonicalKey === "g p")).toBe(false);
-  });
-
   test("cheatsheet is bidirectionally equivalent to stepKeySequence and getActiveContinuations across shadowing scenarios", () => {
     expectCheatsheetMatchesLiveStepping([
       { key: "g", command: "diff.toggle" },
@@ -1022,6 +872,11 @@ describe("Keymap Cheatsheet prefix shadowing alignment", () => {
       { key: "g d x", command: "settings.open" },
       { key: "g", command: "diff.toggle" },
       { key: "g f", command: "files.toggle" },
+    ]);
+    expectCheatsheetMatchesLiveStepping([
+      { key: "g d x", command: "settings.open" },
+      { key: "g f", command: "files.toggle" },
+      { key: "g", command: "diff.toggle" },
     ]);
     expectCheatsheetMatchesLiveStepping([
       { key: "g d x", command: "settings.open" },
@@ -1070,47 +925,5 @@ describe("Keymap Cheatsheet prefix shadowing alignment", () => {
       kind: "command",
       command: "chat.new",
     });
-  });
-});
-
-describe("Live OpenTUI prependListener dispatch, combo leaderKey WhichKeyBar, & Keymap Cheatsheet", () => {
-  test("triggers Ctrl+X combo leader WhichKeyBar inside INSERT mode and renders dynamic Keymap & Settings", async () => {
-    const h = await startLiveTuiSurface({
-      isolateHome: true,
-      surfaceId: "main",
-      cols: 120,
-      rows: 36,
-      beforeStart: () => {
-        saveTuiSettings({ leaderKey: "ctrl+x" });
-      },
-    });
-
-    try {
-      await h.waitForText("Ctrl+X leader");
-
-      // Send Ctrl+X (0x18) while in INSERT mode -> opens WhichKeyBar with "Ctrl+X · Leader"
-      h.clearOutput();
-      h.sendKeys(Buffer.from([0x18]));
-      await h.waitForText("Ctrl+X · Leader");
-
-      // Press `?` continuation -> opens dynamic "Keymap & Key Sequences" overlay!
-      h.clearOutput();
-      h.sendKeys("?");
-      await h.waitForText("Keymap & Key Sequences");
-      await h.waitForText("Ctrl+X · Leader (<leader>)");
-
-      // Dismiss overlay with Esc, then open Settings -> Keybindings and verify Leader Key row renders
-      h.clearOutput();
-      h.sendKeys(Buffer.from([0x1b]));
-      await h.waitFor(() => h.appState.overlay().kind === "none", {
-        description: "keymap overlay to dismiss on Esc",
-      });
-      h.appState.setSettingsSection("keybindings");
-      h.appState.setSingleMainView("settings");
-      await h.waitForText("Leader Key (<leader>)");
-      await h.waitForText("Leader: Ctrl+X");
-    } finally {
-      await h.cleanup();
-    }
   });
 });

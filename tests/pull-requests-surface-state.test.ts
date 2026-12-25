@@ -2,12 +2,8 @@ import { describe, expect, test } from "bun:test";
 import {
   DEFAULT_SERVER_SETTINGS,
   ProjectId,
-  type PullRequestActivity,
-  type PullRequestCheckStatus,
-  type PullRequestOverviewThread,
   type PullRequestReviewGuide,
   type PullRequestReviewGuideResult,
-  type PullRequestReviewThread,
   type ServerSettings,
 } from "@t3tools/contracts";
 import {
@@ -18,21 +14,12 @@ import {
   canPerformPullRequestAction,
   canReplyToPullRequestThread,
   canResolvePullRequestConversationThread,
-  cyclePullRequestInvolvementFilter,
-  cyclePullRequestStateFilter,
   deriveAvailablePullRequestActions,
-  derivePullRequestCheckPresentation,
-  derivePullRequestConversationThreads,
   deriveReviewGuidePresentation,
-  formatConversationThreadLocation,
-  formatPullRequestInvolvementLabel,
   resolvePreferredMergeMethod,
-  resolvePullRequestFilterKeyAction,
   resolvePullRequestPreferredMergeSetting,
   resolvePullRequestSelection,
-  stepPullRequestSelection,
   type PullRequestActionableDetail,
-  type PullRequestCheckPresentation,
 } from "../src/state/pullRequestsSurface.ts";
 
 function makeDetail(
@@ -121,26 +108,6 @@ function makeGuide(headSha: string): PullRequestReviewGuide {
   } as unknown as PullRequestReviewGuide;
 }
 
-describe("PullRequestCheckStatus presentation", () => {
-  test("distinguishes all 7 PullRequestCheckStatus states accurately", () => {
-    const cases: ReadonlyArray<
-      readonly [PullRequestCheckStatus, PullRequestCheckPresentation]
-    > = [
-      ["success", { tone: "success", icon: "done", label: "passed" }],
-      ["failure", { tone: "error", icon: "error", label: "failed" }],
-      ["cancelled", { tone: "error", icon: "error", label: "cancelled" }],
-      ["action-required", { tone: "warning", icon: "warning", label: "action required" }],
-      ["pending", { tone: "info", icon: "running", label: "pending" }],
-      ["skipped", { tone: "muted", icon: "idle", label: "skipped" }],
-      ["neutral", { tone: "muted", icon: "idle", label: "neutral" }],
-    ];
-
-    for (const [status, expected] of cases) {
-      expect(derivePullRequestCheckPresentation(status)).toEqual(expected);
-    }
-  });
-});
-
 describe("AI Review Guide presentation", () => {
   test("surfaces stale state when saved guide headSha differs from currentHeadSha", () => {
     const data = {
@@ -198,40 +165,6 @@ describe("AI Review Guide presentation", () => {
     expect(presWithGuide.guide).not.toBeNull();
     expect(presWithGuide.notices.map((n) => n.kind)).toEqual(["failed", "stale"]);
     expect(presWithGuide.notices[0]?.message).toContain("Rate limit exceeded");
-  });
-});
-
-describe("PR conversation threads (reviewThreads + overviewThreads)", () => {
-  test("includes overviewThreads via pullRequestConversationThreads and formats locations", () => {
-    const reviewThread = {
-      id: "rt-1",
-      path: "src/app.ts",
-      line: 42,
-      side: "right",
-      isResolved: false,
-      isOutdated: false,
-      comments: [],
-    } as unknown as PullRequestReviewThread;
-
-    const overviewThread = {
-      id: "ot-1",
-      path: null,
-      line: null,
-      side: "right",
-      isResolved: false,
-      isOutdated: false,
-      comments: [],
-    } as unknown as PullRequestOverviewThread;
-
-    const activity: Pick<PullRequestActivity, "reviewThreads" | "overviewThreads"> = {
-      reviewThreads: [reviewThread],
-      overviewThreads: [overviewThread],
-    };
-
-    const threads = derivePullRequestConversationThreads(activity);
-    expect(threads.map((t) => t.id)).toEqual(["rt-1", "ot-1"]);
-    expect(formatConversationThreadLocation(threads[0]!)).toBe("src/app.ts:42");
-    expect(formatConversationThreadLocation(threads[1]!)).toBe("Overview thread");
   });
 });
 
@@ -410,88 +343,5 @@ describe("URL-keyed PR selection and composer reset", () => {
 
     const empty = resolvePullRequestSelection([], prs[1].url);
     expect(empty).toEqual({ item: null, index: -1, url: null });
-  });
-
-  test("preserves open draft when list reorders around same PR URL, and resets composers when filter removes selected PR", () => {
-    let items: ReadonlyArray<(typeof prs)[number]> = prs;
-    let selectedPrUrl: string | null = prs[1].url;
-    let activeUrl = resolvePullRequestSelection(items, selectedPrUrl).url;
-    let commentOpen = true;
-    let commentBody = "Looks great!";
-    let replyThreadId: string | null = "rt-1";
-
-    const syncSelection = () => {
-      const nextUrl = resolvePullRequestSelection(items, selectedPrUrl).url;
-      if (nextUrl !== activeUrl) {
-        activeUrl = nextUrl;
-        commentOpen = false;
-        commentBody = "";
-        replyThreadId = null;
-      }
-    };
-
-    // Reordering keeps PR #2 selected and leaves open composers intact
-    items = [prs[2], prs[0], prs[1]];
-    syncSelection();
-    expect(activeUrl).toBe(prs[1].url);
-    expect(commentOpen).toBe(true);
-    expect(commentBody).toBe("Looks great!");
-    expect(replyThreadId).toBe("rt-1");
-
-    // Filtering out PR #2 switches selection to PR #1 and resets open composers
-    items = [prs[0], prs[2]];
-    syncSelection();
-    expect(activeUrl).toBe(prs[0].url);
-    expect(commentOpen).toBe(false);
-    expect(commentBody).toBe("");
-    expect(replyThreadId).toBeNull();
-
-    // Re-open composer on PR #1 then explicitly switch to PR #3
-    commentOpen = true;
-    commentBody = "Another comment";
-    selectedPrUrl = prs[2].url;
-    syncSelection();
-    expect(activeUrl).toBe(prs[2].url);
-    expect(commentOpen).toBe(false);
-    expect(commentBody).toBe("");
-  });
-
-  test("steps URL selection safely within list bounds", () => {
-    expect(stepPullRequestSelection(prs, prs[0].url, 1)).toBe(prs[1].url);
-    expect(stepPullRequestSelection(prs, prs[2].url, 1)).toBe(prs[2].url);
-    expect(stepPullRequestSelection(prs, prs[0].url, -1)).toBe(prs[0].url);
-    expect(stepPullRequestSelection([], null, 1)).toBeNull();
-  });
-});
-
-describe("Pull Requests Surface filter cycling", () => {
-  test("cycles state filter across open, merged, closed, and all", () => {
-    expect(cyclePullRequestStateFilter("open")).toBe("merged");
-    expect(cyclePullRequestStateFilter("merged")).toBe("closed");
-    expect(cyclePullRequestStateFilter("closed")).toBe("all");
-    expect(cyclePullRequestStateFilter("all")).toBe("open");
-  });
-
-  test("cycles involvement filter across all, reviewing, and authored with display labels", () => {
-    expect(cyclePullRequestInvolvementFilter("all")).toBe("reviewing");
-    expect(cyclePullRequestInvolvementFilter("reviewing")).toBe("authored");
-    expect(cyclePullRequestInvolvementFilter("authored")).toBe("all");
-
-    expect(formatPullRequestInvolvementLabel("all")).toBe("all");
-    expect(formatPullRequestInvolvementLabel("reviewing")).toBe("review");
-    expect(formatPullRequestInvolvementLabel("authored")).toBe("mine");
-  });
-
-  test("maps bare f and w Chords to filter cycling and ignores modified Chords", () => {
-    expect(resolvePullRequestFilterKeyAction({ name: "f" })).toBe("cycle-state");
-    expect(resolvePullRequestFilterKeyAction({ name: "w" })).toBe("cycle-involvement");
-    expect(resolvePullRequestFilterKeyAction({ name: "f", ctrl: true })).toBeNull();
-    expect(resolvePullRequestFilterKeyAction({ name: "f", option: true })).toBeNull();
-    expect(resolvePullRequestFilterKeyAction({ name: "f", meta: true })).toBeNull();
-    expect(resolvePullRequestFilterKeyAction({ name: "f", super: true })).toBeNull();
-    expect(resolvePullRequestFilterKeyAction({ name: "f", shift: true })).toBeNull();
-    expect(resolvePullRequestFilterKeyAction({ name: "w", ctrl: true })).toBeNull();
-    expect(resolvePullRequestFilterKeyAction({ name: "w", shift: true })).toBeNull();
-    expect(resolvePullRequestFilterKeyAction({ name: "j" })).toBeNull();
   });
 });

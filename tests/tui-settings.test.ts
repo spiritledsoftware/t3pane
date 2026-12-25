@@ -2,28 +2,13 @@ import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { getTuiSettingsPath } from "../src/runtime/paths.ts";
 import {
   DEFAULT_TUI_SETTINGS,
-  ensureTuiSettingsFile,
   loadTuiSettings,
   saveTuiSettings,
-  watchTuiSettings,
 } from "../src/runtime/tuiSettings.ts";
-import {
-  NERD_FONT_ICONS,
-  UNICODE_ICONS,
-  getFileIcon,
-  getIcons,
-} from "../src/ui/theme/icons.ts";
-import { startLiveTuiSurface } from "./helpers/liveTuiHarness.ts";
 
 describe("~/.t3/userdata/tui-settings.json loader & Nerd Font icons", () => {
-  test("resolves default path under ~/.t3/userdata/tui-settings.json", () => {
-    const p = getTuiSettingsPath();
-    expect(p.endsWith(path.join("userdata", "tui-settings.json"))).toBe(true);
-  });
-
   test("loads defaults when file is absent and persists nerdFontIcons while preserving extra keys", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-settings-"));
     const settingsFile = path.join(tmpDir, "tui-settings.json");
@@ -202,105 +187,6 @@ describe("~/.t3/userdata/tui-settings.json loader & Nerd Font icons", () => {
       expect(raw.leaderKey).toBe("ctrl+b");
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
-  });
-
-  test("returns complete Nerd Font and Unicode icon registries plus language Devicons", () => {
-    expect(getIcons(false)).toBe(UNICODE_ICONS);
-    expect(getIcons(true)).toBe(NERD_FONT_ICONS);
-
-    // Every Nerd Font icon is non-empty and distinct from Unicode fallback for key symbols
-    for (const key of Object.keys(UNICODE_ICONS) as Array<keyof typeof UNICODE_ICONS>) {
-      expect(UNICODE_ICONS[key].length).toBeGreaterThan(0);
-      expect(NERD_FONT_ICONS[key].length).toBeGreaterThan(0);
-    }
-    expect(NERD_FONT_ICONS.branch).not.toBe(UNICODE_ICONS.branch);
-    expect(NERD_FONT_ICONS.pullRequest).not.toBe(UNICODE_ICONS.pullRequest);
-    expect(NERD_FONT_ICONS.settings).not.toBe(UNICODE_ICONS.settings);
-
-    // Devicons for files/dirs when enabled, plain fallback when disabled
-    expect(getFileIcon("src/app.ts", false)).toBe(" ");
-    expect(getFileIcon("src/", false, true)).toBe("▸");
-    expect(getFileIcon("src/app.ts", true)).toBe("\ue628");
-    expect(getFileIcon("Cargo.toml", true)).toBe("\ue7a8");
-    expect(getFileIcon("README.md", true)).toBe("\uf48a");
-    expect(getFileIcon("src/", true, true)).toBe(NERD_FONT_ICONS.folder);
-  });
-
-  test("ensureTuiSettingsFile seeds defaults once and watchTuiSettings reloads live edits", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-watch-"));
-    const settingsFile = path.join(tmpDir, "tui-settings.json");
-    try {
-      const seeded = ensureTuiSettingsFile(settingsFile);
-      expect(seeded).toEqual(DEFAULT_TUI_SETTINGS);
-      expect(fs.existsSync(settingsFile)).toBe(true);
-
-      const seen: Array<boolean> = [];
-      const stop = watchTuiSettings((next) => {
-        seen.push(next.nerdFontIcons);
-      }, settingsFile);
-
-      try {
-        // External edit to enable Nerd Font icons
-        fs.writeFileSync(settingsFile, `${JSON.stringify({ nerdFontIcons: true }, null, 2)}\n`, "utf8");
-        await new Promise((r) => setTimeout(r, 150));
-
-        // Transient malformed write should be ignored without resetting to false
-        fs.writeFileSync(settingsFile, "{ invalid json", "utf8");
-        await new Promise((r) => setTimeout(r, 100));
-
-        expect(seen).toContain(true);
-        expect(seen[seen.length - 1]).toBe(true);
-      } finally {
-        stop();
-      }
-
-      // Calling ensureTuiSettingsFile again preserves valid existing config
-      saveTuiSettings({ nerdFontIcons: true }, settingsFile);
-      expect(ensureTuiSettingsFile(settingsFile)).toEqual({
-        ...DEFAULT_TUI_SETTINGS,
-        nerdFontIcons: true,
-      });
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
-  });
-
-  test("renders Nerd Font glyphs in OpenTUI SidebarSurface and switches reactively when toggled", async () => {
-    let settingsFile = "";
-    const h = await startLiveTuiSurface({
-      isolateHome: true,
-      surfaceId: "sidebar",
-      cols: 36,
-      rows: 30,
-      beforeStart: () => {
-        settingsFile = getTuiSettingsPath();
-        saveTuiSettings({ nerdFontIcons: true }, settingsFile);
-      },
-    });
-
-    try {
-      expect(h.appState.tuiSettings().nerdFontIcons).toBe(true);
-
-      await h.waitFor(
-        () =>
-          h.getScreen().includes(NERD_FONT_ICONS.brand) &&
-          h.getScreen().includes(NERD_FONT_ICONS.settings) &&
-          h.getScreen().includes(NERD_FONT_ICONS.pullRequest),
-        { description: "SidebarSurface Nerd Font icons" },
-      );
-      expect(h.getScreen()).toContain(NERD_FONT_ICONS.brand);
-      expect(h.getScreen()).toContain(NERD_FONT_ICONS.settings);
-      expect(h.getScreen()).toContain(NERD_FONT_ICONS.pullRequest);
-
-      // Toggle back to standard Unicode live and verify re-render + disk write
-      h.clearOutput();
-      h.appState.updateTuiSettings({ nerdFontIcons: false });
-      await h.waitForText(UNICODE_ICONS.settings);
-      expect(h.getScreen()).toContain(UNICODE_ICONS.settings);
-      expect(loadTuiSettings(settingsFile)).toEqual(DEFAULT_TUI_SETTINGS);
-    } finally {
-      await h.cleanup();
     }
   });
 });

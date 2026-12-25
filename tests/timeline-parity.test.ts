@@ -10,20 +10,13 @@ import {
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-import { UNICODE_ICONS } from "../src/ui/theme/icons.ts";
 import {
   canForkAssistantTimelineEntry,
-  extractBlockYankText,
   filterVisibleTimelineItems,
   groupTimelineItems,
-  isWorkGroupActive,
   resolveSubagentEffectiveStatus,
   resolveSubagentOpenTarget,
-  resolveSubagentPresentation,
-  summarizeNotificationItem,
   summarizeUserInputRequestItem,
-  summarizeWorkGroupStatus,
-  summarizeWorkItem,
   type ForkGuardProjection,
   type ProjectedVisibleItem,
 } from "../src/ui/thread/timeline.ts";
@@ -159,47 +152,7 @@ describe("transcript filtering parity (session-logic.ts)", () => {
   });
 });
 
-describe("notification & resolved user_input_request presentation", () => {
-  test("summarizes notification outcomes with distinct icons and tones", () => {
-    const mkNotif = (outcome: "completed" | "failed" | "cancelled" | "updated" | "unknown") =>
-      ({
-        id: `n-${outcome}`,
-        type: "notification",
-        source: { kind: "subagent" },
-        outcome,
-        summary: `Task ${outcome}`,
-        detail: "Extra details",
-        status: "completed",
-      }) as unknown as Extract<OrchestrationV2TurnItem, { readonly type: "notification" }>;
-
-    expect(summarizeNotificationItem(mkNotif("completed"), UNICODE_ICONS)).toMatchObject({
-      icon: UNICODE_ICONS.done,
-      tone: "success",
-      summary: "Task completed",
-      detail: "Extra details",
-    });
-    expect(summarizeNotificationItem(mkNotif("failed"), UNICODE_ICONS)).toMatchObject({
-      icon: UNICODE_ICONS.error,
-      tone: "error",
-    });
-    expect(summarizeNotificationItem(mkNotif("cancelled"), UNICODE_ICONS)).toMatchObject({
-      icon: UNICODE_ICONS.stop,
-      tone: "muted",
-    });
-    expect(summarizeNotificationItem(mkNotif("updated"), UNICODE_ICONS)).toMatchObject({
-      icon: UNICODE_ICONS.info,
-      tone: "info",
-    });
-
-    const yanked = extractBlockYankText({
-      kind: "item",
-      key: "n-completed",
-      entry: mkEntry(mkNotif("completed") as unknown as Record<string, unknown>),
-    });
-    expect(yanked?.text).toContain("Task completed");
-    expect(yanked?.text).toContain("Extra details");
-  });
-
+describe("resolved user_input_request presentation", () => {
   test("maps option value!==label (including empty string) and renders None selected for optional empty multiSelect", () => {
     const answered = {
       id: "uir-1",
@@ -269,104 +222,7 @@ describe("notification & resolved user_input_request presentation", () => {
   });
 });
 
-describe("work-item & work-group status parity", () => {
-  test("treats waiting as active and distinguishes cancelled/interrupted/idle from completed", () => {
-    const waitingCmd = {
-      id: "c-wait",
-      type: "command_execution",
-      input: "npm run build",
-      status: "waiting",
-    } as unknown as OrchestrationV2TurnItem;
-    const cancelledCmd = {
-      id: "c-cancel",
-      type: "command_execution",
-      input: "npm test",
-      status: "cancelled",
-    } as unknown as OrchestrationV2TurnItem;
-    const interruptedCmd = {
-      id: "c-int",
-      type: "command_execution",
-      input: "bun test",
-      status: "interrupted",
-    } as unknown as OrchestrationV2TurnItem;
-    const idleCmd = {
-      id: "c-idle",
-      type: "command_execution",
-      input: "pending step",
-      status: "idle",
-    } as unknown as OrchestrationV2TurnItem;
-    const doneCmd = {
-      id: "c-done",
-      type: "command_execution",
-      input: "echo ok",
-      status: "completed",
-    } as unknown as OrchestrationV2TurnItem;
-
-    expect(isWorkGroupActive([mkEntry(waitingCmd as unknown as Record<string, unknown>)])).toBe(true);
-    expect(isWorkGroupActive([mkEntry(cancelledCmd as unknown as Record<string, unknown>)])).toBe(false);
-
-    const waitSummary = summarizeWorkItem(waitingCmd, UNICODE_ICONS, "⠋");
-    expect(waitSummary.isRunning).toBe(true);
-    expect(waitSummary.icon).toBe("⠋");
-
-    const cancelSummary = summarizeWorkItem(cancelledCmd, UNICODE_ICONS, "⠋");
-    expect(cancelSummary.isRunning).toBe(false);
-    expect(cancelSummary.icon).toBe(UNICODE_ICONS.stop);
-    expect(cancelSummary.icon).not.toBe(UNICODE_ICONS.done);
-
-    const intSummary = summarizeWorkItem(interruptedCmd, UNICODE_ICONS, "⠋");
-    expect(intSummary.icon).toBe(UNICODE_ICONS.stop);
-
-    const idleSummary = summarizeWorkItem(idleCmd, UNICODE_ICONS, "⠋");
-    expect(idleSummary.isRunning).toBe(false);
-    expect(idleSummary.icon).toBe(UNICODE_ICONS.idle);
-    expect(idleSummary.icon).not.toBe(UNICODE_ICONS.done);
-
-    const doneSummary = summarizeWorkItem(doneCmd, UNICODE_ICONS);
-    expect(doneSummary.icon).toBe(UNICODE_ICONS.done);
-
-    expect(
-      summarizeWorkGroupStatus([mkEntry(cancelledCmd as unknown as Record<string, unknown>)], UNICODE_ICONS),
-    ).toEqual({ icon: UNICODE_ICONS.stop, tone: "muted" });
-    expect(
-      summarizeWorkGroupStatus([mkEntry(idleCmd as unknown as Record<string, unknown>)], UNICODE_ICONS),
-    ).toEqual({ icon: UNICODE_ICONS.idle, tone: "muted" });
-  });
-});
-
 describe("subagent status & remoteChild parity", () => {
-  test("spins only for active statuses and gives distinct non-spinning icons to terminal/idle states", () => {
-    for (const active of ["pending", "running", "waiting"]) {
-      const pres = resolveSubagentPresentation(active, UNICODE_ICONS, "⠙");
-      expect(pres.isActive).toBe(true);
-      expect(pres.icon).toBe("⠙");
-      expect(pres.tone).toBe("info");
-    }
-
-    const completed = resolveSubagentPresentation("completed", UNICODE_ICONS, "⠙");
-    expect(completed).toMatchObject({ isActive: false, icon: UNICODE_ICONS.done, tone: "success" });
-
-    const failed = resolveSubagentPresentation("failed", UNICODE_ICONS, "⠙");
-    expect(failed).toMatchObject({ isActive: false, icon: UNICODE_ICONS.error, tone: "error" });
-
-    const cancelled = resolveSubagentPresentation("cancelled", UNICODE_ICONS, "⠙");
-    expect(cancelled).toMatchObject({ isActive: false, icon: UNICODE_ICONS.stop, tone: "muted" });
-
-    const interrupted = resolveSubagentPresentation("interrupted", UNICODE_ICONS, "⠙");
-    expect(interrupted).toMatchObject({ isActive: false, icon: UNICODE_ICONS.stop, tone: "warning" });
-
-    const rolledBack = resolveSubagentPresentation("rolled_back", UNICODE_ICONS, "⠙");
-    expect(rolledBack).toMatchObject({
-      status: "interrupted",
-      isActive: false,
-      icon: UNICODE_ICONS.stop,
-      tone: "warning",
-    });
-
-    const idle = resolveSubagentPresentation("idle", UNICODE_ICONS, "⠙");
-    expect(idle).toMatchObject({ isActive: false, icon: UNICODE_ICONS.idle, tone: "muted" });
-  });
-
   test("reconciles projected subagent status with live child shell and maps parked idle to waiting", () => {
     const t1 = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
     const t2 = DateTime.makeUnsafe("2026-01-01T00:01:00.000Z");

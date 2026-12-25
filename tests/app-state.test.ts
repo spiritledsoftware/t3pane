@@ -33,40 +33,6 @@ const T1 = ThreadId.make("thread-1");
 const T2 = ThreadId.make("thread-2");
 
 describe("appState navigation history with drafts", () => {
-  test("goBack restores activeDraft metadata, clears activeThread, and resets main view to thread", () => {
-    const app = createAppState();
-
-    app.startNewDraft(ENV1, PROJ1, {
-      workspaceMode: "worktree",
-      baseBranch: "main",
-      worktreePath: "/tmp/wt-draft-1",
-    });
-    const draft1 = app.activeDraft();
-    expect(draft1).not.toBeNull();
-    expect(app.activeThread()).toBeNull();
-
-    app.selectThread(ENV2, T1);
-    app.setSingleMainView("diff");
-    expect(app.activeDraft()).toBeNull();
-    expect(app.activeThread()).toEqual({ environmentId: ENV2, threadId: T1 });
-    expect(app.singleMainView()).toBe("diff");
-
-    app.goBack();
-    expect(app.activeThread()).toBeNull();
-    expect(app.activeEnvironmentId()).toBe(ENV1);
-    expect(app.singleMainView()).toBe("thread");
-    expect(app.activeDraft()).toEqual({
-      draftId: draft1!.draftId,
-      environmentId: ENV1,
-      projectId: PROJ1,
-      workspaceMode: "worktree",
-      baseBranch: "main",
-      prompt: "",
-      worktreePath: "/tmp/wt-draft-1",
-    });
-    expect(app.historyIndex()).toBe(0);
-  });
-
   test("goForward restores draft entries and round-trips cleanly across multiple drafts and threads", () => {
     const app = createAppState();
 

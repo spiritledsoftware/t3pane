@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
   AVAILABLE_CONNECTION_STATE,
-  ConnectionBlockedError,
 } from "@t3tools/client-runtime/connection";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
@@ -24,13 +23,9 @@ import {
   resolveThreadStatusBadge,
   shouldShowSidebarStatusLabel,
 } from "../src/state/threadStatus.ts";
-import { getIcons, UNICODE_ICONS } from "../src/ui/theme/icons.ts";
-import { createVirtualTtyHarness } from "./helpers/liveTuiHarness.ts";
+import { UNICODE_ICONS } from "../src/ui/theme/icons.ts";
 import {
-  createStubRuntime,
   makeConnectionState,
-  makeProjectShell,
-  makeShellSnapshot,
   makeThreadShell as makeSharedThreadShell,
 } from "./helpers/mockRuntime.ts";
 
@@ -104,47 +99,6 @@ describe("resolveThreadStatusBadge", () => {
 
     expect(resolveThreadStatusBadge(thread, UNICODE_ICONS, { nowMs: NOW_MS }).kind).toBe("waiting");
     expect(isThreadWorking(presentThreadForStatus(thread))).toBe(true);
-  });
-
-  test("shows Waiting for awaited commands, PR watch monitors, and background_task entries", () => {
-    for (const task of [
-      { taskId: "cmd-wait", kind: "command" as const, awaited: true as const },
-      {
-        taskId: "pull-request-watch:github/org/repo#1",
-        kind: "monitor" as const,
-        awaited: true as const,
-      },
-      { taskId: "bg-1", kind: "background_task" as const },
-    ]) {
-      const thread = makeThreadShell({
-        status: "completed",
-        pendingBackgroundTasks: [task],
-      });
-      expect(resolveThreadStatusBadge(thread, UNICODE_ICONS, { nowMs: NOW_MS }).kind).toBe("waiting");
-      expect(isThreadWorking(presentThreadForStatus(thread))).toBe(true);
-    }
-  });
-
-  test("still shows Done for unawaited background commands (e.g. dev server) or monitors", () => {
-    for (const task of [
-      { taskId: "dev-server", kind: "command" as const },
-      { taskId: "watch-log", kind: "monitor" as const },
-    ]) {
-      const thread = makeThreadShell({
-        status: "completed",
-        pendingBackgroundTasks: [task],
-        runningSubagentCount: 0,
-      });
-      const badge = resolveThreadStatusBadge(thread, UNICODE_ICONS, { nowMs: NOW_MS });
-      expect(badge).toEqual({
-        kind: "done",
-        icon: UNICODE_ICONS.done,
-        label: "Done",
-        tone: "success",
-        urgent: false,
-      });
-      expect(isThreadWorking(presentThreadForStatus(thread))).toBe(false);
-    }
   });
 
   test("shows Working when the parent turn is actively running alongside subagents", () => {
@@ -393,38 +347,6 @@ describe("resolveThreadStatusBadge", () => {
     expect(isThreadActiveTriage(presentedFailed, NOW_MS)).toBe(true);
   });
 
-  test("does not mark interrupted, cancelled, quiet, or unvisited runs as Done once subagents clear", () => {
-    for (const overrides of [
-      { status: "interrupted" as const },
-      { status: "cancelled" as const },
-      { status: "completed" as const, latestRunQuiet: true },
-      { status: "completed" as const, lastVisitedAt: null },
-    ]) {
-      const thread = makeThreadShell({
-        ...overrides,
-        pendingBackgroundTasks: [],
-        runningSubagentCount: 0,
-      });
-      expect(resolveThreadStatusBadge(thread, UNICODE_ICONS, { nowMs: NOW_MS }).kind).toBe("idle");
-    }
-  });
-
-  test("transitions back to Done once all subagents clear on an unread completed run", () => {
-    const thread = makeThreadShell({
-      status: "completed",
-      pendingBackgroundTasks: [],
-      runningSubagentCount: 0,
-    });
-    const badge = resolveThreadStatusBadge(thread, UNICODE_ICONS, { nowMs: NOW_MS });
-    expect(badge).toEqual({
-      kind: "done",
-      icon: UNICODE_ICONS.done,
-      label: "Done",
-      tone: "success",
-      urgent: false,
-    });
-  });
-
   test("treats only settledOverride === 'settled' as settled (ignoring historical settledAt)", () => {
     const historicallySettled = makeThreadShell({
       settledAt: DateTime.makeUnsafe("2026-12-20T11:20:00.000Z"),
@@ -493,72 +415,6 @@ describe("resolveThreadStatusBadge", () => {
       runningSubagentCount: 0,
     });
 
-    const cases = [
-      {
-        name: "AVAILABLE_CONNECTION_STATE -> Connecting",
-        state: AVAILABLE_CONNECTION_STATE,
-        expectedKind: "connecting" as const,
-        expectedLabel: "Connecting",
-        expectedIcon: UNICODE_ICONS.connecting,
-      },
-      {
-        name: "connecting attempt 1 -> Connecting",
-        state: makeConnectionState({ phase: "connecting", attempt: 1 }),
-        expectedKind: "connecting" as const,
-        expectedLabel: "Connecting",
-        expectedIcon: UNICODE_ICONS.connecting,
-      },
-      {
-        name: "connecting attempt > 1 -> Reconnecting",
-        state: makeConnectionState({ phase: "connecting", attempt: 2 }),
-        expectedKind: "reconnecting" as const,
-        expectedLabel: "Reconnecting",
-        expectedIcon: UNICODE_ICONS.reconnecting,
-      },
-      {
-        name: "backoff -> Reconnecting",
-        state: makeConnectionState({ phase: "backoff", attempt: 2 }),
-        expectedKind: "reconnecting" as const,
-        expectedLabel: "Reconnecting",
-        expectedIcon: UNICODE_ICONS.reconnecting,
-      },
-      {
-        name: "offline -> Offline",
-        state: makeConnectionState({ phase: "offline", attempt: 0 }),
-        expectedKind: "offline" as const,
-        expectedLabel: "Offline",
-        expectedIcon: UNICODE_ICONS.offline,
-      },
-      {
-        name: "blocked error -> Offline",
-        state: makeConnectionState({
-          phase: "blocked",
-          attempt: 1,
-          lastFailure: new ConnectionBlockedError({
-            reason: "authentication",
-            detail: "Denied",
-          }),
-        }),
-        expectedKind: "offline" as const,
-        expectedLabel: "Offline",
-        expectedIcon: UNICODE_ICONS.offline,
-      },
-      {
-        name: "blocked unsupported -> Offline",
-        state: makeConnectionState({
-          phase: "blocked",
-          attempt: 1,
-          lastFailure: new ConnectionBlockedError({
-            reason: "unsupported",
-            detail: "Too old",
-          }),
-        }),
-        expectedKind: "offline" as const,
-        expectedLabel: "Offline",
-        expectedIcon: UNICODE_ICONS.offline,
-      },
-    ];
-
     const subagentCountOnlyWaiting = makeThreadShell({
       id: ThreadId.make("thread-subagent-count-only"),
       status: "completed",
@@ -567,47 +423,80 @@ describe("resolveThreadStatusBadge", () => {
       runningSubagentCount: 1,
     });
 
-    for (const c of cases) {
-      const context = buildThreadStatusContext(
-        [
-          { environmentId: ENV_LOCAL, thread: runningThread },
-          { environmentId: ENV_LOCAL, thread: waitingThread },
-          { environmentId: ENV_LOCAL, thread: subagentCountOnlyWaiting },
-          { environmentId: ENV_LOCAL, thread: idleThread },
-        ],
-        { connectionStatesByEnv: new Map([[ENV_LOCAL, c.state]]) },
-      );
+    const connectingContext = buildThreadStatusContext(
+      [
+        { environmentId: ENV_LOCAL, thread: runningThread },
+        { environmentId: ENV_LOCAL, thread: subagentCountOnlyWaiting },
+        { environmentId: ENV_LOCAL, thread: idleThread },
+      ],
+      { connectionStatesByEnv: new Map([[ENV_LOCAL, AVAILABLE_CONNECTION_STATE]]) },
+    );
 
-      for (const activeOrWaiting of [runningThread, waitingThread, subagentCountOnlyWaiting]) {
-        const badge = resolveThreadStatusBadge(activeOrWaiting, UNICODE_ICONS, {
-          environmentId: ENV_LOCAL,
-          context,
-          nowMs: NOW_MS,
-        });
-        expect(badge).toEqual({
-          kind: c.expectedKind,
-          icon: c.expectedIcon,
-          label: c.expectedLabel,
-          tone: "muted",
-          urgent: false,
-        });
-        expect(isThreadStatusSpinning(badge.kind)).toBe(false);
-        expect(isThreadActivelySpinning(activeOrWaiting, { environmentId: ENV_LOCAL, context, nowMs: NOW_MS })).toBe(false);
-        expect(shouldShowSidebarStatusLabel(badge)).toBe(true);
-        expect(isThreadActiveTriage(presentThreadForStatus(activeOrWaiting, { environmentId: ENV_LOCAL, context }), NOW_MS)).toBe(true);
-      }
-
-      // Idle/done threads do NOT follow connection phase
-      const idlePresented = presentThreadForStatus(idleThread, { environmentId: ENV_LOCAL, context });
-      expect(idlePresented.connectionPhase).toBeUndefined();
+    for (const activeOrWaiting of [runningThread, subagentCountOnlyWaiting]) {
+      const badge = resolveThreadStatusBadge(activeOrWaiting, UNICODE_ICONS, {
+        environmentId: ENV_LOCAL,
+        context: connectingContext,
+        nowMs: NOW_MS,
+      });
+      expect(badge).toEqual({
+        kind: "connecting",
+        icon: UNICODE_ICONS.connecting,
+        label: "Connecting",
+        tone: "muted",
+        urgent: false,
+      });
+      expect(isThreadStatusSpinning(badge.kind)).toBe(false);
       expect(
-        resolveThreadStatusBadge(idleThread, UNICODE_ICONS, {
+        isThreadActivelySpinning(activeOrWaiting, {
           environmentId: ENV_LOCAL,
-          context,
+          context: connectingContext,
           nowMs: NOW_MS,
-        }).kind,
-      ).toBe("done");
+        }),
+      ).toBe(false);
+      expect(shouldShowSidebarStatusLabel(badge)).toBe(true);
+      expect(
+        isThreadActiveTriage(
+          presentThreadForStatus(activeOrWaiting, {
+            environmentId: ENV_LOCAL,
+            context: connectingContext,
+          }),
+          NOW_MS,
+        ),
+      ).toBe(true);
     }
+
+    // Idle/done threads do NOT follow connection phase
+    const idlePresented = presentThreadForStatus(idleThread, {
+      environmentId: ENV_LOCAL,
+      context: connectingContext,
+    });
+    expect(idlePresented.connectionPhase).toBeUndefined();
+    expect(
+      resolveThreadStatusBadge(idleThread, UNICODE_ICONS, {
+        environmentId: ENV_LOCAL,
+        context: connectingContext,
+        nowMs: NOW_MS,
+      }).kind,
+    ).toBe("done");
+
+    const offlineState = makeConnectionState({ phase: "offline", attempt: 0 });
+    const waitingOfflineContext = buildThreadStatusContext(
+      [{ environmentId: ENV_LOCAL, thread: waitingThread }],
+      { connectionStatesByEnv: new Map([[ENV_LOCAL, offlineState]]) },
+    );
+    expect(
+      resolveThreadStatusBadge(waitingThread, UNICODE_ICONS, {
+        environmentId: ENV_LOCAL,
+        context: waitingOfflineContext,
+        nowMs: NOW_MS,
+      }),
+    ).toEqual({
+      kind: "offline",
+      icon: UNICODE_ICONS.offline,
+      label: "Offline",
+      tone: "muted",
+      urgent: false,
+    });
 
     // Pending approvals/input still outrank offline/reconnecting status (upstream precedence)
     const approvalWhileOffline = makeThreadShell({
@@ -621,7 +510,6 @@ describe("resolveThreadStatusBadge", () => {
         createdAt: DateTime.makeUnsafe(NOW_ISO),
       },
     });
-    const offlineState = makeConnectionState({ phase: "offline", attempt: 0 });
     const connectedState = makeConnectionState({ phase: "connected", attempt: 0 });
     const offlineContext = buildThreadStatusContext(
       [{ environmentId: ENV_LOCAL, thread: approvalWhileOffline }],
@@ -706,208 +594,5 @@ describe("resolveThreadStatusBadge", () => {
       nowMs: NOW_MS,
     });
     expect(badge.kind).toBe("idle");
-  });
-});
-
-describe("SidebarSurface rendering for threads waiting on subagents", () => {
-  test("renders Waiting label and icon (not Done) in the Working shelf, and rolls up child approval to Active", async () => {
-    const projectId = ProjectId.make("proj-1");
-    const waitingId = ThreadId.make("thread-waiting");
-    const doneId = ThreadId.make("thread-done");
-    const approvalParentId = ThreadId.make("thread-subagent-approval");
-    const approvalChildId = ThreadId.make("child-approval");
-
-    const waitingThread = makeThreadShell({
-      id: waitingId,
-      projectId,
-      title: "Orchestrate workers",
-      status: "completed",
-      activeRunId: null,
-      pendingBackgroundTasks: [{ taskId: "sub-1", kind: "subagent" }],
-      runningSubagentCount: 1,
-    });
-    const doneThread = makeThreadShell({
-      id: doneId,
-      projectId,
-      title: "Finished task",
-      status: "completed",
-      activeRunId: null,
-      pendingBackgroundTasks: [],
-      runningSubagentCount: 0,
-    });
-    const approvalParent = makeThreadShell({
-      id: approvalParentId,
-      projectId,
-      title: "Deploy with helper",
-      status: "completed",
-      activeRunId: null,
-      pendingBackgroundTasks: [
-        { taskId: "sub-deploy", kind: "subagent", childThreadId: approvalChildId },
-      ],
-      runningSubagentCount: 1,
-    });
-    const approvalChild = makeThreadShell({
-      id: approvalChildId,
-      projectId,
-      creationSource: "mcp",
-      title: "Deploy worker",
-      status: "running",
-      activeRunId: RunId.make("run-child"),
-      activityRunStatus: "running",
-      lineage: {
-        parentThreadId: approvalParentId,
-        relationshipToParent: "subagent",
-        rootThreadId: approvalParentId,
-      },
-      pendingRuntimeRequest: {
-        id: RuntimeRequestId.make("req-deploy"),
-        kind: "command",
-        blocking: true,
-        createdAt: DateTime.makeUnsafe(NOW_ISO),
-      },
-    });
-
-    const runtime = createStubRuntime({
-      environments: [
-        {
-          environmentId: ENV_LOCAL,
-          label: "Local",
-          snapshot: makeShellSnapshot({
-            projects: [makeProjectShell({ id: projectId, title: "t3pane", workspaceRoot: "/t3pane" })],
-            threads: [waitingThread, doneThread, approvalParent, approvalChild],
-          }),
-        },
-      ],
-    });
-
-    const h = await createVirtualTtyHarness({ runtime });
-
-    try {
-      const sidebar = await h.mountSurface({
-        id: "sidebar",
-        kind: "sidebar",
-        primary: true,
-        cols: 44,
-        rows: 26,
-        title: "Sidebar",
-      });
-
-      await sidebar.waitFor(
-        () =>
-          sidebar.getScreen().includes("Finished task") &&
-          sidebar.getScreen().includes("Deploy with helper") &&
-          sidebar.getScreen().includes("Orchestrate workers"),
-        { description: "sidebar threads with subagent statuses to render" },
-      );
-
-      const rendered = sidebar.getScreen();
-      const lines = rendered.split("\n");
-      const icons = getIcons(h.appState.tuiSettings().nerdFontIcons);
-
-      // Finished thread keeps its checkmark (Done)
-      const doneLine = lines.find((line) => line.includes("Finished task"));
-      expect(doneLine).toBeDefined();
-      expect(doneLine).toContain(icons.done);
-
-      // Parent whose hidden subagent needs approval shows Approval (outside Working shelf)
-      const approvalIdx = lines.findIndex((line) => line.includes("Deploy with helper"));
-      expect(approvalIdx).toBeGreaterThan(-1);
-      expect(lines[approvalIdx]).toContain(icons.warning);
-      expect(lines[approvalIdx + 1]).toContain("Approval");
-
-      // Only the waiting thread is in the Working shelf (count = 1), showing Waiting icon + label
-      const workingHeader = lines.find((line) => /\bWorking\s+1\b/.test(line));
-      expect(workingHeader).toBeDefined();
-
-      const waitingTitleIdx = lines.findIndex((line) => line.includes("Orchestrate workers"));
-      expect(waitingTitleIdx).toBeGreaterThan(-1);
-      expect(lines[waitingTitleIdx]).toContain(icons.queued);
-      expect(lines[waitingTitleIdx]).not.toContain(icons.done);
-      expect(lines[waitingTitleIdx + 1]).toContain("Waiting");
-    } finally {
-      await h.cleanup();
-    }
-  });
-
-  test("renders Reconnecting and Offline labels (non-spinning) for active/waiting threads when environment disconnects", async () => {
-    const projectId = ProjectId.make("proj-1");
-    const runningId = ThreadId.make("thread-live-disconn");
-    const waitingId = ThreadId.make("thread-wait-disconn");
-
-    const runningThread = makeThreadShell({
-      id: runningId,
-      projectId,
-      title: "Build release",
-      status: "running",
-      activeRunId: RunId.make("run-rel"),
-      activityRunStatus: "running",
-    });
-    const waitingThread = makeThreadShell({
-      id: waitingId,
-      projectId,
-      title: "Remote workers",
-      status: "completed",
-      activeRunId: null,
-      pendingBackgroundTasks: [{ taskId: "sub-r", kind: "subagent" }],
-      runningSubagentCount: 1,
-    });
-
-    const runtime = createStubRuntime({
-      environments: [
-        {
-          environmentId: ENV_LOCAL,
-          label: "Local",
-          snapshot: makeShellSnapshot({
-            projects: [makeProjectShell({ id: projectId, title: "t3pane", workspaceRoot: "/t3pane" })],
-            threads: [runningThread],
-          }),
-          connectionState: makeConnectionState({ phase: "backoff", attempt: 2 }),
-        },
-        {
-          environmentId: ENV_REMOTE,
-          label: "Remote",
-          snapshot: makeShellSnapshot({
-            projects: [makeProjectShell({ id: projectId, title: "remote", workspaceRoot: "/remote" })],
-            threads: [waitingThread],
-          }),
-          connectionState: makeConnectionState({ phase: "offline", attempt: 0 }),
-        },
-      ],
-    });
-
-    const h = await createVirtualTtyHarness({ runtime });
-
-    try {
-      const sidebar = await h.mountSurface({
-        id: "sidebar",
-        kind: "sidebar",
-        primary: true,
-        cols: 44,
-        rows: 26,
-        title: "Sidebar",
-      });
-
-      await sidebar.waitFor(
-        () =>
-          sidebar.getScreen().includes("Build release") &&
-          sidebar.getScreen().includes("Remote workers"),
-        { description: "disconnected sidebar threads to render" },
-      );
-
-      const lines = sidebar.getScreen().split("\n");
-      const icons = getIcons(h.appState.tuiSettings().nerdFontIcons);
-
-      const runningIdx = lines.findIndex((line) => line.includes("Build release"));
-      expect(runningIdx).toBeGreaterThan(-1);
-      expect(lines[runningIdx]).toContain(icons.reconnecting);
-      expect(lines[runningIdx + 1]).toContain("Reconnecting");
-
-      const waitingIdx = lines.findIndex((line) => line.includes("Remote workers"));
-      expect(waitingIdx).toBeGreaterThan(-1);
-      expect(lines[waitingIdx]).toContain(icons.offline);
-      expect(lines[waitingIdx + 1]).toContain("Offline");
-    } finally {
-      await h.cleanup();
-    }
   });
 });

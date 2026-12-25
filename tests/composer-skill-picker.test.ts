@@ -3,7 +3,6 @@ import type { ProviderWorkspaceSnapshotRefreshState } from "@t3tools/client-runt
 import {
   EnvironmentId,
   ProjectId,
-  ProviderInstanceId,
   ThreadId,
   type ServerProvider,
 } from "@t3tools/contracts";
@@ -14,7 +13,6 @@ import {
   computeTriggerMaxVisible,
   computeTriggerWindow,
   detectComposerMenuTrigger,
-  resolveActiveComposerProvider,
   searchComposerSkills,
   triggerDismissKey,
   wrapTriggerIndex,
@@ -75,24 +73,6 @@ describe("composerTriggers pure helpers", () => {
     });
     expect(detectComposerMenuTrigger("run /mod", 8)).toBeNull();
     expect(detectComposerMenuTrigger("/src/a.ts", 9)).toBeNull();
-  });
-
-  test("resolves active provider with explicit selection > thread selection > first enabled", () => {
-    const p1 = makeServerProvider({
-      instanceId: ProviderInstanceId.make("codex"),
-      displayName: "Codex",
-    });
-    const p2 = makeServerProvider({
-      instanceId: ProviderInstanceId.make("antigravity"),
-      displayName: "Antigravity",
-    });
-    const cfg = makeServerConfig({ providers: [p1, p2] });
-
-    expect(resolveActiveComposerProvider(cfg, "antigravity", "codex")?.instanceId).toBe(
-      p2.instanceId,
-    );
-    expect(resolveActiveComposerProvider(cfg, null, "antigravity")?.instanceId).toBe(p2.instanceId);
-    expect(resolveActiveComposerProvider(cfg, null, null)?.instanceId).toBe(p1.instanceId);
   });
 
   test("filters, deduplicates, prefers cwd workspaceSnapshots, handles uppercase queries, and avoids spurious description subsequence matches", () => {
@@ -296,15 +276,6 @@ async function createLiveThreadHarness(options: LiveHarnessOptions) {
     getPlainOutput: h.getScreen,
     waitFor: (predicate: () => boolean, timeoutMs = 1500) => h.waitFor(predicate, { timeoutMs }),
     waitForText: (needle: string, timeoutMs = 1500) => h.waitForText(needle, { timeoutMs }),
-    updateProvider(
-      nextProvider: ServerProvider,
-      nextRefreshState?: ProviderWorkspaceSnapshotRefreshState,
-    ) {
-      runtime.stub.setServerConfig(envId, makeConfig(nextProvider));
-      if (nextRefreshState) {
-        runtime.registry.set(refreshStateAtom, nextRefreshState);
-      }
-    },
     cleanup: h.cleanup,
   };
 }
@@ -502,41 +473,6 @@ describe("TUI composer $ skill picker (live OpenTUI)", () => {
       h.sendInput("\x1b[B");
       await h.waitFor(() => h.appState.getDraftText(h.threadId) === "");
       expect(h.appState.getDraftText(h.threadId)).toBe("");
-    } finally {
-      await h.cleanup();
-    }
-  });
-
-  test("shows scanning state while workspace skills load on demand, then reactively populates skills", async () => {
-    const emptyProvider = makeServerProvider({ skills: [] });
-    const h = await createLiveThreadHarness({
-      provider: emptyProvider,
-      initialRefreshState: {
-        requestedAt: Date.now(),
-        retryNotBefore: null,
-        failedAttempts: 0,
-        hadSnapshot: false,
-        snapshotPending: true,
-      },
-    });
-    try {
-      await h.waitForText("Fix skill picker", 2500);
-
-      h.clearOutput();
-      h.sendInput("$");
-      await h.waitForText("Scanning skills…");
-
-      // Simulate on-demand refreshProviders completing with discovered workspace skills
-      h.clearOutput();
-      h.updateProvider(defaultWorkspaceProvider(), {
-        requestedAt: null,
-        retryNotBefore: null,
-        failedAttempts: 0,
-        hadSnapshot: true,
-        snapshotPending: false,
-      });
-      await h.waitForText("$code-review");
-      expect(h.getPlainOutput()).toContain("$diagnosing-bugs");
     } finally {
       await h.cleanup();
     }

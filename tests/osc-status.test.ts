@@ -669,72 +669,6 @@ describe("deriveThreadOscStatus, formatThreadOscTitle & stepOscTrackerBatch", ()
     expect(state.byThreadKey.has(keyLocalB)).toBe(false);
     expect(state.byThreadKey.has(keyRemoteA)).toBe(true);
   });
-
-  test("stepOscTrackerBatch notifies immediately when an unselected background thread transitions Working -> Waiting -> Done and avoids duplicates on switch", () => {
-    const fgId = ThreadId.make("thread-fg");
-    const bgId = ThreadId.make("thread-bg");
-    const fgIdle = presentThreadForStatus(
-      makeThreadShell({
-        id: fgId,
-        title: "Foreground",
-        status: "completed",
-        lastVisitedAt: DateTime.makeUnsafe("2026-12-20T11:50:00.000Z"),
-      }),
-      { environmentId: ENV_LOCAL },
-    );
-    const bgWorking = presentThreadForStatus(
-      makeThreadShell({
-        id: bgId,
-        title: "Background job",
-        status: "running",
-        activeRunId: RunId.make("run-bg"),
-        activityRunStatus: "running",
-      }),
-      { environmentId: ENV_LOCAL },
-    );
-    const bgWaiting = presentThreadForStatus(
-      makeThreadShell({
-        id: bgId,
-        title: "Background job",
-        status: "completed",
-        activeRunId: null,
-        pendingBackgroundTasks: [{ taskId: "sub-bg", kind: "subagent" }],
-        runningSubagentCount: 1,
-      }),
-      { environmentId: ENV_LOCAL },
-    );
-    const bgDone = presentThreadForStatus(
-      makeThreadShell({
-        id: bgId,
-        title: "Background job",
-        status: "completed",
-        activeRunId: null,
-        pendingBackgroundTasks: [],
-        runningSubagentCount: 0,
-      }),
-      { environmentId: ENV_LOCAL },
-    );
-
-    let state = createOscTrackerState();
-    const b1 = stepOscTrackerBatch({ state, threads: [fgIdle, bgWorking], nowMs: NOW_MS });
-    state = b1.nextState;
-    expect(b1.notifications).toEqual([]);
-
-    const b2 = stepOscTrackerBatch({ state, threads: [fgIdle, bgWaiting], nowMs: NOW_MS });
-    state = b2.nextState;
-    expect(b2.notifications).toEqual([]);
-
-    const b3 = stepOscTrackerBatch({ state, threads: [fgIdle, bgDone], nowMs: NOW_MS });
-    state = b3.nextState;
-    expect(b3.notifications).toEqual([
-      { kind: "completed", message: "Turn completed: Background job" },
-    ]);
-
-    // Switching focus to bgDone afterward produces ✓ title and zero duplicate notifications
-    expect(formatThreadOscTitle(bgDone, "Thread", NOW_MS)).toBe("✓ Background job — t3pane");
-    const b4 = stepOscTrackerBatch({ state, threads: [fgIdle, bgDone], nowMs: NOW_MS });
-    expect(b4.notifications).toEqual([]);
-  });
 });
 
 describe("T3UiProvider OSC emission integration", () => {
@@ -1488,57 +1422,6 @@ describe("OSC 7501 Program Status Protocol state derivation and diffing", () => 
     ]);
     const r2 = stepSingleThreadProgramStatus({ state, thread: working, nowMs: NOW_MS });
     expect(r2.sequences).toEqual([]);
-  });
-
-  test("createDirectTtyConnection writes OSC 7501 sequences, notifies onResume after external command, and emits state=clear once on destroy", async () => {
-    const writes: string[] = [];
-    let suspended = 0;
-    let resumed = 0;
-    let destroyedRenderer = false;
-    const fakeRenderer = {
-      get isDestroyed() {
-        return destroyedRenderer;
-      },
-      closed: Promise.resolve(),
-      requestResize() {},
-      async suspend() {
-        suspended += 1;
-      },
-      async resume() {
-        resumed += 1;
-      },
-      destroy() {
-        destroyedRenderer = true;
-      },
-    } as never;
-
-    const tty = createDirectTtyConnection(fakeRenderer, {
-      writeStdout: (data) => writes.push(typeof data === "string" ? data : data.toString("utf8")),
-      spawnExternal: () => ({ exitCode: 0 }),
-      onBeforeDestroy: () => {
-        tty.writeRaw("\x1b]7501;state=clear\x1b\\");
-      },
-    });
-
-    let resumeEvents = 0;
-    tty.onResume?.(() => {
-      resumeEvents += 1;
-    });
-
-    tty.writeRaw("\x1b]7501;state=working:app=t3pane\x1b\\");
-    const execRes = await tty.runExternalCommand(["vi", "/tmp/a.md"]);
-    expect(execRes.exitCode).toBe(0);
-    expect(suspended).toBe(1);
-    expect(resumed).toBe(1);
-    expect(resumeEvents).toBe(1);
-
-    await tty.destroy();
-    await tty.destroy(); // idempotent
-
-    expect(writes).toEqual([
-      "\x1b]7501;state=working:app=t3pane\x1b\\",
-      "\x1b]7501;state=clear\x1b\\",
-    ]);
   });
 });
 

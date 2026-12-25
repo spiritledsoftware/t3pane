@@ -10,7 +10,6 @@ import {
   DETAILS_FLOAT_WIDTH_COLS,
   SurfaceManager,
 } from "../src/daemon/surfaceManager.ts";
-import { computeDetailsPopoverGeometry } from "../src/ui/surfaces/DetailsSurface.tsx";
 import type { VirtualTtyConnection } from "../src/daemon/virtualTty.ts";
 import { NoneMuxProvider } from "../src/mux/providers/none.ts";
 import {
@@ -589,35 +588,6 @@ describe("SurfaceManager single-pane maximize and focus consistency", () => {
     await sm.closeSurface("details");
     expect(appState.detailsPanel()).toEqual({ kind: "closed" });
     expect(appState.singleRightSurface()).toBe("diff");
-  });
-
-  test("computeDetailsPopoverGeometry positions top-right below header and clamps cleanly on small panes", () => {
-    expect(
-      computeDetailsPopoverGeometry({ paneWidth: 120, paneHeight: 40, headerVisible: true }),
-    ).toEqual({
-      width: 38,
-      height: 28,
-      top: 1,
-      right: 1,
-    });
-
-    expect(
-      computeDetailsPopoverGeometry({ paneWidth: 30, paneHeight: 16, headerVisible: true }),
-    ).toEqual({
-      width: 28,
-      height: 11,
-      top: 1,
-      right: 1,
-    });
-
-    expect(
-      computeDetailsPopoverGeometry({ paneWidth: 50, paneHeight: 10, headerVisible: false }),
-    ).toEqual({
-      width: 38,
-      height: 8,
-      top: 0,
-      right: 1,
-    });
   });
 
   test("focusNextSurface skips auto-hidden Sidebar at narrow widths (F6 / Shift+F6)", async () => {

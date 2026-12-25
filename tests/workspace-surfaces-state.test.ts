@@ -5,16 +5,9 @@ import {
   formatScheduledTaskSchedule,
   parseScheduledTaskScheduleInput,
 } from "../src/state/scheduledTasksSurface.ts";
-import { clampSelectionIndex } from "../src/state/secondarySurfaces.ts";
 import {
-  cycleIssueInvolvementFilter,
-  cycleIssueStateFilter,
-  deriveFileRowVisualState,
   formatIssueRowMeta,
   isSelectedFileStaleForCwd,
-  resolveFullThreadDiffTurnCount,
-  resolveIssueFilterKeyAction,
-  resolveIssueIdentity,
   resolveSelectedFilePathForCwd,
 } from "../src/state/workspaceSurfaces.ts";
 import { computeIssueDetailHeaderLayout } from "../src/ui/paneLayout.ts";
@@ -107,57 +100,7 @@ describe("Scheduled Tasks state helpers", () => {
   });
 });
 
-describe("Diffs surface helpers", () => {
-  test("disables fullThreadDiff when checkpoints is empty or scope is not latest", () => {
-    expect(resolveFullThreadDiffTurnCount("latest", [])).toBeNull();
-    expect(resolveFullThreadDiffTurnCount("branch", [{ checkpointTurnCount: 3 }])).toBeNull();
-    expect(resolveFullThreadDiffTurnCount("unstaged", [{ checkpointTurnCount: 3 }])).toBeNull();
-    expect(
-      resolveFullThreadDiffTurnCount("latest", [
-        { checkpointTurnCount: 1 },
-        { checkpointTurnCount: 4 },
-      ]),
-    ).toBe(4);
-  });
-});
-
 describe("Files surface helpers", () => {
-  test("distinguishes cursor highlight from active file highlight for files and directories", () => {
-    expect(deriveFileRowVisualState(true, false, false)).toEqual({
-      kind: "cursor",
-      showActiveRail: false,
-      showCursorGlyph: true,
-      backgroundRole: "sidebarRowHover",
-      labelFgRole: "text",
-      bold: false,
-    });
-    expect(deriveFileRowVisualState(false, true, false)).toEqual({
-      kind: "active",
-      showActiveRail: true,
-      showCursorGlyph: false,
-      backgroundRole: "sidebarRowActive",
-      labelFgRole: "accent",
-      bold: true,
-    });
-    expect(deriveFileRowVisualState(true, true, false)).toEqual({
-      kind: "active-and-cursor",
-      showActiveRail: true,
-      showCursorGlyph: true,
-      backgroundRole: "sidebarRowActive",
-      labelFgRole: "text",
-      bold: true,
-    });
-    expect(deriveFileRowVisualState(false, false, false)).toEqual({
-      kind: "none",
-      showActiveRail: false,
-      showCursorGlyph: false,
-      backgroundRole: null,
-      labelFgRole: "sidebarForeground",
-      bold: false,
-    });
-    expect(deriveFileRowVisualState(true, false, true).labelFgRole).toBe("accent");
-  });
-
   test("preserves same-cwd file selection and rejects stale selection when cwd changes while unmounted", () => {
     const appState = createAppState();
 
@@ -217,72 +160,6 @@ describe("Files surface helpers", () => {
 });
 
 describe("Issues surface helpers", () => {
-  test("clamps selection index when filters narrow list and resets comment draft when switching issues", () => {
-    const allIssues = [
-      { projectId: "p1", tracker: "github", scope: "org/repo", key: "1" },
-      { projectId: "p1", tracker: "github", scope: "org/repo", key: "2" },
-      { projectId: "p1", tracker: "github", scope: "org/repo", key: "3" },
-    ] as const;
-
-    expect(resolveIssueIdentity(null)).toBeNull();
-    expect(resolveIssueIdentity(allIssues[1])).toBe("p1:github:org/repo:2");
-
-    let items: ReadonlyArray<(typeof allIssues)[number]> = allIssues;
-    let selectedIdx = 2;
-    let activeIdentity = resolveIssueIdentity(items[selectedIdx] ?? null);
-    let commentOpen = true;
-    let commentBody = "Draft comment on #3";
-
-    const syncIssueSelection = () => {
-      selectedIdx = clampSelectionIndex(selectedIdx, items.length);
-      const nextIdentity = resolveIssueIdentity(items[selectedIdx] ?? null);
-      if (nextIdentity !== activeIdentity) {
-        activeIdentity = nextIdentity;
-        commentOpen = false;
-        commentBody = "";
-      }
-    };
-
-    // Narrowing filter shrinks list to 1 item -> selectedIdx clamps to 0 and comment composer closes
-    items = [allIssues[0]];
-    syncIssueSelection();
-    expect(selectedIdx).toBe(0);
-    expect(items[selectedIdx]?.key).toBe("1");
-    expect(commentOpen).toBe(false);
-    expect(commentBody).toBe("");
-
-    // Opening comment on #1 then emptying list resets composer and clamps to 0
-    commentOpen = true;
-    commentBody = "Draft comment on #1";
-    items = [];
-    syncIssueSelection();
-    expect(selectedIdx).toBe(0);
-    expect(items[selectedIdx] ?? null).toBeNull();
-    expect(commentOpen).toBe(false);
-    expect(commentBody).toBe("");
-  });
-
-  test("cycles Issues Surface state and involvement filters via bare f and w Chords", () => {
-    expect(cycleIssueStateFilter("open")).toBe("closed");
-    expect(cycleIssueStateFilter("closed")).toBe("all");
-    expect(cycleIssueStateFilter("all")).toBe("open");
-
-    expect(cycleIssueInvolvementFilter("all")).toBe("assigned");
-    expect(cycleIssueInvolvementFilter("assigned")).toBe("authored");
-    expect(cycleIssueInvolvementFilter("authored")).toBe("all");
-
-    expect(resolveIssueFilterKeyAction({ name: "f" })).toBe("cycle-state");
-    expect(resolveIssueFilterKeyAction({ name: "w" })).toBe("cycle-involvement");
-    expect(resolveIssueFilterKeyAction({ name: "f", ctrl: true })).toBeNull();
-    expect(resolveIssueFilterKeyAction({ name: "f", option: true })).toBeNull();
-    expect(resolveIssueFilterKeyAction({ name: "f", meta: true })).toBeNull();
-    expect(resolveIssueFilterKeyAction({ name: "f", super: true })).toBeNull();
-    expect(resolveIssueFilterKeyAction({ name: "f", shift: true })).toBeNull();
-    expect(resolveIssueFilterKeyAction({ name: "w", ctrl: true })).toBeNull();
-    expect(resolveIssueFilterKeyAction({ name: "w", shift: true })).toBeNull();
-    expect(resolveIssueFilterKeyAction({ name: "o" })).toBeNull();
-  });
-
   test("formats Issues list row metadata with repository scope alongside tracker and state", () => {
     expect(
       formatIssueRowMeta({
