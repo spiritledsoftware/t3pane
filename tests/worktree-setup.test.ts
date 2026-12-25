@@ -5,6 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { SUBMODULE, gitfileTarget, worktreeSetup } from "../scripts/lib/worktreeSetup.ts";
+import { runWorktreeSetup } from "../scripts/worktree-setup.ts";
 
 const TEST_GIT_ENV: Readonly<Record<string, string>> = {
   GIT_CONFIG_GLOBAL: "/dev/null",
@@ -391,5 +392,86 @@ describe("worktreeSetup", () => {
     expect(process.env.GIT_DIR).toBe(outer.GIT_DIR);
     expect(process.env.GIT_WORK_TREE).toBe(outer.GIT_WORK_TREE);
     expect(process.env.GIT_INDEX_FILE).toBe(outer.GIT_INDEX_FILE);
+  });
+});
+
+describe("runWorktreeSetup", () => {
+  const createUninitialisedClone = (fixture: ReturnType<typeof createSuperproject>, name: string) => {
+    const clone = path.join(fixture.dir, name);
+    git(fixture.dir, "clone", "--quiet", fixture.main, clone);
+    git(clone, "config", "--file", ".gitmodules", `submodule.${SUBMODULE}.url`, fixture.upstream);
+    const gitConfig = path.join(fixture.dir, `${name}.gitconfig`);
+    fs.writeFileSync(gitConfig, '[protocol "file"]\n\tallow = always\n');
+    process.env.GIT_CONFIG_GLOBAL = gitConfig;
+    return clone;
+  };
+
+  test("auto-initialises an uninitialised submodule and exits 0", () => {
+    runWithCleanGitEnv(() => {
+      const fixture = createSuperproject();
+      const clone = createUninitialisedClone(fixture, "fresh-clone");
+      expect(worktreeSetup(clone).kind).toBe("uninitialised");
+
+      const logs: string[] = [];
+      const errors: string[] = [];
+      const outcome = runWorktreeSetup(clone, {
+        log: (line) => logs.push(line),
+        error: (line) => errors.push(line),
+      });
+
+      expect(outcome.exitCode).toBe(0);
+      expect(outcome.result.kind).toBe("populated");
+      expect(logs).toHaveLength(1);
+      expect(errors).toEqual([]);
+      expect(git(path.join(clone, SUBMODULE), "rev-parse", "HEAD")).toBe(fixture.second);
+      expect(fs.readFileSync(path.join(clone, SUBMODULE, "a.txt"), "utf8")).toBe("two\n");
+      expect(worktreeSetup(clone)).toEqual({ kind: "healthy" });
+    });
+  });
+
+  test("exits 1 with actionable stderr when uninitialised submodule cannot be initialised", () => {
+    runWithCleanGitEnv(() => {
+      const fixture = createSuperproject();
+      const clone = createUninitialisedClone(fixture, "offline-clone");
+      fs.rmSync(fixture.upstream, { recursive: true });
+
+      const logs: string[] = [];
+      const errors: string[] = [];
+      const outcome = runWorktreeSetup(clone, {
+        log: (line) => logs.push(line),
+        error: (line) => errors.push(line),
+      });
+
+      expect(outcome.exitCode).toBe(1);
+      expect(outcome.result.kind).toBe("failed");
+      expect(logs).toEqual([]);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toContain("git submodule update --init vendor/t3code");
+    });
+  });
+
+  test("exits 1 without clobbering files when .git is invalid and main has no objects to borrow", () => {
+    runWithCleanGitEnv(() => {
+      const fixture = createSuperproject();
+      const clone = createUninitialisedClone(fixture, "broken-no-objects");
+      const sub = path.join(clone, SUBMODULE);
+      fs.mkdirSync(sub, { recursive: true });
+      fs.writeFileSync(path.join(sub, "a.txt"), "local-edit\n");
+      fs.writeFileSync(path.join(sub, ".git"), "gitdir: ../../../missing/modules/vendor/t3code\n");
+
+      const logs: string[] = [];
+      const errors: string[] = [];
+      const outcome = runWorktreeSetup(clone, {
+        log: (line) => logs.push(line),
+        error: (line) => errors.push(line),
+      });
+
+      expect(outcome.exitCode).toBe(1);
+      expect(outcome.result.kind).toBe("failed");
+      expect(logs).toEqual([]);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toContain("git submodule update --init vendor/t3code");
+      expect(fs.readFileSync(path.join(sub, "a.txt"), "utf8")).toBe("local-edit\n");
+    });
   });
 });
