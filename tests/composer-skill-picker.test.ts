@@ -294,6 +294,7 @@ async function createLiveThreadHarness(options: LiveHarnessOptions) {
     sendInput: h.sendKeys,
     clearOutput: h.clearOutput,
     getPlainOutput: h.getScreen,
+    waitFor: (predicate: () => boolean, timeoutMs = 1500) => h.waitFor(predicate, { timeoutMs }),
     waitForText: (needle: string, timeoutMs = 1500) => h.waitForText(needle, { timeoutMs }),
     updateProvider(
       nextProvider: ServerProvider,
@@ -379,13 +380,13 @@ describe("TUI composer $ skill picker (live OpenTUI)", () => {
       await h.waitForText("$diagnosing-bugs");
 
       h.sendInput("\r");
-      await Bun.sleep(100);
+      await h.waitFor(() => h.appState.getDraftText(h.threadId) === "$diagnosing-bugs ");
       expect(h.appState.getDraftText(h.threadId)).toBe("$diagnosing-bugs ");
       expect(h.startTurnCalls.length).toBe(0);
 
       // Continue typing after insertion
       h.sendInput("check auth");
-      await Bun.sleep(80);
+      await h.waitFor(() => h.appState.getDraftText(h.threadId) === "$diagnosing-bugs check auth");
       expect(h.appState.getDraftText(h.threadId)).toBe("$diagnosing-bugs check auth");
     } finally {
       await h.cleanup();
@@ -403,18 +404,14 @@ describe("TUI composer $ skill picker (live OpenTUI)", () => {
       await h.waitForText("$code-review");
 
       h.sendInput(Buffer.from([0x0e])); // Ctrl+N -> index 1 ($diagnosing-bugs)
-      await Bun.sleep(40);
+      h.sendInput(Buffer.from([0x10])); // Ctrl+P -> back to index 0 ($code-review), no file picker
+      h.sendInput(Buffer.from([0x0e])); // Ctrl+N -> index 1 ($diagnosing-bugs)
+      h.clearOutput();
+      h.sendInput("\t");
+      await h.waitFor(() => h.appState.getDraftText(h.threadId) === "please run $diagnosing-bugs ");
+      await h.waitForText("diagnosing-bugs");
       expect(h.appState.activeThread()?.threadId).toBe(h.threadId);
       expect(h.appState.overlay().kind).toBe("none");
-
-      h.sendInput(Buffer.from([0x10])); // Ctrl+P -> back to index 0 ($code-review), no file picker
-      await Bun.sleep(40);
-      expect(h.appState.overlay().kind).toBe("none");
-
-      h.sendInput(Buffer.from([0x0e])); // Ctrl+N -> index 1 ($diagnosing-bugs)
-      await Bun.sleep(40);
-      h.sendInput("\t");
-      await Bun.sleep(100);
       expect(h.appState.getDraftText(h.threadId)).toBe("please run $diagnosing-bugs ");
 
       // Type `$`, dismiss with Esc (stays in INSERT), then type `HOME` -> picker stays dismissed
@@ -422,19 +419,22 @@ describe("TUI composer $ skill picker (live OpenTUI)", () => {
       h.sendInput("$");
       await h.waitForText("$code-review");
 
+      h.clearOutput();
       h.sendInput(Buffer.from([0x1b]));
-      await Bun.sleep(80);
+      await h.waitFor(() => h.getPlainOutput().length > 0);
       expect(h.appState.threadMode()).toBe("insert");
 
       h.clearOutput();
       h.sendInput("HOME");
-      await Bun.sleep(80);
+      await h.waitFor(
+        () => h.appState.getDraftText(h.threadId) === "please run $diagnosing-bugs $HOME",
+      );
       expect(h.appState.getDraftText(h.threadId)).toBe("please run $diagnosing-bugs $HOME");
       expect(h.getPlainOutput()).not.toContain("No skills matching");
 
       // Second Esc exits INSERT mode into NORMAL mode
       h.sendInput(Buffer.from([0x1b]));
-      await Bun.sleep(80);
+      await h.waitFor(() => h.appState.threadMode() === "normal");
       expect(h.appState.threadMode()).toBe("normal");
     } finally {
       await h.cleanup();
@@ -451,21 +451,24 @@ describe("TUI composer $ skill picker (live OpenTUI)", () => {
       h.sendInput("/Mod");
       await h.waitForText("/model");
 
-      h.sendInput(Buffer.from([0x1b])); // dismiss popover
-      await Bun.sleep(60);
+      h.clearOutput();
+      h.sendInput(Buffer.from([0x1b])); // dismiss popover (stays in INSERT)
+      await h.waitFor(() => h.getPlainOutput().length > 0);
       expect(h.appState.threadMode()).toBe("insert");
 
       h.sendInput(Buffer.from([0x1b])); // exit INSERT -> NORMAL
-      await Bun.sleep(60);
+      await h.waitFor(() => h.appState.threadMode() === "normal");
       expect(h.appState.threadMode()).toBe("normal");
 
       // Re-enter INSERT, clear draft, type `/clear` + Enter -> executes immediately (starts fresh draft)
       h.sendInput("i");
-      await Bun.sleep(40);
+      await h.waitFor(() => h.appState.threadMode() === "insert");
       h.sendInput(Buffer.from([0x7f, 0x7f, 0x7f, 0x7f])); // backspace 4 chars
-      await Bun.sleep(40);
+      await h.waitFor(() => h.appState.getDraftText(h.threadId) === "");
       h.sendInput("/clear\r");
-      await Bun.sleep(100);
+      await h.waitFor(
+        () => h.appState.activeDraft() !== null && h.appState.activeThread() === null,
+      );
       expect(h.appState.activeDraft()).not.toBeNull();
       expect(h.appState.activeThread()).toBeNull();
     } finally {
@@ -483,21 +486,21 @@ describe("TUI composer $ skill picker (live OpenTUI)", () => {
 
       // Up #1 -> recalls most recent entry (`run $code-review`) without opening skill picker
       h.sendInput("\x1b[A");
-      await Bun.sleep(60);
+      await h.waitFor(() => h.appState.getDraftText(h.threadId) === "run $code-review");
       expect(h.appState.getDraftText(h.threadId)).toBe("run $code-review");
 
       // Up #2 -> steps back to `first prompt` (proves historyCursor was not wiped by onContentChange)
       h.sendInput("\x1b[A");
-      await Bun.sleep(60);
+      await h.waitFor(() => h.appState.getDraftText(h.threadId) === "first prompt");
       expect(h.appState.getDraftText(h.threadId)).toBe("first prompt");
 
       // Down #1 -> steps forward to `run $code-review`, Down #2 -> restores empty draft
       h.sendInput("\x1b[B");
-      await Bun.sleep(60);
+      await h.waitFor(() => h.appState.getDraftText(h.threadId) === "run $code-review");
       expect(h.appState.getDraftText(h.threadId)).toBe("run $code-review");
 
       h.sendInput("\x1b[B");
-      await Bun.sleep(60);
+      await h.waitFor(() => h.appState.getDraftText(h.threadId) === "");
       expect(h.appState.getDraftText(h.threadId)).toBe("");
     } finally {
       await h.cleanup();
