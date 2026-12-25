@@ -148,7 +148,7 @@ export async function waitFor(
   options: WaitForOptions = {},
 ): Promise<void> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS;
-  const intervalMs = options.intervalMs ?? 20;
+  const intervalMs = options.intervalMs ?? 4;
   const deadline = Date.now() + timeoutMs;
 
   while (true) {

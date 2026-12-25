@@ -64,12 +64,19 @@ const runWithCleanGitEnv = <T>(fn: () => T): T => {
 
 let fixtureCount = 0;
 
-/**
- * Creates a superproject with `vendor/t3code` submodule pinned at `second` on `main` and `first` on `old`,
- * plus an `unfetched` third commit only in upstream.
- */
-const createSuperproject = (options?: { readonly shallow?: boolean }) => {
-  const dir = path.join(scratch, String(++fixtureCount));
+type SuperprojectFixture = {
+  readonly dir: string;
+  readonly main: string;
+  readonly upstream: string;
+  readonly first: string;
+  readonly second: string;
+  readonly unfetched: string;
+};
+
+const superprojectTemplates: Partial<Record<"normal" | "shallow", SuperprojectFixture>> = {};
+
+const buildSuperprojectTemplate = (shallow: boolean): SuperprojectFixture => {
+  const dir = path.join(scratch, shallow ? "template-shallow" : "template-normal");
   const upstream = path.join(dir, "upstream");
   fs.mkdirSync(upstream, { recursive: true });
   git(upstream, "init", "--quiet");
@@ -84,7 +91,7 @@ const createSuperproject = (options?: { readonly shallow?: boolean }) => {
   const main = path.join(dir, "main");
   fs.mkdirSync(main);
   git(main, "init", "--quiet");
-  if (options?.shallow) {
+  if (shallow) {
     git(main, "submodule", "--quiet", "add", "--depth", "1", `file://${upstream}`, SUBMODULE);
     git(main, "commit", "--quiet", "-am", "pin two shallow");
   } else {
@@ -103,6 +110,41 @@ const createSuperproject = (options?: { readonly shallow?: boolean }) => {
   const unfetched = git(upstream, "rev-parse", "HEAD");
 
   return { dir, main, upstream, first, second, unfetched };
+};
+
+/**
+ * Creates an isolated superproject with `vendor/t3code` submodule pinned at `second` on `main` and `first` on `old`,
+ * plus an `unfetched` third commit only in upstream. Clones from a cached template directory to avoid ~12 serial git
+ * subprocesses per test.
+ */
+const createSuperproject = (options?: { readonly shallow?: boolean }): SuperprojectFixture => {
+  const key = options?.shallow ? "shallow" : "normal";
+  const template = (superprojectTemplates[key] ??= buildSuperprojectTemplate(Boolean(options?.shallow)));
+
+  const dir = path.join(scratch, String(++fixtureCount));
+  fs.cpSync(template.dir, dir, { recursive: true });
+  const main = path.join(dir, "main");
+  const upstream = path.join(dir, "upstream");
+
+  for (const relPath of [
+    ".gitmodules",
+    path.join(".git", "config"),
+    path.join(".git", "modules", SUBMODULE, "config"),
+  ]) {
+    const file = path.join(main, relPath);
+    const content = fs.readFileSync(file, "utf8");
+    const rewritten = content.replaceAll(template.upstream, upstream);
+    if (rewritten !== content) fs.writeFileSync(file, rewritten);
+  }
+
+  return {
+    dir,
+    main,
+    upstream,
+    first: template.first,
+    second: template.second,
+    unfetched: template.unfetched,
+  };
 };
 
 const addWorktree = (fixture: ReturnType<typeof createSuperproject>, name: string, targetPath?: string) => {

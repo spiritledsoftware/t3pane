@@ -38,7 +38,7 @@
     "check:changeset": "bun scripts/check-changeset.ts",
     "version-packages": "changeset version && bun install --lockfile-only",
     "typecheck": "tsc --noEmit",
-    "test": "bun test tests",
+    "test": "bun test --parallel --no-isolate tests",
     "test:tear": "tear test --runs 100",
     "lint": "oxlint src tests scripts",
     "worktree:setup": "bun scripts/worktree-setup.ts"

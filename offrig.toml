@@ -22,7 +22,8 @@ remote_only = [".bun/", "coverage/", ".tear-failures/"]
 [resources]
 cpu = 4
 memory_mib = 8192
-disk_mib = 20480
+# Kept within Daytona's 10 GiB per-sandbox disk ceiling (~1.3 GiB used by workspace).
+disk_mib = 10240
 
 [run.env]
 # Non-interactive tooling: frozen installs, no watch mode, no spinner or prompts.
