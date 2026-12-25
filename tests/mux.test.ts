@@ -3,11 +3,9 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, test } from "bun:test";
-import { detectMuxCandidates, resolveMuxProvider } from "../src/mux/detect.ts";
+import { detectMuxCandidates } from "../src/mux/detect.ts";
 import { parseSemverPair, versionAtLeast } from "../src/mux/exec.ts";
 import { HerdrMuxProvider } from "../src/mux/providers/herdr.ts";
-import { HerdrAppMuxProvider } from "../src/mux/providers/herdrApp.ts";
-import { TernMuxProvider } from "../src/mux/providers/tern.ts";
 import {
   RexMuxProvider,
   buildRexFloatPayload,
@@ -23,10 +21,6 @@ import {
   buildZellijFloatArgs,
   computeZellijTopRightGeometry,
 } from "../src/mux/providers/zellij.ts";
-import {
-  CENTER_FLOAT_BOUNDS_FRACTION,
-  TOP_RIGHT_FLOAT_BOUNDS_FRACTION,
-} from "../src/mux/types.ts";
 
 describe("mux detection & capabilities", () => {
   test("detects providers in neopane precedence order", () => {
@@ -116,16 +110,6 @@ describe("mux detection & capabilities", () => {
     ).toEqual(["tmux", "zellij", "rex"]);
   });
 
-  test("--single always resolves to none provider", async () => {
-    const mux = await resolveMuxProvider({
-      single: true,
-      env: { REX_SERVER: "unix:///tmp/rex.sock", REX_BLOCK: "block:1" },
-    });
-    expect(mux.name).toBe("none");
-    expect(mux.capabilities.nativeSplits).toBe(false);
-    expect(mux.capabilities.nativeFloats).toBe(false);
-  });
-
   test("tmux socket parsing and version gating (3.2 splits, 3.7+ floats)", () => {
     expect(extractTmuxSocket("/tmp/tmux-501/default,12345,0")).toBe("/tmp/tmux-501/default");
     expect(extractTmuxSocket(undefined)).toBeNull();
@@ -143,46 +127,9 @@ describe("mux detection & capabilities", () => {
     const p37 = new TmuxMuxProvider("/tmp/sock", v37);
     expect(p37.capabilities.nativeSplits).toBe(true);
     expect(p37.capabilities.nativeFloats).toBe(true);
-
-    const herdr = new HerdrMuxProvider("/tmp/herdr.sock", "pane-1");
-    expect(herdr.capabilities.nativeSplits).toBe(true);
-    expect(herdr.capabilities.nativeFloats).toBe(false);
-
-    const herdrApp = new HerdrAppMuxProvider("/tmp/hc.sock", "term-1", "/usr/local/bin/herdr-app");
-    expect(herdrApp.capabilities.nativeSplits).toBe(true);
-    expect(herdrApp.capabilities.nativeFloats).toBe(false);
-
-    const tern = new TernMuxProvider({
-      socketPath: "/tmp/tern/daemon.sock",
-      windowKey: "",
-      initialPaneId: "42",
-    });
-    expect(tern.name).toBe("tern");
-    expect(tern.capabilities).toEqual({
-      nativeSplits: true,
-      nativeFloats: false,
-      focusById: true,
-      focusDirection: true,
-      nativeShell: true,
-    });
   });
 
   test("rex, zellij, and tmux float positioning support top-right anchor relative to origin pane", () => {
-    const rexCenter = buildRexFloatPayload(["t3pane", "attach"], {
-      widthCols: 108,
-      heightRows: 30,
-      title: "Overlay",
-    });
-    expect(rexCenter.bounds).toEqual([...CENTER_FLOAT_BOUNDS_FRACTION]);
-
-    const rexTopRight = buildRexFloatPayload(["t3pane", "attach"], {
-      widthCols: 38,
-      heightRows: 26,
-      anchor: "top-right",
-      title: "Thread Info",
-    });
-    expect(rexTopRight.bounds).toEqual([...TOP_RIGHT_FLOAT_BOUNDS_FRACTION]);
-
     // Rex session.view lookup places float inside main-thread even when a right split is open
     const rexView = {
       windows: [

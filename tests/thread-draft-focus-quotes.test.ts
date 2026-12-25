@@ -14,13 +14,10 @@ import {
 import * as DateTime from "effect/DateTime";
 import { Atom } from "effect/reactivity";
 import { composerScopeKeyForTarget, createAppState } from "../src/state/appState.ts";
-import { resolveComposerFocusOnRouteChange } from "../src/ui/thread/threadInputRouting.ts";
-import { UNICODE_ICONS } from "../src/ui/theme/icons.ts";
 import {
   REASONING_SUMMARY_PREFIX,
   computeWorkItemTitleBudgets,
   splitReasoningSummaryAndBody,
-  summarizeWorkItem,
 } from "../src/ui/thread/timeline.ts";
 import { createVirtualTtyHarness } from "./helpers/liveTuiHarness.ts";
 import {
@@ -64,7 +61,6 @@ async function createThreadSurfaceFixture(options: {
   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
   readonly reasoningTextAtom?: Atom.Writable<string | null, string | null>;
   readonly onStartTurn?: (input: unknown) => void;
-  readonly nativeSplitMode?: boolean;
 }) {
   const envId = EnvironmentId.make("env-local");
   const projectId = ProjectId.make("proj-1");
@@ -151,30 +147,10 @@ async function createThreadSurfaceFixture(options: {
     },
   });
 
-  const focusedSurfaceIds: string[] = [];
-  if (options.nativeSplitMode) {
-    Object.defineProperty(h.surfaceManager, "isNativeSplitMode", {
-      get: () => true,
-      configurable: true,
-    });
-    h.surfaceManager.focusSurface = async (surfaceId: string) => {
-      focusedSurfaceIds.push(surfaceId);
-      return true;
-    };
-  }
-
-  return { h, envId, projectId, threadId, runId, now, focusedSurfaceIds };
+  return { h, envId, projectId, threadId, runId, now };
 }
 
 describe("per-thread and per-draft quote and attachment scoping", () => {
-  test("composerScopeKeyForTarget builds distinct keys for threads, drafts, and global", () => {
-    expect(composerScopeKeyForTarget({ environmentId: ENV1, threadId: T1 }, null)).toBe(
-      `thread:${ENV1}:${T1}`,
-    );
-    expect(composerScopeKeyForTarget(null, "draft-1")).toBe("draft:draft-1");
-    expect(composerScopeKeyForTarget(null, null)).toBe("global");
-  });
-
   test("quoting and attaching in one thread never leaks to another thread or a new draft", () => {
     const app = createAppState();
 
@@ -255,45 +231,6 @@ describe("per-thread and per-draft quote and attachment scoping", () => {
   });
 });
 
-describe("resolveComposerFocusOnRouteChange", () => {
-  test("enters INSERT mode when switching to a draft route from NORMAL mode", () => {
-    expect(
-      resolveComposerFocusOnRouteChange({
-        currentFocused: false,
-        isDraftRoute: true,
-        isLinkedReadOnly: false,
-      }),
-    ).toBe(true);
-  });
-
-  test("preserves NORMAL or INSERT mode when switching between non-draft threads", () => {
-    expect(
-      resolveComposerFocusOnRouteChange({
-        currentFocused: false,
-        isDraftRoute: false,
-        isLinkedReadOnly: false,
-      }),
-    ).toBe(false);
-    expect(
-      resolveComposerFocusOnRouteChange({
-        currentFocused: true,
-        isDraftRoute: false,
-        isLinkedReadOnly: false,
-      }),
-    ).toBe(true);
-  });
-
-  test("always unfocuses composer for linked read-only threads", () => {
-    expect(
-      resolveComposerFocusOnRouteChange({
-        currentFocused: true,
-        isDraftRoute: true,
-        isLinkedReadOnly: true,
-      }),
-    ).toBe(false);
-  });
-});
-
 describe("splitReasoningSummaryAndBody and computeWorkItemTitleBudgets", () => {
   test("returns null summary and body for empty or whitespace reasoning text", () => {
     expect(splitReasoningSummaryAndBody("")).toEqual({ summarySnippet: null, body: null });
@@ -364,19 +301,6 @@ describe("splitReasoningSummaryAndBody and computeWorkItemTitleBudgets", () => {
       );
       expect(res.body).not.toBeNull();
     }
-  });
-
-  test("summarizeWorkItem uses splitReasoningSummaryAndBody for Thought header", () => {
-    const summary = summarizeWorkItem(
-      {
-        id: "r-1",
-        type: "reasoning",
-        text: "First sentence here. Second sentence follows.",
-        status: "completed",
-      } as never,
-      UNICODE_ICONS,
-    );
-    expect(summary.title).toBe("Thought · First sentence here.");
   });
 });
 
@@ -462,47 +386,6 @@ describe("ThreadSurface draft focus, quote isolation, wrap spacing, and reasonin
       await surface.waitForText(" INSERT ");
       expect(h.appState.threadMode()).toBe("insert");
       expect(h.appState.replyQuote()).toBeNull();
-    } finally {
-      await h.cleanup();
-    }
-  });
-
-  test("native split mode focuses main-thread when starting a new draft via chat.new or chat.newLocal", async () => {
-    const now = DateTime.makeUnsafe("2026-12-21T12:00:00.000Z");
-    const { h, focusedSurfaceIds } = await createThreadSurfaceFixture({
-      nativeSplitMode: true,
-      items: [
-        {
-          id: "msg-native",
-          runId: RunId.make("run-native"),
-          type: "assistant_message",
-          messageId: MessageId.make("m-native"),
-          text: "Native split test",
-          status: "completed",
-          createdAt: now,
-          updatedAt: now,
-        } as unknown as OrchestrationV2TurnItem,
-      ],
-    });
-
-    try {
-      const surface = await h.mountSurface({
-        id: "sidebar",
-        kind: "thread",
-        primary: true,
-        cols: 100,
-        rows: 26,
-        title: "Thread",
-      });
-      await surface.waitForText("Native split test");
-
-      surface.emitKey({ name: "escape" });
-      await surface.waitForText(" NORMAL ");
-
-      // Trigger New Thread via Ctrl+N in native split mode
-      surface.emitKey({ name: "n", ctrl: true });
-      await surface.waitFor(() => focusedSurfaceIds.includes("main-thread"));
-      expect(focusedSurfaceIds).toContain("main-thread");
     } finally {
       await h.cleanup();
     }

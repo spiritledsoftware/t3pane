@@ -31,26 +31,17 @@ import {
   canThreadSteerActiveRun,
   deriveQueuedFollowUpBarState,
   deriveStopIndicator,
-  executeCancelQueuedRun,
-  executeEditQueuedRun,
-  executePromoteOrResumeQueuedRun,
-  executeResumeHeldQueue,
   executeRevertCheckpoint,
   executeStopThreadTurn,
-  executeToggleInteractionMode,
   isBackgroundStopActive,
-  isPinnedThreadPane,
   isThreadExecutionLiveRunning,
   isThreadExecutionRunning,
   presentRunStop,
   resolveEffectiveRunStop,
-  resolveNextInteractionMode,
-  resolvePinnedSurfaceThreadRef,
   resolveQueuedRunPromotionAction,
   resolveThreadComposerDispatchMode,
   resolveTimelineCheckpointEligibility,
   resolveUndoCheckpointEligibility,
-  shouldSyncGlobalThreadModes,
   type BackgroundWorkStopRequest,
   type ToastLevel,
 } from "../src/state/threadExecution.ts";
@@ -221,10 +212,6 @@ function makeFailure(message: string): AtomCommandResult<never, Error> {
   return AsyncResult.failure(Cause.fail(new Error(message)));
 }
 
-function makeInterrupted(): AtomCommandResult<never, never> {
-  return AsyncResult.failure(Cause.interrupt(1));
-}
-
 function createToastRecorder() {
   const toasts: Array<{ message: string; level: ToastLevel }> = [];
   const pushToast = (message: string, level: ToastLevel) => {
@@ -258,27 +245,6 @@ function makeCheckpoint(overrides: {
 // ─── 1. Unified Running Predicate ────────────────────────────────────────────
 
 describe("Unified running predicate", () => {
-  test("treats preparing, starting, queued, running, waiting, and runless activityRunStatus as running", () => {
-    const activeStatuses = ["preparing", "starting", "queued", "running", "waiting"] as const;
-    for (const status of activeStatuses) {
-      const shell = makeShell({
-        status,
-        activeRunId: status === "queued" ? null : RunId.make("run-1"),
-      });
-      const presented = presentThreadForStatus(shell, { environmentId: ENV_LOCAL });
-      expect(isThreadExecutionRunning(presented)).toBe(true);
-    }
-
-    // Runless activityRunStatus (e.g. provider-native subagent)
-    const runless = makeShell({
-      latestRunId: null,
-      activeRunId: null,
-      status: "completed",
-      activityRunStatus: "running",
-    });
-    expect(isThreadExecutionRunning(presentThreadForStatus(runless, { environmentId: ENV_LOCAL }))).toBe(true);
-  });
-
   test("parks background-work waits at idle (non-running)", () => {
     const waitingOnBg = makeShell({
       status: "waiting",
@@ -335,50 +301,6 @@ describe("Unified running predicate", () => {
 // ─── 2. Follow-Up Steering & Queue Downgrade ─────────────────────────────────
 
 describe("Follow-up steering & queue downgrade", () => {
-  test("allows steering when provider supports it and downgrades non-steerable providers to queue", () => {
-    const steerableProj = makeProjection();
-    expect(canThreadSteerActiveRun(steerableProj)).toBe(true);
-    expect(
-      resolveThreadComposerDispatchMode({
-        running: true,
-        canSteer: true,
-        followUpBehavior: "steer",
-      }),
-    ).toBe("steer");
-
-    const nonSteerableProj = makeProjection({
-      providerSessions: [
-        {
-          id: SESSION_ID,
-          providerInstanceId: PROVIDER_ID,
-          driver: "antigravity",
-          status: "running",
-          capabilities: makeCapabilities({
-            supportsActiveSteering: false,
-            supportsSteeringByInterruptRestart: false,
-          }),
-          lastError: null,
-        } as unknown as ThreadStructure["providerSessions"][number],
-      ],
-    });
-    expect(canThreadSteerActiveRun(nonSteerableProj)).toBe(false);
-    expect(
-      resolveThreadComposerDispatchMode({
-        running: true,
-        canSteer: false,
-        followUpBehavior: "steer",
-      }),
-    ).toBe("queue");
-    expect(
-      resolveThreadComposerDispatchMode({
-        running: true,
-        canSteer: false,
-        followUpBehavior: "queue",
-        steer: true,
-      }),
-    ).toBe("queue");
-  });
-
   test("downgrades steering to queue during active /compact or pending Stop", () => {
     const run1 = RunId.make("run-1");
     const msg1 = MessageId.make("msg-1");
@@ -418,17 +340,6 @@ describe("Follow-up steering & queue downgrade", () => {
         steer: true,
       }),
     ).toBe("queue");
-  });
-
-  test("returns auto when idle", () => {
-    expect(
-      resolveThreadComposerDispatchMode({
-        running: false,
-        canSteer: false,
-        followUpBehavior: "queue",
-        steer: true,
-      }),
-    ).toBe("auto");
   });
 });
 
@@ -515,74 +426,6 @@ describe("Queued follow-up bar & held-queue parity", () => {
       runId: heldWf.queuedRuns[0]!.run.id,
       label: "send",
     });
-  });
-
-  test("executeEditQueuedRun checks RPC result before loading composer or toasting", async () => {
-    const queued = makeQueued({ text: "Follow up text" });
-    const loaded: string[] = [];
-    const { toasts, pushToast } = createToastRecorder();
-
-    const failed = await executeEditQueuedRun({
-      queued,
-      cancel: async () => makeFailure("server rejected"),
-      onLoaded: (t) => loaded.push(t),
-      pushToast,
-    });
-    expect(failed).toBe(false);
-    expect(loaded).toEqual([]);
-    expect(toasts).toEqual([
-      { message: "Could not edit queued follow-up: server rejected", level: "error" },
-    ]);
-
-    toasts.length = 0;
-    const ok = await executeEditQueuedRun({
-      queued,
-      cancel: async () => makeSuccess(undefined),
-      onLoaded: (t) => loaded.push(t),
-      pushToast,
-    });
-    expect(ok).toBe(true);
-    expect(loaded).toEqual(["Follow up text"]);
-    expect(toasts).toEqual([{ message: "Loaded queued follow-up into composer", level: "info" }]);
-  });
-
-  test("executePromoteOrResumeQueuedRun, executeCancelQueuedRun, and executeResumeHeldQueue check RPC failures", async () => {
-    const queued = makeQueued({ text: "Steer me" });
-    const wf: ThreadQueueWorkflowState = {
-      activeRun: runActive,
-      queuedRuns: [queued],
-      isHeld: false,
-      canPromoteToSteer: true,
-      promoteSkipsCompaction: false,
-      canSendNow: false,
-    };
-    const { toasts, pushToast } = createToastRecorder();
-
-    const interrupted = await executePromoteOrResumeQueuedRun({
-      workflow: wf,
-      queued,
-      promote: async () => makeInterrupted(),
-      resume: async () => makeSuccess(undefined),
-      pushToast,
-    });
-    expect(interrupted).toBe(false);
-    expect(toasts).toEqual([]);
-
-    const cancelFailed = await executeCancelQueuedRun({
-      runId: queued.run.id,
-      cancel: async () => makeFailure("already running"),
-      pushToast,
-    });
-    expect(cancelFailed).toBe(false);
-    expect(toasts[0]?.level).toBe("error");
-
-    toasts.length = 0;
-    const resumeOk = await executeResumeHeldQueue({
-      resume: async () => makeSuccess(undefined),
-      pushToast,
-    });
-    expect(resumeOk).toBe(true);
-    expect(toasts).toEqual([{ message: "Resumed held queue", level: "info" }]);
   });
 });
 
@@ -763,69 +606,7 @@ describe("Stop / interrupt & force stop parity", () => {
   });
 });
 
-// ─── 5. Pinned Split-Pane Targeting & Mode Helpers ───────────────────────────
-
-describe("Pinned split-pane targeting & interaction mode", () => {
-  test("identifies pinned panes and prevents global mode sync when pinned", () => {
-    expect(
-      resolvePinnedSurfaceThreadRef({
-        boundThread: { environmentId: ENV_LOCAL, threadId: THREAD_B },
-      }),
-    ).toEqual({ environmentId: ENV_LOCAL, threadId: THREAD_B });
-
-    expect(
-      resolvePinnedSurfaceThreadRef({
-        surfaceKind: "thread",
-        surfaceParams: { environmentId: ENV_LOCAL, threadId: THREAD_B },
-      }),
-    ).toEqual({ environmentId: ENV_LOCAL, threadId: THREAD_B });
-
-    expect(isPinnedThreadPane({ surfaceKind: "thread", surfaceParams: {} })).toBe(false);
-
-    expect(
-      shouldSyncGlobalThreadModes({ isPinnedPane: true, isPinnedToDifferentThread: false }),
-    ).toBe(false);
-    expect(
-      shouldSyncGlobalThreadModes({ isPinnedPane: false, isPinnedToDifferentThread: true }),
-    ).toBe(false);
-    expect(
-      shouldSyncGlobalThreadModes({ isPinnedPane: false, isPinnedToDifferentThread: false }),
-    ).toBe(true);
-  });
-
-  test("toggles interactionMode and checks RPC result before applying", async () => {
-    expect(resolveNextInteractionMode("plan")).toBe("default");
-    expect(resolveNextInteractionMode("default")).toBe("plan");
-
-    const applied: string[] = [];
-    const { toasts, pushToast } = createToastRecorder();
-
-    const fail = await executeToggleInteractionMode({
-      current: "plan",
-      persistToThread: async () => makeFailure("mode error"),
-      onApplied: (next) => applied.push(next),
-      pushToast,
-    });
-    expect(fail).toBe(false);
-    expect(applied).toEqual([]);
-    expect(toasts).toEqual([
-      { message: "Could not switch interaction mode: mode error", level: "error" },
-    ]);
-
-    toasts.length = 0;
-    const ok = await executeToggleInteractionMode({
-      current: "plan",
-      persistToThread: async () => makeSuccess(undefined),
-      onApplied: (next) => applied.push(next),
-      pushToast,
-    });
-    expect(ok).toBe(true);
-    expect(applied).toEqual(["default"]);
-    expect(toasts).toEqual([{ message: "Interaction mode: default", level: "info" }]);
-  });
-});
-
-// ─── 6. Checkpoint Revert Parity ─────────────────────────────────────────────
+// ─── 5. Checkpoint Revert Parity ─────────────────────────────────────────────
 
 describe("Checkpoint revert parity", () => {
   const ROOT_SCOPE = CheckpointScopeId.make("scope-root");

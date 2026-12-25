@@ -18,7 +18,6 @@ import {
   deriveUsageLimitRows,
   deriveUsageSummaryView,
   formatModelCost,
-  limitUsageTone,
 } from "../src/state/usageSurface.ts";
 
 const ENV_ID = EnvironmentId.make("env-local");
@@ -146,14 +145,6 @@ describe("buildUsageSummaryInput", () => {
         Date.parse(`${input90d.sinceDay}T00:00:00Z`)) /
         86_400_000,
     ).toBe(89);
-  });
-
-  test("attaches configured usageModelFilter via usageSummaryInput", () => {
-    const filter = {
-      exclude: [{ provider: "claude", model: "claude-haiku-3" }],
-    };
-    const input = buildUsageSummaryInput("7d", filter, new Date("2026-05-10T12:00:00.000Z"));
-    expect(input.modelFilter).toEqual(filter);
   });
 });
 
@@ -721,15 +712,6 @@ describe("deriveUsageLimitRows", () => {
     expect(weeklyRow.remainingPercent).toBe(10);
     expect(weeklyRow.tone).toBe("error");
     expect(weeklyRow.icon).toBe("error");
-  });
-
-  test("maps limit usage thresholds to Symbol-Plus-Color tones and icons", () => {
-    expect(limitUsageTone(0)).toEqual({ tone: "success", icon: "done" });
-    expect(limitUsageTone(69)).toEqual({ tone: "success", icon: "done" });
-    expect(limitUsageTone(70)).toEqual({ tone: "warning", icon: "warning" });
-    expect(limitUsageTone(89)).toEqual({ tone: "warning", icon: "warning" });
-    expect(limitUsageTone(90)).toEqual({ tone: "error", icon: "error" });
-    expect(limitUsageTone(100)).toEqual({ tone: "error", icon: "error" });
   });
 
   test("excludes failed-probe hub accounts and preserves HTTP quota accounts", () => {

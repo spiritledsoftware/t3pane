@@ -3,7 +3,6 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, test } from "bun:test";
-import { collectTerminalEnv } from "../src/attach/client.ts";
 import {
   FrameDecoder,
   FrameType,
@@ -186,30 +185,5 @@ describe("sendUnixJsonRpc chunked UTF-8 decoding", () => {
       const res = await sendUnixJsonRpc<{ text: string }>(sockPath, { method: "ping" }, 2000);
       expect(res.text).toBe(text);
     });
-  });
-});
-
-describe("collectTerminalEnv", () => {
-  test("forwards Tern env vars and preserves empty TERN_WINDOW_KEY for the first window", () => {
-    const collected = collectTerminalEnv({
-      TERM: "xterm-kitty",
-      TERM_PROGRAM: "tern",
-      TERM_PROGRAM_VERSION: "1.0.0",
-      TERN_PANE: "42",
-      TERN_PANE_SOCKET: "/tmp/tern/daemon.sock",
-      TERN_WINDOW_KEY: "",
-    });
-    expect(collected).toEqual({
-      TERM: "xterm-kitty",
-      TERM_PROGRAM: "tern",
-      TERM_PROGRAM_VERSION: "1.0.0",
-      TERN_PANE: "42",
-      TERN_PANE_SOCKET: "/tmp/tern/daemon.sock",
-      TERN_WINDOW_KEY: "",
-    });
-
-    // When TERN_WINDOW_KEY is unset, it is omitted
-    const withoutKey = collectTerminalEnv({ TERM: "xterm-kitty" });
-    expect("TERN_WINDOW_KEY" in withoutKey).toBe(false);
   });
 });

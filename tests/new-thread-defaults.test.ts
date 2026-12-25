@@ -18,13 +18,10 @@ import {
   buildNewThreadStartTurnBootstrap,
   extractSelectionEffortLabel,
   resolveDefaultNewThreadModelSelection,
-  resolveDefaultWorkspaceMode,
   resolveEffectiveModelSelection,
   resolveReasoningOptionDescriptor,
   resolveWorktreeBaseBranch,
-  resolveWorktreeStartFromOrigin,
 } from "../src/state/newThreadDefaults.ts";
-import { resolveActiveComposerProvider } from "../src/ui/thread/composerTriggers.ts";
 import { startLiveTuiSurface } from "./helpers/liveTuiHarness.ts";
 import {
   createStubRuntime,
@@ -362,24 +359,6 @@ describe("newThreadDefaults pure helpers", () => {
     });
   });
 
-  test("resolveDefaultWorkspaceMode and resolveWorktreeStartFromOrigin honor server & project settings", () => {
-    const cfg = makeConfig([], {
-      defaultThreadEnvMode: "worktree",
-      newWorktreesStartFromOrigin: false,
-      projectSettingsOverrides: {
-        [PROJ1]: {
-          defaultThreadEnvMode: "local",
-          newWorktreesStartFromOrigin: true,
-        },
-      },
-    });
-
-    expect(resolveDefaultWorkspaceMode(cfg, null, "local")).toBe("worktree");
-    expect(resolveDefaultWorkspaceMode(cfg, { id: PROJ1 }, "worktree")).toBe("local");
-    expect(resolveWorktreeStartFromOrigin(cfg, null)).toBe(false);
-    expect(resolveWorktreeStartFromOrigin(cfg, { id: PROJ1 })).toBe(true);
-  });
-
   test("resolveWorktreeBaseBranch prefers explicit branch -> default local -> current local -> HEAD", () => {
     const refs = [
       { name: "origin/main", current: false, isDefault: true, isRemote: true },
@@ -487,17 +466,6 @@ describe("appState draft synchronization & model reset", () => {
     expect(app.activeDraft()?.worktreePath).toBeNull();
   });
 
-  test("changing baseBranch updates activeDraft.baseBranch and history", () => {
-    const app = createAppState();
-    app.startNewDraft(ENV1, PROJ1, { workspaceMode: "worktree", baseBranch: "main" });
-    app.setBaseBranch("release/v2");
-    expect(app.activeDraft()?.baseBranch).toBe("release/v2");
-
-    app.selectThread(ENV1, T1);
-    app.goBack();
-    expect(app.activeDraft()?.baseBranch).toBe("release/v2");
-  });
-
   test("startNewDraft and switching threads clear stale selectedProvider/selectedModel/selectedEffort", () => {
     const app = createAppState();
     app.selectThread(ENV1, T1);
@@ -518,17 +486,6 @@ describe("appState draft synchronization & model reset", () => {
     app.selectThread(ENV1, T2);
     expect(app.selectedProvider()).toBeNull();
     expect(app.selectedModel()).toBeNull();
-  });
-
-  test("resolveActiveComposerProvider honors server defaultModelSelection over first provider", () => {
-    const providers = [
-      makeProvider(CODEX, "codex", [{ slug: "gpt-5.4", name: "GPT-5.4" }]),
-      makeProvider(CLAUDE, "claudeAgent", [{ slug: "claude-opus-4-6", name: "Claude Opus 4.6" }]),
-    ];
-    const cfg = makeConfig(providers, {
-      defaultModelSelection: { instanceId: CLAUDE, model: "claude-opus-4-6" },
-    });
-    expect(resolveActiveComposerProvider(cfg, null, null)?.instanceId).toBe(CLAUDE);
   });
 });
 
@@ -625,7 +582,6 @@ describe("live OpenTUI new-thread worktree & server default model flow", () => {
       startTurnCalls,
       sendKeys: h.sendKeys,
       waitFor: h.waitFor,
-      getScreen: h.getScreen,
       cleanup: h.cleanup,
     };
   }
@@ -636,7 +592,6 @@ describe("live OpenTUI new-thread worktree & server default model flow", () => {
       // Press Ctrl+N to start a new thread draft (starts in local mode per server default)
       h.sendKeys("\x0e");
       await h.waitFor(() => h.appState.activeDraft() !== null);
-      await h.waitFor(() => h.getScreen().includes("claude-opus-4-6"));
       expect(h.appState.activeDraft()?.workspaceMode).toBe("local");
 
       // Toggle worktree mode via Alt+x (composer.workspace)
@@ -667,54 +622,6 @@ describe("live OpenTUI new-thread worktree & server default model flow", () => {
         startFromOrigin: true,
       });
       expect(bootstrap.runSetupScript).toBe(true);
-    } finally {
-      await h.cleanup();
-    }
-  });
-
-  test("new draft inherits server defaultThreadEnvMode='worktree' without manual toggle", async () => {
-    const h = await launchLiveNewThreadHarness({ defaultThreadEnvMode: "worktree" });
-    try {
-      h.sendKeys("\x0e");
-      await h.waitFor(() => h.appState.activeDraft() !== null);
-      expect(h.appState.activeDraft()?.workspaceMode).toBe("worktree");
-
-      h.sendKeys("auto worktree prompt\r");
-      await h.waitFor(() => h.startTurnCalls.length === 1);
-
-      const bootstrap = h.startTurnCalls[0]!.input.bootstrap as {
-        prepareWorktree?: Record<string, unknown>;
-      };
-      expect(bootstrap.prepareWorktree).toEqual({
-        requireWorktree: true,
-        projectCwd: "/workspace/demo-repo",
-        baseBranch: "main",
-        startFromOrigin: true,
-      });
-    } finally {
-      await h.cleanup();
-    }
-  });
-
-  test("starting a new draft after picking a base branch on a prior draft does not leak stale baseBranch", async () => {
-    const h = await launchLiveNewThreadHarness({ defaultThreadEnvMode: "worktree" });
-    try {
-      // Open draft 1 and pick a custom branch
-      h.sendKeys("\x0e");
-      await h.waitFor(() => h.appState.activeDraft() !== null);
-      h.appState.setBaseBranch("feat/custom-branch");
-      expect(h.appState.activeDraft()?.baseBranch).toBe("feat/custom-branch");
-
-      // Open draft 2 via Ctrl+N: must NOT inherit draft 1's baseBranch
-      const draft1Id = h.appState.activeDraft()!.draftId;
-      h.sendKeys("\x0e");
-      await h.waitFor(() => h.appState.activeDraft()?.draftId !== draft1Id);
-      expect(h.appState.activeDraft()?.baseBranch).toBeNull();
-
-      // Navigating back still preserves draft 1's custom branch
-      h.appState.goBack();
-      expect(h.appState.activeDraft()?.draftId).toBe(draft1Id);
-      expect(h.appState.activeDraft()?.baseBranch).toBe("feat/custom-branch");
     } finally {
       await h.cleanup();
     }

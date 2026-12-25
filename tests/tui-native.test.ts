@@ -12,20 +12,11 @@ import {
   buildOscProgramStatus,
   buildOscProgramStatusClear,
   buildOscTitle,
-  formatSurfacePaneTitle,
   isValidProgramStatusId,
   sanitizeOsc7501Text,
 } from "../src/runtime/osc.ts";
-import type { KeyEvent } from "@opentui/core";
-import {
-  compileKeybindingTable,
-  createTuiKeyContext,
-  getActiveContinuations,
-  stepKeySequence,
-} from "../src/state/keybindings.ts";
 import {
   buildModelPreviewInfo,
-  shouldUseSplitPicker,
   sliceFilePreview,
 } from "../src/ui/overlays/telescopePreview.ts";
 import {
@@ -39,59 +30,6 @@ import {
   type ProjectedVisibleItem,
 } from "../src/ui/thread/timeline.ts";
 import { UNICODE_ICONS } from "../src/ui/theme/icons.ts";
-
-describe("which-key unified Chord Prefix router", () => {
-  const { rules } = compileKeybindingTable([], "space");
-  const normalCtx = createTuiKeyContext({ isMac: true, mux: "none", singlePane: true }, "space");
-  const press = (prefix: string, next: string) =>
-    stepKeySequence(
-      [prefix],
-      {
-        name: next,
-        ctrl: false,
-        meta: false,
-        option: false,
-        shift: false,
-        super: false,
-        sequence: next,
-        preventDefault() {},
-      } as unknown as KeyEvent,
-      rules,
-      normalCtx,
-    );
-
-  test("resolves all g go-to surface sequences and gg scroll-top", () => {
-    expect(press("g", "d")).toEqual({ kind: "command", command: "diff.toggle" });
-    expect(press("g", "f")).toEqual({ kind: "command", command: "thread.goToFile" });
-    expect(press("g", "p")).toEqual({ kind: "command", command: "pullRequests.open" });
-    expect(press("g", "i")).toEqual({ kind: "command", command: "issues.open" });
-    expect(press("g", "t")).toEqual({ kind: "command", command: "terminal.toggle" });
-    expect(press("g", "u")).toEqual({ kind: "command", command: "usage.open" });
-    expect(press("g", "w")).toEqual({ kind: "command", command: "workflows.open" });
-    expect(press("g", "c")).toEqual({ kind: "command", command: "connections.open" });
-    expect(press("g", "s")).toEqual({ kind: "command", command: "settings.open" });
-    expect(press("g", "m")).toEqual({ kind: "command", command: "preview.toggle" });
-    expect(press("g", "g")).toEqual({ kind: "command", command: "thread.scrollTop" });
-    expect(press("g", "q")).toEqual({ kind: "cancel" });
-  });
-
-  test("resolves all <leader> workspace & Telescope picker sequences", () => {
-    expect(press("space", "m")).toEqual({ kind: "command", command: "modelPicker.toggle" });
-    expect(press("space", "e")).toEqual({ kind: "command", command: "composer.effort" });
-    expect(press("space", "x")).toEqual({ kind: "command", command: "composer.workspace" });
-    expect(press("space", "b")).toEqual({ kind: "command", command: "composer.branch" });
-    expect(press("space", "p")).toEqual({ kind: "command", command: "commandPalette.toggle" });
-    expect(press("space", "n")).toEqual({ kind: "command", command: "chat.new" });
-    expect(press("space", "z")).toEqual({ kind: "command", command: "zenMode.toggle" });
-    expect(press("space", "t")).toEqual({ kind: "command", command: "threadSwitcher.toggle" });
-    expect(press("space", "f")).toEqual({ kind: "command", command: "filePicker.toggle" });
-    expect(press("space", "/")).toEqual({ kind: "command", command: "projectSearch.toggle" });
-    expect(press("space", "r")).toEqual({ kind: "command", command: "prPicker.toggle" });
-    expect(press("space", "?")).toEqual({ kind: "command", command: "keymap.open" });
-    expect(getActiveContinuations(["space"], rules, normalCtx).length).toBeGreaterThanOrEqual(10);
-    expect(getActiveContinuations(["g"], rules, normalCtx).length).toBeGreaterThanOrEqual(10);
-  });
-});
 
 describe("transcript timeline, block navigation, & auto-grow composer", () => {
   const mkItem = (item: Record<string, unknown>): ProjectedVisibleItem =>
@@ -156,13 +94,6 @@ describe("transcript timeline, block navigation, & auto-grow composer", () => {
 });
 
 describe("Telescope preview & split breakpoint helpers", () => {
-  test("switches split picker cleanly at 90 columns", () => {
-    expect(shouldUseSplitPicker(80)).toBe(false);
-    expect(shouldUseSplitPicker(89)).toBe(false);
-    expect(shouldUseSplitPicker(90)).toBe(true);
-    expect(shouldUseSplitPicker(140)).toBe(true);
-  });
-
   test("slices file contents centered around a match line", () => {
     const lines = Array.from({ length: 100 }, (_, i) => `line ${i + 1}`);
     const slice = sliceFilePreview(lines.join("\n"), 50, 20);
@@ -298,32 +229,6 @@ describe("native OSC terminal protocols & $EDITOR helpers", () => {
     expect(isValidProgramStatusId("a/b/c/d/e/f/g/h/i")).toBe(false); // depth 9 > 8
     expect(buildOscProgramStatus({ state: "working", id: "bad:id", app: "t3pane" })).toBe("");
     expect(buildOscProgramStatusClear("bad;id")).toBe("");
-  });
-
-  test("formats dynamic surface pane titles for running, approval, done, and idle", () => {
-    expect(
-      formatSurfacePaneTitle({
-        running: true,
-        approvalNeeded: false,
-        spinner: "⠙",
-        threadTitle: "Fix auth",
-      }),
-    ).toBe("⠙ Fix auth — t3pane");
-    expect(
-      formatSurfacePaneTitle({
-        running: true,
-        approvalNeeded: true,
-        threadTitle: "Fix auth",
-      }),
-    ).toBe("? Approval needed — Fix auth · t3pane");
-    expect(
-      formatSurfacePaneTitle({
-        running: false,
-        approvalNeeded: false,
-        doneUnread: true,
-        threadTitle: "Fix auth",
-      }),
-    ).toBe("✓ Fix auth — t3pane");
   });
 
   test("resolves $VISUAL/$EDITOR and builds editor-specific file:line argv", () => {

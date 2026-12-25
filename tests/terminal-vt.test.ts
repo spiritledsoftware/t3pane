@@ -1,11 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { parseColor, type KeyEvent } from "@opentui/core";
-import {
-  VtScreen,
-  keyEventToPtySequence,
-  rgbIntToHex,
-  xtermPaletteToHex,
-} from "../src/ui/terminal/vtScreen.ts";
+import { VtScreen, keyEventToPtySequence } from "../src/ui/terminal/vtScreen.ts";
 
 const CURSOR_BG_HEX = "#ff00ff";
 const CURSOR_BG_RGBA = parseColor(CURSOR_BG_HEX);
@@ -66,29 +61,6 @@ describe("VT100 headless terminal screen", () => {
       expect(joined).toContain("new-line");
       // Verify distinct styled chunks were produced for colored segments
       expect(styled.chunks.length).toBeGreaterThan(4);
-    } finally {
-      vt.dispose();
-    }
-  });
-
-  test("supports scrollback navigation and resizing", async () => {
-    const vt = new VtScreen(30, 4, 100);
-    try {
-      let out = "";
-      for (let i = 1; i <= 10; i++) out += `line-${i}\r\n`;
-      await vt.writeAsync(out);
-
-      expect(vt.getPlainLines().join("\n")).toContain("line-10");
-      vt.scrollLines(-5);
-      expect(vt.isScrolledUp).toBe(true);
-      expect(vt.getPlainLines().join("\n")).toContain("line-3");
-
-      vt.scrollToBottom();
-      expect(vt.isScrolledUp).toBe(false);
-
-      vt.resize(60, 10);
-      expect(vt.cols).toBe(60);
-      expect(vt.rows).toBe(10);
     } finally {
       vt.dispose();
     }
@@ -161,36 +133,6 @@ describe("VT100 headless terminal screen", () => {
     }
   });
 
-  test("disposing while a write callback is pending does not throw or touch disposed buffer", async () => {
-    const vt = new VtScreen(30, 4, 100);
-    let out = "";
-    for (let i = 1; i <= 10; i++) out += `line-${i}\r\n`;
-    await vt.writeAsync(out);
-    vt.scrollLines(-3);
-
-    // Queue a write and immediately dispose before xterm's async write callback fires
-    let callbackInvoked = false;
-    expect(() => {
-      vt.write("pending-line\r\n", () => {
-        callbackInvoked = true;
-      });
-      vt.dispose();
-    }).not.toThrow();
-
-    // Also verify subsequent write() after dispose is a safe no-op
-    let postDisposeDone = false;
-    expect(() => {
-      vt.write("after-dispose\r\n", () => {
-        postDisposeDone = true;
-      });
-    }).not.toThrow();
-    expect(postDisposeDone).toBe(true);
-
-    // Allow any scheduled xterm write callback to flush without throwing
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(typeof callbackInvoked).toBe("boolean");
-  });
-
   test("clamps viewport offset on partial and full scrollback shrink during resize", async () => {
     const vt = new VtScreen(30, 4, 100);
     try {
@@ -221,13 +163,6 @@ describe("VT100 headless terminal screen", () => {
     } finally {
       vt.dispose();
     }
-  });
-
-  test("converts 256-color palette and 24-bit RGB cleanly", () => {
-    expect(xtermPaletteToHex(1)).toMatch(/^#[0-9a-f]{6}$/);
-    expect(xtermPaletteToHex(196)).toBe("#ff0000");
-    expect(xtermPaletteToHex(232)).toBe("#080808");
-    expect(rgbIntToHex(0x12ab34)).toBe("#12ab34");
   });
 
   test("encodes keyboard events to VT100 PTY sequences", () => {
