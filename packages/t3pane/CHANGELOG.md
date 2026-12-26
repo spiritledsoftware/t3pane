@@ -1,5 +1,11 @@
 # t3pane
 
+## 0.5.2
+
+### Patch Changes
+
+- [#114](https://github.com/spiritledsoftware/t3pane/pull/114) [`2ef91e5`](https://github.com/spiritledsoftware/t3pane/commit/2ef91e552e5901509e49b7a78c6bc590ec9c6a27) Thanks [@ian-pascoe](https://github.com/ian-pascoe)! - Coalesce bursty VT100 terminal screen renders with a 16ms leading+trailing scheduler while preserving 0ms idle echo latency.
+
 ## 0.5.1
 
 ### Patch Changes
