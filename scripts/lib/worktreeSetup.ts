@@ -501,6 +501,63 @@ const populateWorktree = ({ layout, pin }: { readonly layout: Layout; readonly p
 };
 
 /**
+ * Attempts `git submodule update --init vendor/t3code` when the submodule is uninitialised (no `.git` entry).
+ * Returns `populated` if the submodule becomes healthy, or `failed` with an actionable message otherwise.
+ */
+export const initSubmodule = (root: string, fallbackMessage?: string): WorktreeSetupResult => {
+  const inspection = inspectCheckout(root);
+  if (inspection.kind === "healthy") return inspection;
+  if (inspection.kind !== "uninitialised") {
+    return {
+      kind: "failed",
+      message: fallbackMessage ?? `${SUBMODULE} is not initialised; run: ${INIT_COMMAND}`,
+    };
+  }
+
+  const subPath =
+    git(["-C", root, "config", "--file", ".gitmodules", "--get", `submodule.${SUBMODULE}.path`]).out || SUBMODULE;
+  const gitfile = path.join(root, subPath, ".git");
+  let stat: fs.Stats | undefined;
+  try {
+    stat = fs.lstatSync(gitfile, { throwIfNoEntry: false });
+  } catch (error) {
+    return {
+      kind: "failed",
+      message: `could not inspect ${subPath}/.git (${formatError(error)}); run: ${INIT_COMMAND}`,
+    };
+  }
+  if (stat !== undefined) {
+    return {
+      kind: "failed",
+      message: fallbackMessage ?? `${subPath}/.git is invalid; move ${subPath} aside and run: ${INIT_COMMAND}`,
+    };
+  }
+
+  const init = spawnSync("git", ["-C", root, "submodule", "update", "--init", "--", subPath], {
+    encoding: "utf8",
+    env: childEnv(),
+  });
+  const initErr = (init.stderr ?? "").trim() || (init.error ? formatError(init.error) : "");
+  if (init.status !== 0 || init.error) {
+    const detail = initErr ? ` (${initErr})` : "";
+    return {
+      kind: "failed",
+      message: `could not initialise ${subPath} via ${INIT_COMMAND}${detail}; run: ${INIT_COMMAND}`,
+    };
+  }
+
+  const after = inspectCheckout(root);
+  if (after.kind === "healthy") {
+    return { kind: "populated", message: `initialised ${subPath} via ${INIT_COMMAND}` };
+  }
+  const detail = "message" in after ? after.message : `${subPath} is still not healthy`;
+  return {
+    kind: "failed",
+    message: `${INIT_COMMAND} exited 0 but ${subPath} is still uninitialised (${detail}); run: ${INIT_COMMAND}`,
+  };
+};
+
+/**
  * Checks, populates (for linked worktrees when main has objects), or repairs the `vendor/t3code` submodule at `root`.
  * Healthy checkouts are untouched.
  */
