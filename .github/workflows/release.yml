@@ -25,14 +25,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: darwin-arm64
-            runner: macos-15
-            bun_target: bun-darwin-arm64
-            install_flags: ""
-          - label: darwin-x64
-            runner: macos-15
-            bun_target: bun-darwin-x64
-            install_flags: "--os=darwin --cpu=x64"
           - label: linux-x64
             runner: ubuntu-24.04
             bun_target: bun-linux-x64
@@ -97,8 +89,69 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
+  build-macos:
+    name: Build (darwin-arm64 + darwin-x64)
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: ./.github/actions/checkout-t3code
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Cache Bun packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-${{ runner.arch }}-
+      - name: Verify tag matches package version
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          VERSION=$(node -p "require('./packages/t3pane/package.json').version")
+          if [ "$TAG" != "v$VERSION" ]; then
+            echo "::error::Tag $TAG does not match packages/t3pane/package.json version v$VERSION"
+            exit 1
+          fi
+      - name: Build, package, & smoke-test darwin-arm64
+        run: |
+          bun install --frozen-lockfile
+          bun run scripts/build.ts --compile --target bun-darwin-arm64 --outfile stage/darwin-arm64/t3pane
+          cp LICENSE README.md stage/darwin-arm64/
+          mkdir -p dist
+          archive="t3pane-darwin-arm64.tar.gz"
+          COPYFILE_DISABLE=1 tar -czf "dist/$archive" -C stage/darwin-arm64 t3pane LICENSE README.md
+          (cd dist && shasum -a 256 "$archive" > "$archive.sha256")
+          cat "dist/$archive.sha256"
+
+          # Smoke-test native arm64 binary via install.sh
+          T3PANE_BASE_URL="file://$PWD/dist" T3PANE_INSTALL_DIR="$RUNNER_TEMP/bin" sh install.sh
+          "$RUNNER_TEMP/bin/t3pane" --version
+          "$RUNNER_TEMP/bin/t3pane" --help >/dev/null
+      - name: Build & package darwin-x64
+        run: |
+          bun install --frozen-lockfile --os=darwin --cpu=x64
+          bun run scripts/build.ts --compile --target bun-darwin-x64 --outfile stage/darwin-x64/t3pane
+          cp LICENSE README.md stage/darwin-x64/
+          archive="t3pane-darwin-x64.tar.gz"
+          COPYFILE_DISABLE=1 tar -czf "dist/$archive" -C stage/darwin-x64 t3pane LICENSE README.md
+          (cd dist && shasum -a 256 "$archive" > "$archive.sha256")
+          cat "dist/$archive.sha256"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: t3pane-darwin
+          path: dist/
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
   publish-release:
-    needs: [build]
+    needs: [build, build-macos]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
