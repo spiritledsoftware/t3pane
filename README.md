@@ -26,7 +26,7 @@
 - **Terminal-Native Superpowers:**
   - **`$EDITOR` Integration:** `Ctrl+G` in the composer opens your draft in `$VISUAL`/`$EDITOR` (sibling mux pane with live sync on save in split mode, or clean TTY suspend/resume in `--single`), and `e` / `gf` opens files at exact `file:line` from Files, Diffs, PR Diff, and Thread blocks.
   - **Telescope-Style 2-Column Pickers:** Fuzzy list + live right-hand preview (`>= 90` cols; auto 1-col fallback when narrow) for Thread Switcher (`Space t`), File Picker (`Ctrl+P` / `Space f`), Project Content Search (`Space /`), Pull Request Picker (`Space r`), and Model Picker (`Space m`).
-  - **Native Terminal Protocols:** OSC 7501 Program Status Protocol (`working`, `blocked` with `permission`/`question`/`auth`, `done`, `error`, and `idle` for native progress and status indicators in Rex, herdr, and other OSC 7501-compatible terminals), OSC 52 clipboard over the active attach TTY (works across SSH & remote multiplexers), OSC 8 clickable hyperlinks (`Cmd+click` on PRs/issues/URLs/files), dynamic OSC 2 pane titles (`⠋ Fix auth — t3pane`, `? Approval needed — t3pane`), and OSC 9 / OSC 777 approval & completion notifications.
+  - **Native Terminal Protocols:** OSC 7501 Program Status Protocol (`working`, `blocked` with `permission`/`question`/`auth`, `done`, `error`, and `idle` for native progress and status indicators in Rex, herdr, and other OSC 7501-compatible terminals), OSC 52 clipboard over the active attach TTY (works across SSH & remote multiplexers), OSC 8 clickable hyperlinks (`Cmd+click` on PRs/issues/URLs/files), dynamic OSC 2 pane titles (`⠋ Fix auth — t3pane`, `? Approval needed — Fix auth · t3pane`), and OSC 9 / OSC 777 approval & completion notifications.
 - **Full Stock T3 Code Workspace Parity:**
   - **Sidebar:** Live multi-environment aggregation across all connected servers (with per-env filter `e` & badges), Inbox shelves (`Working` / `Snoozed` / `Settled`) + project-folder ("Boring Sidebar") toggle, thread groups, pinning, snoozing, settling, inline rename, quick-jump (`1`–`9`), search, and linked PR badges.
   - **Thread View & Composer:** Live streaming Markdown, collapsible reasoning & work-log groups, tool calls, subagent trees with **Open in Split Pane**, checkpoints with revert/undo, proposed plans, inline `@`-mentions & `/` slash commands, active-provider-first model/effort/permission/worktree/base-branch controls, prompt stash, queued message steer/cancel, and interactive approval / `ask_question` / masked secret-request cards.
@@ -100,10 +100,10 @@ Without `bun link`, run directly with `bun src/cli.ts ...`.
 | --- | --- | --- | --- | --- | --- |
 | **Rex** | `REX_BLOCK` / `REX_SESSION` | Yes (`rex split`) | Yes (`session.new_layer`) | Yes | Yes / Yes |
 | **Tern** | `TERN_PANE` + `TERN_PANE_SOCKET` | Yes (daemon IPC) | In-pane modal fallback | Yes (Tern login shell) | Yes / Yes |
-| **tmux** | `TMUX` | Yes (`split-window`) | `tmux >= 3.7` (`display-popup`) | Yes | Yes / Yes |
-| **zellij** | `ZELLIJ` | Yes (`new-pane`) | Yes (`--floating`) | Yes | Direction only |
-| **herdr** | `HERDR_*` | Yes (`herdr split`) | In-pane modal fallback | Yes | Yes / Yes |
-| **herdr-app** | `HERDR_APP_*` | Yes | In-pane modal fallback | Yes | Yes / Yes |
+| **tmux** | `TMUX` | Yes (`split-window`) | `tmux >= 3.7` (`new-pane`) | Yes | Yes / Yes |
+| **zellij** | `ZELLIJ` + `ZELLIJ_PANE_ID` | Yes (`new-pane`) | Yes (`--floating`) | Yes | Yes / Yes |
+| **herdr** | `HERDR_*` | Yes (daemon JSON-RPC) | In-pane modal fallback | Yes | Yes / Yes |
+| **herdr-app** | `HC_TERMINAL_ID` + `HC_TERMINAL_SOCKET` | Yes | In-pane modal fallback | Yes | Yes / Yes |
 | **Plain / `--single`** | Fallback | Single-pane layout | In-pane modal | Server PTY (`TerminalSurface`) | In-pane (`F6`) |
 
 Override detection with `--mux <auto|rex|tern|herdr|herdr-app|tmux|zellij|none>`.
@@ -208,11 +208,12 @@ Mirrors stock T3 Code with terminal-safe `Ctrl`/`Alt` chords (plus Kitty keyboar
     "nerdFontIcons": false,
     "transparentBackground": false,
     "compactChrome": "auto",
-    "ansiColors": false
+    "ansiColors": false,
+    "leaderKey": "space"
   }
   ```
 - **UI Preferences & Theme:** `~/.config/t3pane/preferences.json`
-- **Custom Keybindings:** `~/.config/t3pane/keybindings.json` (array of `{ "key": "alt+k", "command": "commandPalette.toggle" }` overrides)
+- **Custom Keybindings:** `~/.t3/userdata/tui-keybindings.json` (JSONC array of `{ "key": "alt+k", "command": "commandPalette.toggle" }` overrides; `"command": null` unbinds; legacy `~/.config/t3pane/keybindings.json` is migrated automatically)
 - **Runtime Cache & DPoP Key:** `~/.local/state/t3pane/`
 
 ---
@@ -238,11 +239,11 @@ bunx oxlint src tests
 bun test tests/protocol.test.ts
 bun test tests/mux.test.ts
 bun test tests/storage.test.ts
-bun test tests/theme.test.ts
+bun test tests/tui-visuals.test.ts
 bun test tests/keybindings.test.ts
 bun test tests/tui-settings.test.ts
 bun test tests/tui-native.test.ts
-bun test tests/multi-env.test.ts
+bun test tests/project-scope.test.ts
 bun test tests/terminal-vt.test.ts
 bun test tests/pr-diff-parser.test.ts
 bun test tests/daemon.test.ts
