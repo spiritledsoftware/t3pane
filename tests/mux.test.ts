@@ -6,6 +6,7 @@ import { describe, expect, test } from "bun:test";
 import { detectMuxCandidates } from "../src/mux/detect.ts";
 import { parseSemverPair, versionAtLeast } from "../src/mux/exec.ts";
 import { HerdrMuxProvider } from "../src/mux/providers/herdr.ts";
+import { HerdrAppMuxProvider } from "../src/mux/providers/herdrApp.ts";
 import {
   RexMuxProvider,
   buildRexFloatPayload,
@@ -18,8 +19,10 @@ import {
   extractTmuxSocket,
 } from "../src/mux/providers/tmux.ts";
 import {
+  ZellijMuxProvider,
   buildZellijFloatArgs,
   computeZellijTopRightGeometry,
+  parseZellijNumericPaneId,
 } from "../src/mux/providers/zellij.ts";
 
 describe("mux detection & capabilities", () => {
@@ -501,5 +504,188 @@ describe("RexMuxProvider.openShell", () => {
       "Shell",
       "--focus=true",
     ]);
+  });
+
+  test("honors explicit constructor options without leaking process.env.REX_*", async () => {
+    const prevServer = process.env.REX_SERVER;
+    const prevSession = process.env.REX_SESSION;
+    const prevBlock = process.env.REX_BLOCK;
+    process.env.REX_SERVER = "unix:///host/rex.sock";
+    process.env.REX_SESSION = "host-session";
+    process.env.REX_BLOCK = "host-block";
+
+    try {
+      const explicitCalls: Array<readonly string[]> = [];
+      const explicitMux = new RexMuxProvider({
+        server: undefined,
+        session: undefined,
+        block: undefined,
+        exec: async (argv) => {
+          explicitCalls.push(argv);
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({ block_id: "whoami-block", session_id: "whoami-session" }),
+            stderr: "",
+          };
+        },
+      });
+
+      const current = await explicitMux.findCurrentPane();
+      expect(current).toBe("whoami-block");
+      expect(explicitCalls).toEqual([["rex", "whoami", "--json"]]);
+
+      // Empty string options also do not fall back to host process.env
+      const scopedCalls: Array<readonly string[]> = [];
+      const scopedMux = new RexMuxProvider({
+        server: "",
+        session: "",
+        block: "custom-block",
+        exec: async (argv) => {
+          scopedCalls.push(argv);
+          return { exitCode: 0, stdout: JSON.stringify({ block_id: "new-1" }), stderr: "" };
+        },
+      });
+      await scopedMux.openShell("/tmp/work", { direction: "down" });
+      expect(scopedCalls[0]).not.toContain("-S");
+      expect(scopedCalls[0]).not.toContain("host-session");
+      expect(scopedCalls[0]).not.toContain("host-block");
+      expect(scopedCalls[0]).toContain("custom-block");
+
+      // Omitting options altogether still falls back to process.env.REX_*
+      const envMux = new RexMuxProvider();
+      expect(await envMux.findCurrentPane()).toBe("host-block");
+    } finally {
+      if (prevServer === undefined) delete process.env.REX_SERVER;
+      else process.env.REX_SERVER = prevServer;
+      if (prevSession === undefined) delete process.env.REX_SESSION;
+      else process.env.REX_SESSION = prevSession;
+      if (prevBlock === undefined) delete process.env.REX_BLOCK;
+      else process.env.REX_BLOCK = prevBlock;
+    }
+  });
+});
+
+describe("HerdrAppMuxProvider.focusPane", () => {
+  test("throws when target pane is missing so SurfaceManager stale-surface recovery runs", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3p-ha-"));
+    const sockPath = path.join(tmpDir, "hc.sock");
+    const server = net.createServer((socket) => {
+      let buf = "";
+      socket.on("data", (chunk) => {
+        buf += chunk.toString("utf8");
+        const lines = buf.split("\n");
+        buf = lines.pop() ?? "";
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          const req = JSON.parse(line) as { id: number; method: string };
+          if (req.method === "doc.get") {
+            socket.write(
+              `${JSON.stringify({
+                jsonrpc: "2.0",
+                id: req.id,
+                result: {
+                  blocks: [{ id: "pane-live", content: { terminal: "term-live" } }],
+                },
+              })}\n`,
+            );
+          }
+        }
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(sockPath, resolve));
+    try {
+      const mux = new HerdrAppMuxProvider(sockPath, "term-live", "/bin/true");
+      await expect(mux.focusPane("term-missing")).rejects.toThrow(
+        "herdr-app could not resolve pane for terminal term-missing",
+      );
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("ZellijMuxProvider invalid originPaneId guards", () => {
+  test("parseZellijNumericPaneId rejects invalid non-empty IDs instead of coercing null to 0", () => {
+    expect(parseZellijNumericPaneId("terminal_0")).toBe(0);
+    expect(parseZellijNumericPaneId("0")).toBe(0);
+    expect(parseZellijNumericPaneId("terminal_12")).toBe(12);
+    expect(parseZellijNumericPaneId("plugin_1")).toBeNull();
+    expect(parseZellijNumericPaneId("invalid-pane")).toBeNull();
+    expect(parseZellijNumericPaneId("")).toBeNull();
+    expect(parseZellijNumericPaneId(undefined)).toBeNull();
+  });
+
+  test("openSplit and openFloat do not match terminal_0 when originPaneId is invalid", async () => {
+    const calls: Array<readonly string[]> = [];
+    const execMock: NonNullable<ConstructorParameters<typeof ZellijMuxProvider>[2]> = async (
+      argv,
+    ) => {
+      calls.push(argv);
+      if (argv.includes("list-panes")) {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify([
+            {
+              id: 0,
+              is_plugin: false,
+              exited: false,
+              tab_id: 7,
+              pane_x: 10,
+              pane_y: 0,
+              pane_columns: 80,
+              pane_rows: 40,
+            },
+          ]),
+          stderr: "",
+        };
+      }
+      if (argv.includes("list-tabs")) {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify([{ tab_id: 7, are_floating_panes_visible: true }]),
+          stderr: "",
+        };
+      }
+      if (argv.includes("new-pane")) {
+        return { exitCode: 0, stdout: "terminal_9\n", stderr: "" };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+
+    const mux = new ZellijMuxProvider("sess-1", "terminal_0", execMock);
+
+    // Invalid originPaneId must NOT query/hide floating panes on terminal_0's tab
+    await mux.openSplit(["t3pane", "attach"], {
+      direction: "right",
+      originPaneId: "plugin_1",
+      focus: true,
+    });
+    expect(calls.some((c) => c.includes("hide-floating-panes"))).toBe(false);
+    expect(calls.some((c) => c.includes("list-panes"))).toBe(false);
+
+    // Invalid originPaneId must NOT resolve terminal_0's geometry for top-right float (falls back to %)
+    calls.length = 0;
+    await mux.openFloat(["t3pane", "attach"], {
+      widthCols: 38,
+      heightRows: 26,
+      anchor: "top-right",
+      originPaneId: "plugin_1",
+      focus: true,
+    });
+    expect(calls.some((c) => c.includes("list-panes"))).toBe(false);
+    const floatCall = calls.find((c) => c.includes("--floating"));
+    expect(floatCall).toBeDefined();
+    expect(floatCall!.some((arg) => arg.endsWith("%"))).toBe(true);
+
+    // Valid terminal_0 DOES still match id === 0
+    calls.length = 0;
+    await mux.openSplit(["t3pane", "attach"], {
+      direction: "right",
+      originPaneId: "terminal_0",
+      focus: true,
+    });
+    expect(calls.some((c) => c.includes("hide-floating-panes"))).toBe(true);
   });
 });

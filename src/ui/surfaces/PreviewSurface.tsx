@@ -1,11 +1,46 @@
 import { useKeyboard } from "@opentui/solid";
 import { AsyncResult } from "effect/reactivity";
 import fs from "node:fs";
-import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { AutoScrollBox, KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TextInput, ToastStack } from "../components/Primitives.tsx";
 import { usePaneWidth } from "../paneWidth.tsx";
+
+const EXPLICIT_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+const HOST_PORT_SHORTHAND_RE =
+  /^(?:localhost|[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+):\d{1,5}(?:[/?#]|$)/i;
+
+export type ParsedPreviewUrlResult =
+  | { readonly ok: true; readonly url: string }
+  | { readonly ok: false; readonly reason: "unsupported-scheme" | "invalid" };
+
+/**
+ * Validates and normalizes user-entered URLs in the Preview surface URL prompt.
+ * Explicit non-http(s) schemes (e.g. `ftp://`, `file://`, `javascript:`, `data:`) are
+ * rejected instead of being masked with a prepended `https://`, while schemeless hosts
+ * and `host:port` shorthands (e.g. `localhost:3000`, `example.com`) default to `https://`.
+ */
+export function parsePreviewExternalUrl(rawInput: string): ParsedPreviewUrlResult {
+  const raw = rawInput.trim();
+  if (!raw) return { ok: false, reason: "invalid" };
+
+  const hasExplicitScheme = EXPLICIT_SCHEME_RE.test(raw) && !HOST_PORT_SHORTHAND_RE.test(raw);
+  const candidate = hasExplicitScheme ? raw : `https://${raw}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      if (hasExplicitScheme && !/^https?:\/\//i.test(raw)) {
+        return { ok: false, reason: "invalid" };
+      }
+      if (!parsed.hostname) return { ok: false, reason: "invalid" };
+      return { ok: true, url: parsed.toString() };
+    }
+    return { ok: false, reason: "unsupported-scheme" };
+  } catch {
+    return { ok: false, reason: "invalid" };
+  }
+}
 
 /**
  * Preview & Media surface:
@@ -37,6 +72,17 @@ export function PreviewSurface(props: { readonly focused?: boolean; readonly sta
   }));
 
   const thread = () => ui.activeThreadShell();
+  const threadScopeKey = createMemo(() => {
+    const t = thread();
+    return t ? `${t.environmentId}:${t.thread.id}` : null;
+  });
+
+  // Reset image selection whenever the active thread changes (CODING_STANDARDS.md §2.3)
+  createEffect(
+    on(threadScopeKey, () => {
+      setSelectedImagePath(null);
+    }),
+  );
 
   const previewListRes = useDynamicAtom(
     ui.runtime.registry,
@@ -151,15 +197,12 @@ export function PreviewSurface(props: { readonly focused?: boolean; readonly sta
         const rawUrl = urlPromptText().trim();
         setUrlPromptOpen(false);
         if (rawUrl) {
-          const normalized = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
-          try {
-            const parsed = new URL(normalized);
-            if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-              ui.openExternalUrl(parsed.toString());
-            } else {
-              ui.appState.pushToast("Only http:// and https:// URLs can be opened", "warning");
-            }
-          } catch {
+          const parsed = parsePreviewExternalUrl(rawUrl);
+          if (parsed.ok) {
+            ui.openExternalUrl(parsed.url);
+          } else if (parsed.reason === "unsupported-scheme") {
+            ui.appState.pushToast("Only http:// and https:// URLs can be opened", "warning");
+          } else {
             ui.appState.pushToast(`Invalid URL: ${rawUrl}`, "warning");
           }
         }
@@ -192,7 +235,12 @@ export function PreviewSurface(props: { readonly focused?: boolean; readonly sta
     }
   });
 
-  const activeImg = () => selectedImagePath() ?? viewedImages()[0] ?? null;
+  const activeImg = () => {
+    const selected = selectedImagePath();
+    const images = viewedImages();
+    if (selected && images.includes(selected)) return selected;
+    return images[0] ?? null;
+  };
 
   return (
     <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>

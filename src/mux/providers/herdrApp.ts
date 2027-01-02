@@ -196,7 +196,9 @@ export class HerdrAppMuxProvider implements MuxProvider {
 
   async focusPane(paneId: string): Promise<void> {
     const appPane = await this.resolveBlockPaneForTerminal(paneId, 500);
-    if (!appPane) return;
+    if (!appPane) {
+      throw new Error(`herdr-app could not resolve pane for terminal ${paneId}`);
+    }
     await this.runAppDo("pane.focus", { pane: appPane }, 2000);
   }
 

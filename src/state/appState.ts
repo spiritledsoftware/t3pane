@@ -225,9 +225,10 @@ export interface CreateAppStateOptions {
    */
   readonly initialTuiSettings?: Partial<TuiSettings>;
   /**
-   * Controls whether `TuiSettings` are loaded from, watched on, and saved to disk
-   * (`tui-settings.json`). Defaults to `true`. Set to `false` for full in-memory
-   * isolation (skips disk load, `watchTuiSettings`, and disk writes).
+   * Controls whether TUI settings & keybindings are watched on disk and `tui-settings.json`
+   * is loaded from and saved to disk. Defaults to `true`. Set to `false` for in-memory
+   * isolation (skips disk load/writes for `tui-settings.json`, `watchTuiSettings`, and
+   * `watchTuiKeybindings`).
    */
   readonly persistTuiSettings?: boolean;
 }
@@ -272,39 +273,57 @@ export function createAppState(options?: CreateAppStateOptions) {
     return fileErr ? [{ message: fileErr }, ...ruleDiags] : ruleDiags;
   });
 
-  // Live-reload `~/.t3/userdata/tui-settings.json` when edited externally
+  // Live-reload `~/.t3/userdata/tui-settings.json` and `tui-keybindings.json` when edited externally
+  let stopSettingsWatch: (() => void) | null = null;
+  let stopKeybindingsWatch: (() => void) | null = null;
   if (persistTuiSettings) {
-    watchTuiSettings((next) => {
+    stopSettingsWatch = watchTuiSettings((next) => {
       setTuiSettingsSignal(next);
+    });
+
+    stopKeybindingsWatch = watchTuiKeybindings((result) => {
+      if (!result.ok) {
+        const msg = result.error ?? "Invalid tui-keybindings.json";
+        setKeybindingFileError(msg);
+        pushToast(`Keybindings syntax error (keeping previous rules): ${msg}`, "warning");
+        return;
+      }
+      setKeybindingFileError(null);
+      setRawUserKeybindings(result.rules);
+      const diags = compiledKeybindingsBundle().diagnostics;
+      if (diags.length > 0) {
+        pushToast(
+          `Reloaded tui-keybindings.json with ${diags.length} invalid rule${diags.length === 1 ? "" : "s"} skipped`,
+          "warning",
+        );
+      }
     });
   }
 
-  // Live-reload `~/.t3/userdata/tui-keybindings.json` with debounced syntax error fallback
-  watchTuiKeybindings((result) => {
-    if (!result.ok) {
-      const msg = result.error ?? "Invalid tui-keybindings.json";
-      setKeybindingFileError(msg);
-      pushToast(`Keybindings syntax error (keeping previous rules): ${msg}`, "warning");
-      return;
-    }
-    setKeybindingFileError(null);
-    setRawUserKeybindings(result.rules);
-    const diags = compiledKeybindingsBundle().diagnostics;
-    if (diags.length > 0) {
-      pushToast(
-        `Reloaded tui-keybindings.json with ${diags.length} invalid rule${diags.length === 1 ? "" : "s"} skipped`,
-        "warning",
-      );
-    }
-  });
+  let disposed = false;
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    stopSettingsWatch?.();
+    stopSettingsWatch = null;
+    stopKeybindingsWatch?.();
+    stopKeybindingsWatch = null;
+  };
 
   const updateTuiSettings = (patch: Partial<TuiSettings>) => {
     if (!persistTuiSettings) {
       setTuiSettingsSignal((prev) => mergeTuiSettings(prev, patch));
       return;
     }
-    const next = saveTuiSettings(patch);
-    setTuiSettingsSignal(next);
+    try {
+      const next = saveTuiSettings(patch);
+      setTuiSettingsSignal(next);
+    } catch (err) {
+      pushToast(
+        `Could not save tui-settings.json: ${err instanceof Error ? err.message : String(err)}`,
+        "error",
+      );
+    }
   };
 
   const upsertKeybindingOverride = (
@@ -1137,6 +1156,7 @@ export function createAppState(options?: CreateAppStateOptions) {
     consumePreviewCommand,
     toasts,
     pushToast,
+    dispose,
   };
 }
 

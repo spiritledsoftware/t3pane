@@ -189,6 +189,44 @@ async function runDirectSinglePane(options: LaunchOptions): Promise<number> {
   return code;
 }
 
+export async function tryReattachExistingDaemon(options: {
+  readonly socketPath: string;
+  readonly originPaneId?: string | null;
+  readonly cwd: string;
+  readonly sendControl?: typeof sendControlCommand;
+  readonly attach?: typeof runAttach;
+}): Promise<number | null> {
+  const sendControl = options.sendControl ?? sendControlCommand;
+  const attach = options.attach ?? runAttach;
+
+  let pingOk = false;
+  try {
+    const ping = await sendControl(options.socketPath, { action: "ping" }, 1000);
+    pingOk = ping.ok;
+  } catch {
+    return null;
+  }
+  if (!pingOk) return null;
+
+  // Ping succeeded: a live daemon owns this socket. Propagate any reattach/attach
+  // failure instead of spawning a second daemon that would unlink the live socket.
+  const reattach = await sendControl(
+    options.socketPath,
+    {
+      action: "reattach",
+      originPaneId: options.originPaneId ?? undefined,
+      cwd: options.cwd,
+    },
+    5000,
+  );
+  if (!reattach.ok) {
+    throw new Error(
+      `Failed to reattach to running t3pane daemon: ${reattach.error ?? "reattach failed"}`,
+    );
+  }
+  return attach({ socketPath: options.socketPath, surfaceId: "main-thread" });
+}
+
 /**
  * Primary user entry point for `t3pane`.
  * - In `--single` or plain terminal: runs direct single-pane mode.
@@ -217,21 +255,14 @@ export async function launchT3Pane(options: LaunchOptions): Promise<number> {
   const existing = readLiveSession(options.sessionName);
 
   if (existing) {
-    try {
-      const ping = await sendControlCommand(existing.socketPath, { action: "ping" }, 1000);
-      if (ping.ok) {
-        await sendControlCommand(
-          existing.socketPath,
-          {
-            action: "reattach",
-            originPaneId: originPaneId ?? undefined,
-            cwd: options.cwd ?? process.cwd(),
-          },
-          5000,
-        );
-        return runAttach({ socketPath: existing.socketPath, surfaceId: "main-thread" });
-      }
-    } catch {}
+    const reattachCode = await tryReattachExistingDaemon({
+      socketPath: existing.socketPath,
+      originPaneId,
+      cwd: options.cwd ?? process.cwd(),
+    });
+    if (reattachCode !== null) {
+      return reattachCode;
+    }
   }
 
   // Spawn background daemon detached so `Detach` keeps `@t3tools/client-runtime` warm in RAM

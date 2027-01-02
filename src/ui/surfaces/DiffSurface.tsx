@@ -18,6 +18,7 @@ import {
   TextInput,
   ToastStack,
 } from "../components/Primitives.tsx";
+import { createLocalGitDiffController, execGitAsync } from "../diff/gitLocal.ts";
 import { parseUnifiedPatch } from "../diff/patchParser.ts";
 import { computeDiffPaneLayout, computeWorktreeDrawerLayout } from "../paneLayout.ts";
 import { usePaneWidth } from "../paneWidth.tsx";
@@ -163,31 +164,30 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
     setWorktrees(listGitWorktrees(root));
   });
 
+  const localDiffController = createLocalGitDiffController({
+    onLoading: setDiffLoading,
+    onDiff: setLocalDiffText,
+    onError: (msg) => ui.appState.pushToast(msg, "error"),
+  });
+
   // Read local git diff for "branch" or "unstaged" scopes
   createEffect(() => {
     const scope = ui.appState.diffScope();
     const dir = cwd();
     const ignoreWs = ui.appState.preferences().diffIgnoreWhitespace;
+    const base = scope === "branch" ? (ui.appState.baseBranch() ?? "HEAD") : null;
     void refreshTick();
-    if (scope === "latest" || !dir) return;
+    if (scope === "latest" || !dir) {
+      localDiffController.reset();
+      return;
+    }
 
-    setDiffLoading(true);
     const args = ["git", "-C", dir, "diff", ...(ignoreWs ? ["-w"] : [])];
-    if (scope === "branch") {
-      const base = ui.appState.baseBranch() ?? "HEAD";
+    if (base !== null) {
       args.push(base);
     }
-    const proc = Bun.spawn(args, { stdout: "pipe", stderr: "pipe" });
-    void new Response(proc.stdout)
-      .text()
-      .then((text) => {
-        setLocalDiffText(text);
-        setDiffLoading(false);
-      })
-      .catch(() => {
-        setLocalDiffText("");
-        setDiffLoading(false);
-      });
+    const cancel = localDiffController.run(args);
+    onCleanup(cancel);
   });
 
   const rawDiff = createMemo(() => {
@@ -270,20 +270,27 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
   const runGitLocal = async (args: string[], label: string) => {
     const dir = cwd();
     if (!dir) return;
-    const proc = Bun.spawnSync(["git", "-C", dir, ...args], { stdout: "pipe", stderr: "pipe" });
-    if (proc.exitCode === 0) {
-      ui.appState.pushToast(label, "success");
-      setRefreshTick((t) => t + 1);
-      const e = envId();
-      if (e) {
-        void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.vcs.refreshStatus, {
-          environmentId: e,
-          input: { cwd: dir },
-        });
+    try {
+      const res = await execGitAsync(dir, args);
+      if (res.exitCode === 0) {
+        ui.appState.pushToast(label, "success");
+        setRefreshTick((t) => t + 1);
+        const e = envId();
+        if (e) {
+          void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.vcs.refreshStatus, {
+            environmentId: e,
+            input: { cwd: dir },
+          });
+        }
+      } else {
+        ui.appState.pushToast(
+          `git failed: ${res.stderr.trim().slice(0, 80)}`,
+          "error",
+        );
       }
-    } else {
+    } catch (err) {
       ui.appState.pushToast(
-        `git failed: ${proc.stderr.toString("utf8").trim().slice(0, 80)}`,
+        `git failed: ${err instanceof Error ? err.message : String(err)}`.slice(0, 92),
         "error",
       );
     }

@@ -340,9 +340,10 @@ export function DetailsSurface(props: {
                       void ui.surfaceManager.openTerminal({
                         cwd: dir,
                         isLocalEnvironment: ui.runtime.discovered?.source === "local-runtime",
-                        title: script.name,
+                        title: `Script: ${script.name}`,
+                        command: script.command,
                       });
-                      ui.appState.pushToast(`Script: ${script.name} (${script.command})`, "info");
+                      ui.appState.pushToast(`Running script: ${script.name} (${script.command})`, "info");
                     }}
                   >
                     {`▶ ${truncateText(script.name, Math.max(14, innerWidth() - 2))}`}

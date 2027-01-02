@@ -704,6 +704,7 @@ export class SurfaceManager {
     readonly cwd: string;
     readonly isLocalEnvironment: boolean;
     readonly title?: string;
+    readonly command?: string;
   }): Promise<void> {
     return this.enqueueLifecycle(() => this.openTerminalUnlocked(options));
   }
@@ -712,8 +713,33 @@ export class SurfaceManager {
     readonly cwd: string;
     readonly isLocalEnvironment: boolean;
     readonly title?: string;
+    readonly command?: string;
   }): Promise<void> {
     if (this.isQuit) return;
+    const command = options.command?.trim();
+    if (command) {
+      if (this.isNativeSplitMode && options.isLocalEnvironment) {
+        const openedNative = await this.openNativeShellSplitUnlocked({
+          cwd: options.cwd,
+          isLocalEnvironment: true,
+          direction: "down",
+          ratio: 0.32,
+          title: options.title ?? "Script",
+          command,
+        });
+        if (openedNative) return;
+        this.appState.pushToast("Native shell failed, using T3 PTY", "warning");
+      }
+      await this.openSurfaceUnlocked("terminal", {
+        direction: "down",
+        ratio: 0.35,
+        title: options.title ?? "T3 Terminal",
+        noToggle: true,
+      });
+      this.appState.emitTerminalCommand("new", { commandText: `${command}\r` });
+      return;
+    }
+
     if (this.isNativeSplitMode && options.isLocalEnvironment && this.mux.capabilities.nativeShell) {
       try {
         const anchor = this.surfaces.get("main-thread")?.paneId ?? this.originPaneId ?? undefined;

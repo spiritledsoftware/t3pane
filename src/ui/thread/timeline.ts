@@ -1,3 +1,4 @@
+import path from "node:path";
 import { isActiveSubagentStatus } from "@t3tools/client-runtime/state/subagentRuntime";
 import {
   normalizeSubagentStatus,
@@ -918,6 +919,26 @@ export function extractBlockFileRef(
     };
   }
   return null;
+}
+
+/**
+ * Relativizes an absolute `filePath` against `root` only when `filePath` is strictly
+ * inside `root` (respecting path-separator boundaries so `/repo-other/file` never matches `/repo`).
+ */
+export function relativizePathWithinRoot(filePath: string, root: string | null): string {
+  if (!root || !path.isAbsolute(filePath)) return filePath;
+  const resolvedRoot = path.resolve(root);
+  const resolvedFile = path.resolve(filePath);
+  const rel = path.relative(resolvedRoot, resolvedFile);
+  if (
+    rel.length === 0 ||
+    rel === ".." ||
+    rel.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(rel)
+  ) {
+    return filePath;
+  }
+  return rel;
 }
 
 /**

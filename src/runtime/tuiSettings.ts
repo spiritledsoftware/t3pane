@@ -122,13 +122,20 @@ export function saveTuiSettings(
   filePath = getTuiSettingsPath(),
 ): TuiSettings {
   let existingObj: Record<string, unknown> = {};
-  if (fs.existsSync(filePath)) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as unknown;
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        existingObj = { ...(parsed as Record<string, unknown>) };
-      }
-    } catch {}
+  let rawContent: string | null = null;
+  try {
+    rawContent = fs.readFileSync(filePath, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") {
+      throw err;
+    }
+  }
+  if (rawContent !== null) {
+    const parsed = JSON.parse(rawContent) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error(`Invalid TUI settings JSON in ${filePath}: expected an object`);
+    }
+    existingObj = { ...(parsed as Record<string, unknown>) };
   }
 
   const current = parseTuiSettingsObject(existingObj);

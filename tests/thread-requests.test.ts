@@ -13,6 +13,7 @@ import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import {
   APPROVAL_NOT_LIVE_MESSAGE,
+  LOCAL_SLASH_COMMANDS,
   USER_INPUT_NOT_DISMISSIBLE_MESSAGE,
   USER_INPUT_NOT_RESUMABLE_MESSAGE,
   canRespondToUserInput,
@@ -21,12 +22,14 @@ import {
   executeSecretRequestAnswer,
   executeUserInputDismissal,
   executeUserInputSubmission,
+  isLocalSlashCommand,
   isUserInputOptionSelected,
   resolvePendingApprovalsBeforePrompt,
   toggleUserInputOption,
   validateUserInputSubmission,
   type ToastLevel,
 } from "../src/state/threadRequests.ts";
+import { isLocalUiSlashCommand } from "../src/ui/context.tsx";
 
 function makeApproval(
   overrides: Omit<Partial<ThreadPendingApproval>, "requestId"> & {
@@ -215,19 +218,49 @@ describe("pending approvals live gating, feedback, and decline-before-prompt", (
     ]);
   });
 
-  test("skips declining approvals for local slash commands", async () => {
+  test("skips declining approvals for local slash commands including /project and /projects", async () => {
     const live = makeApproval({
       requestId: "a-1",
       createdAt: "2026-12-20T12:00:00.000Z",
       responseCapability: "live",
     });
-    let called = false;
-    const result = await resolvePendingApprovalsBeforePrompt([live], "/diff", async () => {
-      called = true;
-      return AsyncResult.success(undefined);
-    });
 
-    expect(result).toEqual({ outcome: "proceed", declinedCount: 0, shouldSteer: false });
+    for (const cmd of [
+      "/quit",
+      "/detach",
+      "/model",
+      "/project",
+      "/projects",
+      "/theme",
+      "/diff",
+      "/files",
+      "/pr",
+      "/prs",
+      "/issues",
+      "/usage",
+      "/workflows",
+      "/settings",
+      "/connections",
+      "/scheduled",
+      "/schedule",
+      "/preview",
+      "/clear",
+    ]) {
+      expect(LOCAL_SLASH_COMMANDS.has(cmd)).toBe(true);
+      expect(isLocalSlashCommand(cmd)).toBe(true);
+      expect(isLocalUiSlashCommand(cmd)).toBe(true);
+      expect(isLocalUiSlashCommand(`  ${cmd}  `)).toBe(true);
+    }
+    expect(isLocalUiSlashCommand("/unknown-slash")).toBe(false);
+
+    let called = false;
+    for (const cmd of ["/diff", "/project", "/projects"]) {
+      const result = await resolvePendingApprovalsBeforePrompt([live], cmd, async () => {
+        called = true;
+        return AsyncResult.success(undefined);
+      });
+      expect(result).toEqual({ outcome: "proceed", declinedCount: 0, shouldSteer: false });
+    }
     expect(called).toBe(false);
   });
 

@@ -115,6 +115,7 @@ import {
   type ThreadStatusBadge,
   type ThreadStatusContext,
 } from "../state/threadStatus.ts";
+import { isLocalSlashCommand } from "../state/threadRequests.ts";
 import {
   canThreadSteerActiveRun,
   executePromoteOrResumeQueuedRun,
@@ -194,28 +195,8 @@ export function formatDuration(ms: number): string {
   return `${hr}h ${remMin}m`;
 }
 
-const LOCAL_UI_SLASH_COMMANDS: ReadonlySet<string> = new Set([
-  "/quit",
-  "/detach",
-  "/model",
-  "/theme",
-  "/diff",
-  "/files",
-  "/pr",
-  "/prs",
-  "/issues",
-  "/usage",
-  "/workflows",
-  "/settings",
-  "/connections",
-  "/scheduled",
-  "/schedule",
-  "/preview",
-  "/clear",
-]);
-
 export function isLocalUiSlashCommand(text: string): boolean {
-  return LOCAL_UI_SLASH_COMMANDS.has(text.trim());
+  return isLocalSlashCommand(text);
 }
 
 export function truncateText(text: string, max: number): string {

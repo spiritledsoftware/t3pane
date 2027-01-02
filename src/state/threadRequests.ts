@@ -43,10 +43,12 @@ export const USER_INPUT_NOT_DISMISSIBLE_MESSAGE = "This question cannot be dismi
 export type ToastLevel = "info" | "success" | "warning" | "error";
 export type PushToastFn = (message: string, level: ToastLevel) => void;
 
-const LOCAL_SLASH_COMMANDS = new Set([
+export const LOCAL_SLASH_COMMANDS: ReadonlySet<string> = new Set([
   "/quit",
   "/detach",
   "/model",
+  "/project",
+  "/projects",
   "/theme",
   "/diff",
   "/files",
