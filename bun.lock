@@ -14,6 +14,7 @@
         "@xterm/headless": "^6.0.0",
         "culori": "catalog:",
         "effect": "catalog:",
+        "fuzzysort": "4.1.0",
         "gt-i18n": "12.0.0-samsara.21",
         "jsonc-parser": "catalog:",
         "remark-gfm": "catalog:",
@@ -1353,6 +1354,8 @@
     "flatted": ["flatted@3.6.1", "", {}, "sha512-y+dSAAo8rcx1/R6Z3XbZkNN2bou7nx+EhemVqSpklBZdLCxJbtCG4WnuGXrDanpFht8umbN0+4BLlf8wtDoLhg=="],
 
     "fsevents": ["fsevents@2.3.3", "", { "os": "darwin", "hasInstallScript": true }, "sha512-5xoDfX+fL7faATnagmWPpbFtwh/R77WmMMqqHGS65C3vvB0YHrgF+B1YmZ3441tMj5n63k0212XNoJwzlhffQw=="],
+
+    "fuzzysort": ["fuzzysort@4.1.0", "", {}, "sha512-PY29HdjM+bKeYODCZ2xCY+VMaPQ4Gk0XUyhdQk6hYrdszNdXyHr34IqE3v2ltm7NEOxXgP26u5xeL52/N1qrHg=="],
 
     "generaltranslation": ["generaltranslation@12.0.0-samsara.21", "", { "dependencies": { "@generaltranslation/api": "12.0.0-samsara.21", "@generaltranslation/format": "12.0.0-samsara.21", "@generaltranslation/icu": "12.0.0-samsara.21", "@noble/hashes": "^2.4.0", "valibot": "^1.5.0" } }, "sha512-nY1g3orrvLiAAm8RCYRebZfeVC3LE03TdS/IUEN5/sDU724s5bKOyjtXYA/m5xHC1TqMzGeUG47j0Eyrsqg5fA=="],
 
