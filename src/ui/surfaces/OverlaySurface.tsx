@@ -669,6 +669,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
   const [addProjectTitle, setAddProjectTitle] = createSignal("");
   const [addProjectField, setAddProjectField] = createSignal<"path" | "title">("path");
   let addProjectSubmitting = false;
+  let handoffSubmitting = false;
 
   useSurfaceKeyContext("overlay", () => {
     const k = mode().kind;
@@ -1523,22 +1524,28 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
         label: t.label,
         detail: t.reason ?? (t.projectId ? "Matching project ready" : "Select project on target"),
         onSelect: async () => {
-          const handoffRes = await runCheckedAtomCommand({
-            execute: () =>
-              runAtomCommand(ui.runtime.registry, ui.runtime.atoms.handoff.start, {
-                environmentId: m.environmentId,
-                input: {
-                  threadId: m.threadId,
-                  targetEnvironmentId: t.environmentId,
-                  ...(t.projectId ? { targetProjectId: t.projectId } : {}),
-                } as never,
-              }),
-            errorPrefix: `Could not start handoff to ${t.label}`,
-            pushToast: ui.appState.pushToast,
-          });
-          if (!handoffRes.ok) return false;
-          ui.appState.pushToast(`Handoff started to ${t.label}`, "success");
-          return true;
+          if (handoffSubmitting) return false;
+          handoffSubmitting = true;
+          try {
+            const handoffRes = await runCheckedAtomCommand({
+              execute: () =>
+                runAtomCommand(ui.runtime.registry, ui.runtime.atoms.handoff.start, {
+                  environmentId: m.environmentId,
+                  input: {
+                    threadId: m.threadId,
+                    targetEnvironmentId: t.environmentId,
+                    ...(t.projectId ? { targetProjectId: t.projectId } : {}),
+                  } as never,
+                }),
+              errorPrefix: `Could not start handoff to ${t.label}`,
+              pushToast: ui.appState.pushToast,
+            });
+            if (!handoffRes.ok) return false;
+            ui.appState.pushToast(`Handoff started to ${t.label}`, "success");
+            return true;
+          } finally {
+            handoffSubmitting = false;
+          }
         },
       }));
     }
@@ -1715,6 +1722,23 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
     chunkKeymapGridRows(cheatsheetSections().globalChords, keymapGridLayout().columns),
   );
 
+  const runPickerEntrySelect = (
+    entry: PickerEntry,
+    expectedKind: ReturnType<typeof mode>["kind"],
+  ) => {
+    void Promise.resolve()
+      .then(() => entry.onSelect())
+      .then(
+        (outcome) => {
+          if (outcome !== false && mode().kind === expectedKind) close();
+        },
+        (err) => {
+          const message = err instanceof Error ? err.message : String(err);
+          ui.appState.pushToast(`Action failed: ${message}`, "error");
+        },
+      );
+  };
+
   useKeyboard((key) => {
     if (key.defaultPrevented) return;
     const m = mode();
@@ -1756,12 +1780,13 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
     }
 
     if (m.kind === "add-project") {
-      if (key.name === "tab") {
+      const noModifiers = !key.ctrl && !key.option && !key.meta && !key.super;
+      if (noModifiers && key.name === "tab") {
         key.preventDefault();
         setAddProjectField((f) => (f === "path" ? "title" : "path"));
         return;
       }
-      if (key.name === "return") {
+      if (noModifiers && key.name === "return") {
         key.preventDefault();
         if (addProjectSubmitting) return;
         const envId = ui.primaryEnvId();
@@ -1870,12 +1895,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
       key.preventDefault();
       const chosen = list[selectedIdx()];
       if (chosen) {
-        const res = chosen.onSelect();
-        if (mode().kind === m.kind) {
-          void Promise.resolve(res).then((outcome) => {
-            if (outcome !== false && mode().kind === m.kind) close();
-          });
-        }
+        runPickerEntrySelect(chosen, m.kind);
       }
     }
   });
@@ -2240,11 +2260,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
                         backgroundColor={active() ? c().sidebarRowActive : undefined}
                         onMouseDown={() => {
                           setSelectedIdx(idx());
-                          const prevKind = mode().kind;
-                          const res = entry.onSelect();
-                          void Promise.resolve(res).then((outcome) => {
-                            if (outcome !== false && mode().kind === prevKind) close();
-                          });
+                          runPickerEntrySelect(entry, mode().kind);
                         }}
                       >
                         <box flexDirection="row" gap={1} flexShrink={1} overflow="hidden">

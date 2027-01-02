@@ -520,8 +520,13 @@ describe("IssuesSurface comment error handling", () => {
 });
 
 describe("OverlaySurface handoff and add-project error handling", () => {
-  test("handoff onSelect surfaces failure and keeps overlay open until succeeded", async () => {
+  test("handoff onSelect surfaces failure, blocks duplicate in-flight submits, and keeps overlay open until succeeded", async () => {
     let handoffFail = true;
+    let handoffCalls = 0;
+    let releaseSecond!: () => void;
+    const secondGate = new Promise<void>((resolve) => {
+      releaseSecond = resolve;
+    });
     const peerEnv = EnvironmentId.make("env-remote");
     const runtime = createStubRuntime({
       handoff: {
@@ -537,9 +542,11 @@ describe("OverlaySurface handoff and add-project error handling", () => {
               ],
             }),
           ),
-        start: makeRuntimeCommand("test:handoff:start", () =>
-          handoffFail ? Effect.fail(new Error("handoff boom")) : Effect.void,
-        ),
+        start: makeRuntimeCommand("test:handoff:start", () => {
+          handoffCalls += 1;
+          if (handoffFail) return Effect.fail(new Error("handoff boom"));
+          return Effect.promise(() => secondGate);
+        }),
       },
     });
 
@@ -561,11 +568,16 @@ describe("OverlaySurface handoff and add-project error handling", () => {
       await surface.waitFor(() =>
         harness.appState.toasts().some((t) => t.level === "error" && t.message.includes("handoff boom")),
       );
+      expect(handoffCalls).toBe(1);
       expect(harness.appState.toasts().some((t) => t.message.includes("Handoff started"))).toBe(false);
       expect(harness.appState.overlay().kind).toBe("handoff");
 
       handoffFail = false;
       surface.emitKey({ name: "return", sequence: "\r" });
+      surface.emitKey({ name: "return", sequence: "\r" });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(handoffCalls).toBe(2);
+      releaseSecond();
       await surface.waitFor(() =>
         harness.appState
           .toasts()
@@ -573,6 +585,7 @@ describe("OverlaySurface handoff and add-project error handling", () => {
       );
       await surface.waitFor(() => harness.appState.overlay().kind === "none");
     } finally {
+      releaseSecond();
       await harness.cleanup();
     }
   });
@@ -861,6 +874,141 @@ describe("ThreadSurface secret_request wiring", () => {
         },
       });
     } finally {
+      await harness.cleanup();
+    }
+  });
+
+  test("locks secret input/paste during in-flight submit and prunes state when item leaves pending", async () => {
+    const runId = RunId.make("run-sec-lock");
+    const secretItemId = TurnItemId.make("item-sec-lock");
+    const receivedInputs: unknown[] = [];
+    let releaseRpc!: () => void;
+    const rpcGate = new Promise<void>((resolve) => {
+      releaseRpc = resolve;
+    });
+
+    const pendingItem: OrchestrationV2TurnItem = {
+      id: secretItemId,
+      threadId: THREAD,
+      runId,
+      type: "secret_request",
+      status: "in_progress",
+      label: "DEPLOY_TOKEN",
+      reason: "Required for release step.",
+      secretStatus: "pending",
+      createdAt: NOW,
+      updatedAt: NOW,
+    } as unknown as OrchestrationV2TurnItem;
+
+    const project = makeProjectShell({ id: PROJ });
+    const thread = makeThreadShell({
+      id: THREAD,
+      projectId: PROJ,
+      title: "Secret lock & cleanup thread",
+      itemCount: 1,
+      visibleItemCount: 1,
+    });
+    const makeVisible = (item: OrchestrationV2TurnItem): OrchestrationV2ThreadProjection["visibleTurnItems"] => [
+      {
+        position: 0,
+        visibility: "local",
+        sourceThreadId: THREAD,
+        sourceItemId: item.id,
+        item,
+      },
+    ];
+    const initialVisible = makeVisible(pendingItem);
+    const projAtom = Atom.make(makeThreadProjection({ thread, visibleTurnItems: initialVisible }));
+    const visAtom = Atom.make(initialVisible);
+
+    const runtime = createStubRuntime({
+      environments: [
+        {
+          environmentId: ENV,
+          label: "Local",
+          snapshot: makeShellSnapshot({ projects: [project], threads: [thread] }),
+        },
+      ],
+      threadDetails: {
+        threadAtom: () => projAtom,
+        isolatedTimelineVisibleTurnItemsAtom: () => visAtom,
+      },
+      server: {
+        answerSecretRequest: makeRuntimeCommand<any, any, any>(
+          "test:server:answerSecretRequest:locked",
+          (arg: unknown) => {
+            receivedInputs.push(arg);
+            return Effect.promise(() => rpcGate);
+          },
+        ),
+      },
+    });
+
+    const harness = await createVirtualTtyHarness({
+      runtime,
+      configureAppState: (s) => s.selectThread(ENV, THREAD),
+    });
+
+    try {
+      const surface = await harness.mountSurface({
+        kind: "thread",
+        cols: 120,
+        rows: 40,
+      });
+      await surface.waitForText("Secret Request · DEPLOY_TOKEN");
+
+      // Focus secret input and type initial value
+      surface.emitKey({ name: "escape", sequence: "\x1b" });
+      surface.emitKey({ name: "return", sequence: "\r" });
+      await surface.waitForText("Enter save · Esc blur");
+      typeText(surface.emitKey, "tok-abc");
+      await surface.waitForText("•••••••");
+
+      // Submit once -> enters "Saving…" state
+      surface.emitKey({ name: "return", sequence: "\r" });
+      await surface.waitForText("Saving…");
+      expect(receivedInputs).toHaveLength(1);
+
+      // Concurrent duplicate submit + typing + paste while in-flight must NOT clear "Saving…" or mutate value
+      surface.emitKey({ name: "return", sequence: "\r" });
+      typeText(surface.emitKey, "EXTRA");
+      surface.renderer.keyInput.processPaste(new TextEncoder().encode("PASTED"));
+      await new Promise((r) => setTimeout(r, 30));
+      expect(receivedInputs).toHaveLength(1);
+      expect(surface.getScreen()).toContain("Saving…");
+
+      // Now externally cancel the secret request while still mounted -> prunes state & blurs secret focus
+      const cancelledItem: OrchestrationV2TurnItem = {
+        ...pendingItem,
+        status: "cancelled",
+        secretStatus: "cancelled",
+      } as unknown as OrchestrationV2TurnItem;
+      const cancelledVisible = makeVisible(cancelledItem);
+      runtime.registry.set(visAtom, cancelledVisible);
+      runtime.registry.set(
+        projAtom,
+        makeThreadProjection({ thread, visibleTurnItems: cancelledVisible }),
+      );
+      await surface.waitForText("Request ended");
+
+      // Focus must no longer be trapped in the removed secret field: pressing 'i' enters INSERT mode
+      surface.emitKey({ name: "i", sequence: "i" });
+      await surface.waitForText("INSERT");
+
+      // Finish the deferred RPC cleanly
+      releaseRpc();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(receivedInputs).toHaveLength(1);
+      expect(receivedInputs[0]).toEqual({
+        environmentId: ENV,
+        input: {
+          threadId: THREAD,
+          turnItemId: secretItemId,
+          answer: { type: "save", secret: "tok-abc" },
+        },
+      });
+    } finally {
+      releaseRpc();
       await harness.cleanup();
     }
   });

@@ -66,13 +66,17 @@ export async function runCheckedAtomCommand<A>(input: {
   readonly execute: () => Promise<AtomCommandResult<A, unknown>>;
   readonly errorPrefix: string;
   readonly pushToast: PushToastFn;
-}): Promise<{ readonly ok: true; readonly value: A } | { readonly ok: false }> {
+}): Promise<
+  { readonly ok: true; readonly value: A } | { readonly ok: false; readonly errorMessage: string | null }
+> {
   const res = await input.execute();
   if (res._tag === "Failure") {
-    if (!isAtomCommandInterrupted(res)) {
-      input.pushToast(`${input.errorPrefix}: ${atomCommandFailureMessage(res)}`, "error");
+    if (isAtomCommandInterrupted(res)) {
+      return { ok: false, errorMessage: null };
     }
-    return { ok: false };
+    const errorMessage = atomCommandFailureMessage(res);
+    input.pushToast(`${input.errorPrefix}: ${errorMessage}`, "error");
+    return { ok: false, errorMessage };
   }
   return { ok: true, value: res.value };
 }

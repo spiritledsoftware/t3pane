@@ -1,9 +1,5 @@
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
-import {
-  atomCommandFailureMessage,
-  isAtomCommandInterrupted,
-  runAtomCommand,
-} from "@t3tools/client-runtime/state/runtime";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { reportedScheduledRunStatus, type ScheduledTask } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
@@ -164,29 +160,28 @@ export function ScheduledTasksSurface(props: {
     setCreateError(null);
     createSubmitting = true;
     try {
-      const res = await runAtomCommand(
-        ui.runtime.registry,
-        ui.runtime.atoms.server.upsertScheduledTask,
-        {
-          environmentId: e,
-          input: {
-            title,
-            prompt,
-            enabled: true,
-            schedule: parsedSchedule.schedule,
-            projectId: project.id,
-            workspaceStrategy: { type: "root" },
-            modelSelection: defaultSelection,
-            runtimeMode: ui.appState.runtimeMode(),
-            interactionMode: ui.appState.interactionMode(),
-          },
-        },
-      );
-      if (res._tag === "Failure") {
-        if (!isAtomCommandInterrupted(res)) {
-          const message = atomCommandFailureMessage(res);
-          setCreateError(message);
-          ui.appState.pushToast(`Could not create scheduled task "${title}": ${message}`, "error");
+      const res = await runCheckedAtomCommand({
+        execute: () =>
+          runAtomCommand(ui.runtime.registry, ui.runtime.atoms.server.upsertScheduledTask, {
+            environmentId: e,
+            input: {
+              title,
+              prompt,
+              enabled: true,
+              schedule: parsedSchedule.schedule,
+              projectId: project.id,
+              workspaceStrategy: { type: "root" },
+              modelSelection: defaultSelection,
+              runtimeMode: ui.appState.runtimeMode(),
+              interactionMode: ui.appState.interactionMode(),
+            },
+          }),
+        errorPrefix: `Could not create scheduled task "${title}"`,
+        pushToast: ui.appState.pushToast,
+      });
+      if (!res.ok) {
+        if (res.errorMessage) {
+          setCreateError(res.errorMessage);
         }
         return;
       }

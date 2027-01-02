@@ -743,7 +743,14 @@ export function PullRequestsSurface(props: {
       const row = activeDiffLine();
       const line = row?.newLine ?? row?.oldLine ?? undefined;
       void ui.openFileInEditor(file.path, line);
-    } else if (key.name === "l" && selectedPr()) {
+    } else if (
+      key.name === "l" &&
+      !key.ctrl &&
+      !key.option &&
+      !key.meta &&
+      !key.super &&
+      selectedPr()
+    ) {
       key.preventDefault();
       void linkSelectedPullRequest();
     } else if (key.name === "r") {

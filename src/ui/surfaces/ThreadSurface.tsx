@@ -42,6 +42,7 @@ import {
   computeJumpToLatestBottomOffset,
   computeThreadHeaderLayout,
   computeThreadStatuslineLayout,
+  truncateToDisplayWidth,
 } from "../paneLayout.ts";
 import { usePaneWidth } from "../paneWidth.tsx";
 import {
@@ -504,7 +505,10 @@ export function ThreadSurface(props: {
     readonly itemId: string;
     readonly fieldKey: string;
   } | null>(null);
-  const isSecretInputActive = () => activeSecretInput() !== null;
+  const isSecretInputActive = () => {
+    const active = activeSecretInput();
+    return active !== null && pendingSecretRequestItems().has(active.itemId);
+  };
   const isComposerActive = () =>
     composerFocused() && !isFindOpen() && !hasResumableUserInput() && !isSecretInputActive();
 
@@ -980,6 +984,84 @@ export function ThreadSurface(props: {
         })
       : items;
     return groupTimelineItems(filtered, { prefiltered: true });
+  });
+
+  const pendingSecretRequestItems = createMemo(() => {
+    const map = new Map<string, SecretRequestItem>();
+    if (isLinkedReadOnly()) return map;
+    for (const entry of visibleItems()) {
+      const item = entry.item;
+      if (
+        item.type === "secret_request" &&
+        secretRequestDisplay(item, entry.visibility).kind === "pending"
+      ) {
+        map.set(item.id, item);
+      }
+    }
+    return map;
+  });
+
+  const pruneRevealedForItems = (
+    prev: Record<string, boolean>,
+    shouldKeepItem: (itemId: string) => boolean,
+  ): Record<string, boolean> => {
+    let changed = false;
+    const next: Record<string, boolean> = {};
+    for (const [key, value] of Object.entries(prev)) {
+      const sep = key.indexOf("\u0000");
+      const itemId = sep === -1 ? key : key.slice(0, sep);
+      if (shouldKeepItem(itemId)) {
+        next[key] = value;
+      } else {
+        changed = true;
+      }
+    }
+    return changed ? next : prev;
+  };
+
+  // Prune per-item secret drafts, reveal toggles, errors, and focus when a request leaves "pending"
+  createEffect(() => {
+    const pending = pendingSecretRequestItems();
+    const active = untrack(activeSecretInput);
+    if (active !== null && !pending.has(active.itemId)) {
+      setActiveSecretInput(null);
+    }
+    setSecretDrafts((prev) => {
+      let changed = false;
+      const next: Record<string, Readonly<Record<string, string>>> = {};
+      for (const [itemId, values] of Object.entries(prev)) {
+        if (pending.has(itemId)) {
+          next[itemId] = values;
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+    setSecretRevealed((prev) => pruneRevealedForItems(prev, (itemId) => pending.has(itemId)));
+    setSecretErrors((prev) => {
+      let changed = false;
+      const next: Record<string, string> = {};
+      for (const [itemId, err] of Object.entries(prev)) {
+        if (pending.has(itemId)) {
+          next[itemId] = err;
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  });
+
+  let secretStateDisposed = false;
+  onCleanup(() => {
+    secretStateDisposed = true;
+    setActiveSecretInput(null);
+    setSecretDrafts({});
+    setSecretRevealed({});
+    setSecretErrors({});
+    setSecretSubmitting(new Set<string>());
+    inFlightSecretIds.clear();
   });
 
   const scrollResetKey = createMemo(() => {
@@ -1720,20 +1802,26 @@ export function ThreadSurface(props: {
     setSecretRevealed((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
-  const findPendingSecretRequestItem = (itemId: string): SecretRequestItem | null => {
-    if (isLinkedReadOnly()) return null;
-    for (const block of timelineBlocks()) {
-      if (block.kind !== "item") continue;
-      const item = block.entry.item;
-      if (
-        item.type === "secret_request" &&
-        item.id === itemId &&
-        secretRequestDisplay(item, block.entry.visibility).kind === "pending"
-      ) {
-        return item;
-      }
+  const findPendingSecretRequestItem = (itemId: string): SecretRequestItem | null =>
+    pendingSecretRequestItems().get(itemId) ?? null;
+
+  const clearSecretItemState = (itemId: string) => {
+    setSecretDrafts((prev) => {
+      if (!(itemId in prev)) return prev;
+      const next = { ...prev };
+      delete next[itemId];
+      return next;
+    });
+    setSecretRevealed((prev) => pruneRevealedForItems(prev, (id) => id !== itemId));
+    setSecretErrors((prev) => {
+      if (!(itemId in prev)) return prev;
+      const next = { ...prev };
+      delete next[itemId];
+      return next;
+    });
+    if (activeSecretInput()?.itemId === itemId) {
+      setActiveSecretInput(null);
     }
-    return null;
   };
 
   const submitSecretRequestAnswer = async (
@@ -1741,7 +1829,8 @@ export function ThreadSurface(props: {
     reply: SecretRequestReply,
   ) => {
     const ref = threadRef();
-    if (!ref || isLinkedReadOnly()) return;
+    if (!ref || isLinkedReadOnly() || inFlightSecretIds.has(item.id)) return;
+    const draftScopeAtCall = draftKey();
     setSecretErrors((prev) => {
       if (!(item.id in prev)) return prev;
       const next = { ...prev };
@@ -1766,34 +1855,30 @@ export function ThreadSurface(props: {
             { reportFailure: false, reportDefect: false },
           ),
         onSuccess: () => {
-          setSecretDrafts((prev) => {
-            if (!(item.id in prev)) return prev;
-            const next = { ...prev };
-            delete next[item.id];
-            return next;
-          });
-          setSecretErrors((prev) => {
-            if (!(item.id in prev)) return prev;
-            const next = { ...prev };
-            delete next[item.id];
-            return next;
-          });
-          if (activeSecretInput()?.itemId === item.id) {
-            setActiveSecretInput(null);
+          if (!secretStateDisposed && draftKey() === draftScopeAtCall) {
+            clearSecretItemState(item.id);
           }
         },
         pushToast: ui.appState.pushToast,
       });
-      if (!res.ok && res.errorMessage) {
+      if (
+        !secretStateDisposed &&
+        !res.ok &&
+        res.errorMessage &&
+        draftKey() === draftScopeAtCall &&
+        pendingSecretRequestItems().has(item.id)
+      ) {
         setSecretErrors((prev) => ({ ...prev, [item.id]: res.errorMessage! }));
       }
     } finally {
-      setSecretSubmitting((prev) => {
-        if (!prev.has(item.id)) return prev;
-        const next = new Set(prev);
-        next.delete(item.id);
-        return next;
-      });
+      if (!secretStateDisposed) {
+        setSecretSubmitting((prev) => {
+          if (!prev.has(item.id)) return prev;
+          const next = new Set(prev);
+          next.delete(item.id);
+          return next;
+        });
+      }
     }
   };
 
@@ -1805,6 +1890,10 @@ export function ThreadSurface(props: {
     const item = findPendingSecretRequestItem(active.itemId);
     if (!item) {
       setActiveSecretInput(null);
+      return;
+    }
+    if (secretSubmitting().has(item.id)) {
+      event.preventDefault();
       return;
     }
     const field = secretRequestInputs(item).find((f) => f.key === active.fieldKey);
@@ -1843,20 +1932,25 @@ export function ThreadSurface(props: {
           fields.findIndex((f) => f.key === activeSecret.fieldKey),
         );
         const activeField = fields[fieldIdx];
-        if (key.name === "escape") {
+        const noModifiers = !key.ctrl && !key.option && !key.meta && !key.super;
+        const itemSubmitting = secretSubmitting().has(secretItem.id);
+        if (noModifiers && key.name === "escape") {
           key.preventDefault();
           setActiveSecretInput(null);
           return;
         }
-        if (key.name === "tab" && fields.length > 1) {
+        if (noModifiers && key.name === "tab" && fields.length > 1) {
           key.preventDefault();
-          const delta = key.shift ? -1 : 1;
-          const nextField = fields[(fieldIdx + delta + fields.length) % fields.length]!;
-          setActiveSecretInput({ itemId: secretItem.id, fieldKey: nextField.key });
+          if (!itemSubmitting) {
+            const delta = key.shift ? -1 : 1;
+            const nextField = fields[(fieldIdx + delta + fields.length) % fields.length]!;
+            setActiveSecretInput({ itemId: secretItem.id, fieldKey: nextField.key });
+          }
           return;
         }
-        if (key.name === "return") {
+        if (noModifiers && key.name === "return") {
           key.preventDefault();
+          if (itemSubmitting) return;
           if (fieldIdx + 1 < fields.length) {
             setActiveSecretInput({
               itemId: secretItem.id,
@@ -1872,9 +1966,9 @@ export function ThreadSurface(props: {
         }
         if (activeField && activeField.secret && !isSecretFieldRevealed(secretItem.id, activeField.key)) {
           key.preventDefault();
-          if (secretSubmitting().has(secretItem.id)) return;
+          if (itemSubmitting) return;
           const current = secretRequestValue(getSecretItemValues(secretItem.id), activeField.key);
-          if (key.name === "backspace") {
+          if (noModifiers && key.name === "backspace") {
             const chars = Array.from(current);
             if (chars.length > 0) {
               setSecretFieldValue(secretItem.id, activeField.key, chars.slice(0, -1).join(""));
@@ -1884,10 +1978,7 @@ export function ThreadSurface(props: {
               setSecretFieldValue(secretItem.id, activeField.key, "");
             }
           } else if (
-            !key.ctrl &&
-            !key.option &&
-            !key.meta &&
-            !key.super &&
+            noModifiers &&
             key.sequence &&
             key.sequence.length > 0 &&
             Array.from(key.sequence).every((ch) => {
@@ -1897,6 +1988,10 @@ export function ThreadSurface(props: {
           ) {
             setSecretFieldValue(secretItem.id, activeField.key, current + key.sequence);
           }
+          return;
+        }
+        if (itemSubmitting) {
+          key.preventDefault();
           return;
         }
         // Unmasked TextInput handles its own typing/editing keys directly.
@@ -3418,9 +3513,15 @@ export function ThreadSurface(props: {
                                             }
                                             wrapMode="none"
                                           >
-                                            {val().length > 0
-                                              ? `${"•".repeat(Math.min(val().length, inputWidth() - 3))}${isFieldFocused() ? "▏" : ""}`
-                                              : `${field.placeholder}${isFieldFocused() ? "▏" : ""}`}
+                                            {(() => {
+                                              const maxCells = Math.max(1, inputWidth() - 3);
+                                              const caret = isFieldFocused() ? "▏" : "";
+                                              const charCount = Array.from(val()).length;
+                                              if (charCount > 0) {
+                                                return `${"•".repeat(Math.min(charCount, maxCells))}${caret}`;
+                                              }
+                                              return `${truncateToDisplayWidth(field.placeholder, maxCells)}${caret}`;
+                                            })()}
                                           </text>
                                         </box>
                                       }
@@ -3437,9 +3538,13 @@ export function ThreadSurface(props: {
                                         }}
                                       >
                                         <TextInput
-                                          focused={isFieldFocused()}
+                                          focused={isFieldFocused() && !isSubmitting()}
                                           value={val()}
-                                          onInput={(v) => setSecretFieldValue(item.id, field.key, v)}
+                                          onInput={(v) => {
+                                            if (!isSubmitting()) {
+                                              setSecretFieldValue(item.id, field.key, v);
+                                            }
+                                          }}
                                           placeholder={field.placeholder}
                                           width="100%"
                                           backgroundColor={c().surface}
