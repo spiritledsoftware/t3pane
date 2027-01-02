@@ -19,15 +19,41 @@ describe("fuzzysort-backed fuzzy matching & smart-case invariants", () => {
     expect(fuzzyMatch("DiffS", "diffsurface.tsx")).toBeNull();
   });
 
-  test("supports multi-term space-separated lowercase queries with sorted highlight indices", () => {
-    const res = fuzzyMatch("surface thread", "ThreadSurface.tsx");
-    expect(res).not.toBeNull();
-    const indices = res!.indices;
-    for (let i = 1; i < indices.length; i++) {
-      expect(indices[i]!).toBeGreaterThan(indices[i - 1]!);
+  test("supports multi-term space-separated queries for both lowercase and smart-case", () => {
+    const lower = fuzzyMatch("surface thread", "ThreadSurface.tsx");
+    expect(lower).not.toBeNull();
+    for (let i = 1; i < lower!.indices.length; i++) {
+      expect(lower!.indices[i]!).toBeGreaterThan(lower!.indices[i - 1]!);
     }
-    const segs = splitHighlightSegments("ThreadSurface.tsx", indices);
+    const segs = splitHighlightSegments("ThreadSurface.tsx", lower!.indices);
     expect(segs.map((s) => s.text).join("")).toBe("ThreadSurface.tsx");
+
+    const smart = fuzzyMatch("Surface Thread", "ThreadSurface.tsx");
+    expect(smart).not.toBeNull();
+    expect(smart!.indices).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+
+    const mixed = fuzzyMatch("surface Thread", "ThreadSurface.tsx");
+    expect(mixed).not.toBeNull();
+    expect(mixed!.indices).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+
+    expect(fuzzyMatch("SURFACE Thread", "ThreadSurface.tsx")).toBeNull();
+  });
+
+  test("returns plain enumerable objects from fuzzyMatch and fuzzyFilterRank", () => {
+    const m = fuzzyMatch("diff", "DiffSurface.tsx");
+    expect(m).not.toBeNull();
+    expect(Object.keys(m!).sort()).toEqual(["indices", "score"]);
+    const spread = { ...m! };
+    expect(spread.indices).toEqual([0, 1, 2, 3]);
+
+    const ranked = fuzzyFilterRank(
+      [{ name: "DiffSurface.tsx" }, { name: "ThreadSurface.tsx" }],
+      "Diff",
+      (x) => x.name,
+    );
+    expect(ranked).toHaveLength(1);
+    expect(Object.keys(ranked[0]!).sort()).toEqual(["indices", "item", "score"]);
+    expect({ ...ranked[0]! }.indices).toEqual([0, 1, 2, 3]);
   });
 
   test("preserves UTF-16 index alignment across astral emoji and diacritics", () => {
@@ -54,7 +80,7 @@ describe("fuzzysort-backed fuzzy matching & smart-case invariants", () => {
     expect(after!.indices).toEqual(before!.indices);
   });
 
-  test("handles empty queries, empty targets, and long repetitive strings safely", () => {
+  test("handles empty queries, empty targets, and long strings safely without caching multi-KB targets", () => {
     expect(fuzzyMatch("   ", "abc")).toEqual({ score: 0, indices: [] });
     expect(fuzzyMatch("abc", "")).toBeNull();
     const longText = `${"a".repeat(500)}b${"a".repeat(500)}`;

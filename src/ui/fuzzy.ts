@@ -2,7 +2,7 @@
  * Smart-case fuzzy matcher & character-span highlighter powered by `fuzzysort` v4.
  */
 
-import fuzzysort, { type Prepared, type Result as FuzzysortResult } from "fuzzysort";
+import fuzzysort, { type Prepared } from "fuzzysort";
 
 export interface FuzzyMatchResult {
   readonly score: number;
@@ -15,49 +15,28 @@ export interface HighlightSegment {
 }
 
 const EMPTY_INDICES: ReadonlyArray<number> = Object.freeze([]);
-
-class LazyFuzzysortMatch implements FuzzyMatchResult {
-  readonly score: number;
-  private readonly raw: FuzzysortResult;
-
-  constructor(raw: FuzzysortResult) {
-    this.score = raw.score;
-    this.raw = raw;
-  }
-
-  get indices(): ReadonlyArray<number> {
-    return this.raw.indexes;
-  }
-}
-
-class LazyRankedItem<T> {
-  readonly item: T;
-  readonly score: number;
-  private readonly match: FuzzyMatchResult | null;
-
-  constructor(item: T, score: number, match: FuzzyMatchResult | null) {
-    this.item = item;
-    this.score = score;
-    this.match = match;
-  }
-
-  get indices(): ReadonlyArray<number> {
-    return this.match ? this.match.indices : EMPTY_INDICES;
-  }
-}
-const MAX_PREPARED_CACHE = 32_768;
+const PRIMARY_MATCH_BOOST = 25;
+const MAX_PREPARED_CACHE = 16_384;
+const MAX_CACHED_STRING_LENGTH = 512;
 const preparedCache = new Map<string, Prepared>();
 
-function getPrepared(text: string): Prepared {
-  let prepared = preparedCache.get(text);
-  if (!prepared) {
-    if (preparedCache.size >= MAX_PREPARED_CACHE) {
-      const oldest = preparedCache.keys().next().value;
-      if (oldest !== undefined) preparedCache.delete(oldest);
-    }
-    prepared = fuzzysort.prepare(text);
-    preparedCache.set(text, prepared);
+function getPrepared(text: string): Prepared | string {
+  if (text.length > MAX_CACHED_STRING_LENGTH) {
+    return text;
   }
+  const existing = preparedCache.get(text);
+  if (existing) {
+    // Refresh LRU recency
+    preparedCache.delete(text);
+    preparedCache.set(text, existing);
+    return existing;
+  }
+  if (preparedCache.size >= MAX_PREPARED_CACHE) {
+    const oldest = preparedCache.keys().next().value;
+    if (oldest !== undefined) preparedCache.delete(oldest);
+  }
+  const prepared = fuzzysort.prepare(text);
+  preparedCache.set(text, prepared);
   return prepared;
 }
 
@@ -102,11 +81,12 @@ function canMatchSuffix(
 }
 
 /**
- * Case-sensitive subsequence fallback for smart-case queries containing uppercase
- * characters when `fuzzysort`'s case-insensitive alignment picks a different case.
- * Normalizes score into `(0, 1]` to stay comparable with `fuzzysort` v4 scores.
+ * Case-sensitive subsequence matcher for smart-case terms containing uppercase
+ * characters. Uses a single calibrated score scale in `(0, 1]` matching `fuzzysort` v4.
  */
-function matchCaseSensitive(needle: string, text: string): FuzzyMatchResult | null {
+function matchCaseSensitiveTerm(needle: string, text: string): FuzzyMatchResult | null {
+  if (!canMatchSuffix(needle, 0, text, 0)) return null;
+
   const exactPos = text.indexOf(needle);
   if (exactPos >= 0) {
     const indices: number[] = [];
@@ -165,12 +145,31 @@ function matchCaseSensitive(needle: string, text: string): FuzzyMatchResult | nu
   return { score, indices };
 }
 
-function indicesMatchCase(query: string, text: string, indices: ReadonlyArray<number>): boolean {
-  if (indices.length !== query.length) return false;
-  for (let i = 0; i < query.length; i++) {
-    if (text[indices[i]!] !== query[i]) return false;
+function matchSmartCase(query: string, text: string): FuzzyMatchResult | null {
+  if (!query.includes(" ")) {
+    return matchCaseSensitiveTerm(query, text);
   }
-  return true;
+  const terms = query.split(/\s+/);
+  const indexSet = new Set<number>();
+  let totalScore = 0;
+  for (const term of terms) {
+    if (!term) continue;
+    const termMatch =
+      term !== term.toLowerCase()
+        ? matchCaseSensitiveTerm(term, text)
+        : matchFuzzysort(term, text);
+    if (!termMatch) return null;
+    totalScore += termMatch.score;
+    for (const idx of termMatch.indices) indexSet.add(idx);
+  }
+  const indices = Array.from(indexSet).sort((a, b) => a - b);
+  return { score: totalScore / terms.length, indices };
+}
+
+function matchFuzzysort(query: string, text: string): FuzzyMatchResult | null {
+  const res = fuzzysort.single(query, getPrepared(text));
+  if (!res) return null;
+  return { score: res.score, indices: res.indexes };
 }
 
 /**
@@ -185,20 +184,10 @@ export function fuzzyMatch(query: string, text: string): FuzzyMatchResult | null
   if (!text) return null;
 
   if (q !== q.toLowerCase()) {
-    if (!canMatchSuffix(q, 0, text, 0)) return null;
-    const res = fuzzysort.single(q, getPrepared(text));
-    if (res) {
-      const idx = res.indexes;
-      if (indicesMatchCase(q, text, idx)) {
-        return { score: res.score, indices: idx };
-      }
-    }
-    return matchCaseSensitive(q, text);
+    return matchSmartCase(q, text);
   }
 
-  const res = fuzzysort.single(q, getPrepared(text));
-  if (!res) return null;
-  return new LazyFuzzysortMatch(res);
+  return matchFuzzysort(q, text);
 }
 
 /**
@@ -246,7 +235,7 @@ export function fuzzyFilterRank<T>(
 
   const scored: Array<{
     readonly item: T;
-    readonly match: FuzzyMatchResult | null;
+    readonly indices: ReadonlyArray<number>;
     readonly score: number;
     readonly origIdx: number;
   }> = [];
@@ -256,7 +245,12 @@ export function fuzzyFilterRank<T>(
     const primary = getPrimary(item);
     const pm = fuzzyMatch(q, primary);
     if (pm) {
-      scored.push({ item, match: pm, score: pm.score + 25, origIdx: i });
+      scored.push({
+        item,
+        indices: pm.indices,
+        score: pm.score + PRIMARY_MATCH_BOOST,
+        origIdx: i,
+      });
       continue;
     }
     if (getSecondary) {
@@ -264,12 +258,12 @@ export function fuzzyFilterRank<T>(
       if (sec) {
         const sm = fuzzyMatch(q, sec);
         if (sm) {
-          scored.push({ item, match: null, score: sm.score, origIdx: i });
+          scored.push({ item, indices: EMPTY_INDICES, score: sm.score, origIdx: i });
         }
       }
     }
   }
 
   scored.sort((a, b) => b.score - a.score || a.origIdx - b.origIdx);
-  return scored.map(({ item, match, score }) => new LazyRankedItem(item, score, match));
+  return scored.map(({ item, indices, score }) => ({ item, indices, score }));
 }
