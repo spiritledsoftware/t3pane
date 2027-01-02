@@ -75,6 +75,26 @@ function summarizeParsed(files: ReadonlyArray<ParsedPatchFile>): PatchSnap["pars
   });
 }
 
+function pushSimpleFileDiff(app: PatchApp, name: string, separator: string): void {
+  app.rawDiff += [
+    `diff --git a/${name} b/${name}`,
+    `--- a/${name}`,
+    `+++ b/${name}`,
+    "@@ -1,2 +1,2 @@",
+    " keep",
+    "-old",
+    "+new",
+    "",
+  ].join(separator);
+  app.expected.push({
+    oldPath: name,
+    path: name,
+    insertions: 1,
+    deletions: 1,
+    contextLines: 1,
+  });
+}
+
 const patchHost = host<PatchApp, PatchAct, null, PatchSnap>({
   open: () => ({ rawDiff: "", expected: [], hasPreamble: false, hasTrailer: false }),
   act(app, a) {
@@ -87,43 +107,11 @@ const patchHost = host<PatchApp, PatchAct, null, PatchSnap>({
         }
         break;
       case "add-standard-file": {
-        app.rawDiff += [
-          `diff --git a/${a.name} b/${a.name}`,
-          `--- a/${a.name}`,
-          `+++ b/${a.name}`,
-          "@@ -1,2 +1,2 @@",
-          " keep",
-          "-old",
-          "+new",
-          "",
-        ].join("\n");
-        app.expected.push({
-          oldPath: a.name,
-          path: a.name,
-          insertions: 1,
-          deletions: 1,
-          contextLines: 1,
-        });
+        pushSimpleFileDiff(app, a.name, "\n");
         break;
       }
       case "add-crlf-file": {
-        app.rawDiff += [
-          `diff --git a/${a.name} b/${a.name}`,
-          `--- a/${a.name}`,
-          `+++ b/${a.name}`,
-          "@@ -1,2 +1,2 @@",
-          " keep",
-          "-old",
-          "+new",
-          "",
-        ].join("\r\n");
-        app.expected.push({
-          oldPath: a.name,
-          path: a.name,
-          insertions: 1,
-          deletions: 1,
-          contextLines: 1,
-        });
+        pushSimpleFileDiff(app, a.name, "\r\n");
         break;
       }
       case "add-quoted-path-file": {

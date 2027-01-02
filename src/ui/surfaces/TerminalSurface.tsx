@@ -291,6 +291,11 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
     }
   });
 
+  const scrollBacklog = (delta: number) => {
+    vt.scrollLines(delta);
+    renderScheduler.flush();
+  };
+
   useKeyboard((key) => {
     if (key.defaultPrevented || ui.pendingChords().length > 0) return;
     if (!isFocused() || ui.appState.overlay().kind !== "none") return;
@@ -303,16 +308,15 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
     }
 
     // Shift+PageUp / Shift+PageDown scrolls VT100 scrollback history
+    const pageStep = Math.max(4, Math.floor(gridSize().rows / 2));
     if (key.shift && key.name === "pageup") {
       key.preventDefault();
-      vt.scrollLines(-Math.max(4, Math.floor(gridSize().rows / 2)));
-      renderScheduler.flush();
+      scrollBacklog(-pageStep);
       return;
     }
     if (key.shift && key.name === "pagedown") {
       key.preventDefault();
-      vt.scrollLines(Math.max(4, Math.floor(gridSize().rows / 2)));
-      renderScheduler.flush();
+      scrollBacklog(pageStep);
       return;
     }
 
@@ -323,12 +327,10 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
         setCaptureInput(true);
       } else if (key.name === "k" || key.name === "up") {
         key.preventDefault();
-        vt.scrollLines(-3);
-        renderScheduler.flush();
+        scrollBacklog(-3);
       } else if (key.name === "j" || key.name === "down") {
         key.preventDefault();
-        vt.scrollLines(3);
-        renderScheduler.flush();
+        scrollBacklog(3);
       } else if (key.name === "n") {
         key.preventDefault();
         spawnNewTab();

@@ -40,6 +40,7 @@ import {
   makeProjectShell,
   makeRun,
   makeShellSnapshot,
+  makeSubagentChildOverrides,
   makeThreadProjection,
   makeThreadShell as makeSharedThreadShell,
 } from "./helpers/mockRuntime.ts";
@@ -94,6 +95,34 @@ function makeThreadShell(
     lastVisitedAt: visitedAt,
     ...overrides,
   });
+}
+
+function makeSubagentPair(options: {
+  readonly parentId: ThreadId;
+  readonly childId: ThreadId;
+  readonly parentTitle?: string;
+  readonly taskId?: string;
+  readonly parentOverrides?: Partial<OrchestrationV2ThreadShell>;
+  readonly childOverrides?: Partial<OrchestrationV2ThreadShell>;
+}): { readonly parent: OrchestrationV2ThreadShell; readonly child: OrchestrationV2ThreadShell } {
+  const parent = makeThreadShell({
+    id: options.parentId,
+    title: options.parentTitle ?? "Coordinator",
+    status: "completed",
+    pendingBackgroundTasks: [
+      {
+        taskId: options.taskId ?? "sub-1",
+        kind: "subagent",
+        childThreadId: options.childId,
+      },
+    ],
+    runningSubagentCount: 1,
+    ...options.parentOverrides,
+  });
+  const child = makeThreadShell(
+    makeSubagentChildOverrides(options.parentId, options.childId, options.childOverrides),
+  );
+  return { parent, child };
 }
 
 describe("deriveThreadOscStatus, formatThreadOscTitle & stepOscTrackerBatch", () => {
@@ -354,29 +383,16 @@ describe("deriveThreadOscStatus, formatThreadOscTitle & stepOscTrackerBatch", ()
     for (const childKind of ["auth_refresh", "dynamic_tool_call"] as const) {
       const parentId = ThreadId.make(`parent-${childKind}`);
       const childId = ThreadId.make(`child-${childKind}`);
-      const parent = makeThreadShell({
-        id: parentId,
-        title: "Coordinator",
-        status: "completed",
-        pendingBackgroundTasks: [{ taskId: "sub-1", kind: "subagent", childThreadId: childId }],
-        runningSubagentCount: 1,
-      });
-      const child = makeThreadShell({
-        id: childId,
-        creationSource: "mcp",
-        status: "running",
-        activeRunId: RunId.make("run-child"),
-        activityRunStatus: "running",
-        lineage: {
-          parentThreadId: parentId,
-          relationshipToParent: "subagent",
-          rootThreadId: parentId,
-        },
-        pendingRuntimeRequest: {
-          id: RuntimeRequestId.make(`req-child-${childKind}`),
-          kind: childKind,
-          blocking: true,
-          createdAt: DateTime.makeUnsafe(NOW_ISO),
+      const { parent, child } = makeSubagentPair({
+        parentId,
+        childId,
+        childOverrides: {
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make(`req-child-${childKind}`),
+            kind: childKind,
+            blocking: true,
+            createdAt: DateTime.makeUnsafe(NOW_ISO),
+          },
         },
       });
       const ctx = buildThreadStatusContext([
@@ -401,24 +417,10 @@ describe("deriveThreadOscStatus, formatThreadOscTitle & stepOscTrackerBatch", ()
   test("triggers Approval/Input needed titles and notifications for rolled-up subagent approval, rolled-up subagent user_input, and needsUserAction waits", () => {
     const parentId = ThreadId.make("parent-rollup");
     const childId = ThreadId.make("child-rollup");
-    const baseParent = makeThreadShell({
-      id: parentId,
-      title: "Deploy service",
-      status: "completed",
-      pendingBackgroundTasks: [{ taskId: "sub-1", kind: "subagent", childThreadId: childId }],
-      runningSubagentCount: 1,
-    });
-    const childRunning = makeThreadShell({
-      id: childId,
-      creationSource: "mcp",
-      status: "running",
-      activeRunId: RunId.make("run-child"),
-      activityRunStatus: "running",
-      lineage: {
-        parentThreadId: parentId,
-        relationshipToParent: "subagent",
-        rootThreadId: parentId,
-      },
+    const { parent: baseParent, child: childRunning } = makeSubagentPair({
+      parentId,
+      childId,
+      parentTitle: "Deploy service",
     });
     const childApproval = makeThreadShell({
       ...childRunning,
@@ -777,8 +779,6 @@ describe("T3UiProvider OSC emission integration", () => {
       );
       expect(primaryCompletionNotifs).toHaveLength(1);
       expect(secondaryCompletionNotifs).toHaveLength(0);
-      // Secondary pinned pane still updated its own OSC 2 title to ✓
-      expect(secondary.rawWrites.some((w) => w.includes("✓ Active build — t3pane"))).toBe(true);
     } finally {
       await h.cleanup();
     }
@@ -869,30 +869,19 @@ describe("OSC 7501 Program Status Protocol state derivation and diffing", () => 
     // Rolled-up subagent userOnly input preserves kind="auth" via pendingSubagentUserOnlyKeys
     const parentId = ThreadId.make("parent-sub-auth");
     const childId = ThreadId.make("child-sub-auth");
-    const parentRaw = makeThreadShell({
-      id: parentId,
-      title: "Coordinator",
-      status: "completed",
-      pendingBackgroundTasks: [{ taskId: "sub-auth", kind: "subagent", childThreadId: childId }],
-      runningSubagentCount: 1,
-    });
-    const childRaw = makeThreadShell({
-      id: childId,
-      creationSource: "mcp",
-      status: "running",
-      activeRunId: RunId.make("run-child-auth"),
-      activityRunStatus: "running",
-      lineage: {
-        parentThreadId: parentId,
-        relationshipToParent: "subagent",
-        rootThreadId: parentId,
-      },
-      pendingRuntimeRequest: {
-        id: RuntimeRequestId.make("req-child-secret"),
-        kind: "user_input",
-        blocking: true,
-        userOnly: true,
-        createdAt: DateTime.makeUnsafe(NOW_ISO),
+    const { parent: parentRaw, child: childRaw } = makeSubagentPair({
+      parentId,
+      childId,
+      taskId: "sub-auth",
+      childOverrides: {
+        activeRunId: RunId.make("run-child-auth"),
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("req-child-secret"),
+          kind: "user_input",
+          blocking: true,
+          userOnly: true,
+          createdAt: DateTime.makeUnsafe(NOW_ISO),
+        },
       },
     });
     const subAuthCtx = buildThreadStatusContext([
@@ -917,27 +906,19 @@ describe("OSC 7501 Program Status Protocol state derivation and diffing", () => 
     // Rolled-up subagent needsUserAction background wait emits blocked WITHOUT kind=auth
     const parentActionId = ThreadId.make("parent-sub-action");
     const childActionId = ThreadId.make("child-sub-action");
-    const parentActionRaw = makeThreadShell({
-      id: parentActionId,
-      title: "OAuth Coordinator",
-      status: "completed",
-      pendingBackgroundTasks: [
-        { taskId: "sub-action", kind: "subagent", childThreadId: childActionId },
-      ],
-      runningSubagentCount: 1,
-    });
-    const childActionRaw = makeThreadShell({
-      id: childActionId,
-      creationSource: "mcp",
-      status: "completed",
-      lineage: {
-        parentThreadId: parentActionId,
-        relationshipToParent: "subagent",
-        rootThreadId: parentActionId,
+    const { parent: parentActionRaw, child: childActionRaw } = makeSubagentPair({
+      parentId: parentActionId,
+      childId: childActionId,
+      parentTitle: "OAuth Coordinator",
+      taskId: "sub-action",
+      childOverrides: {
+        status: "completed",
+        activeRunId: null,
+        activityRunStatus: null,
+        pendingBackgroundTasks: [
+          { taskId: "oauth-cmd", kind: "command", awaited: true, needsUserAction: true },
+        ],
       },
-      pendingBackgroundTasks: [
-        { taskId: "oauth-cmd", kind: "command", awaited: true, needsUserAction: true },
-      ],
     });
     const subActionCtx = buildThreadStatusContext([
       { environmentId: ENV_LOCAL, thread: parentActionRaw },

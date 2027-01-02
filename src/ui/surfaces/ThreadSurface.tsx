@@ -158,6 +158,7 @@ import {
   summarizeWorkGroupStatus,
   summarizeWorkItem,
   type TimelineBlock,
+  type WorkItemSummary,
 } from "../thread/timeline.ts";
 import { buildContextMeter, clampHighlightIndices, sliceInlineDiff } from "../visuals.ts";
 import { MarkdownView } from "../components/MarkdownView.tsx";
@@ -185,6 +186,35 @@ function StreamingAssistantMarkdown(props: {
     <box flexDirection="column" width="100%">
       <MarkdownView content={content()} streaming={props.isStreaming} />
     </box>
+  );
+}
+
+function WorkItemSummaryRow(props: {
+  readonly summary: WorkItemSummary;
+  readonly branchGlyph: string;
+  readonly titleMaxChars: number;
+}) {
+  const ui = useT3Ui();
+  const c = () => ui.theme().colors;
+  return (
+    <>
+      <text fg={c().border} flexShrink={0} wrapMode="none">
+        {`${props.branchGlyph} `}
+      </text>
+      <text
+        fg={
+          props.summary.isFailed
+            ? c().error
+            : props.summary.isRunning
+              ? ui.theme().semantic.info
+              : c().textMuted
+        }
+        wrapMode="none"
+        flexShrink={1}
+      >
+        {`${props.summary.icon} ${truncateText(props.summary.title, props.titleMaxChars)}`}
+      </text>
+    </>
   );
 }
 
@@ -225,22 +255,11 @@ function StreamingReasoningWorkItem(props: {
     <box flexDirection="column">
       <box flexDirection="row" justifyContent="space-between" width="100%" gap={1}>
         <box flexDirection="row" gap={0} flexShrink={1} overflow="hidden">
-          <text fg={c().border} flexShrink={0} wrapMode="none">
-            {`${props.branchGlyph} `}
-          </text>
-          <text
-            fg={
-              summary().isFailed
-                ? c().error
-                : summary().isRunning
-                  ? ui.theme().semantic.info
-                  : c().textMuted
-            }
-            wrapMode="none"
-            flexShrink={1}
-          >
-            {`${summary().icon} ${truncateText(summary().title, budgets().titleMaxChars)}`}
-          </text>
+          <WorkItemSummaryRow
+            summary={summary()}
+            branchGlyph={props.branchGlyph}
+            titleMaxChars={budgets().titleMaxChars}
+          />
         </box>
       </box>
       <Show when={body()}>
@@ -590,22 +609,28 @@ export function ThreadSurface(props: {
     }
   };
 
+  const withProgrammaticContentChange = (mutate: (ta: TextareaRenderable) => void) => {
+    const ta = textareaRef;
+    if (!ta) return;
+    suppressProgrammaticContentChange = true;
+    try {
+      mutate(ta);
+    } finally {
+      suppressProgrammaticContentChange = false;
+    }
+  };
+
   const applyComposerText = (next: string, cursorIndex?: number) => {
     const targetCursor = Math.max(0, Math.min(next.length, cursorIndex ?? next.length));
     setTriggerMenuArmed(false);
     // Mutate the textarea before updating appState draftTexts so the draft-sync effect
     // observes `plainText === saved` and does not call `setText` (which would wipe undo history).
-    if (textareaRef) {
-      suppressProgrammaticContentChange = true;
-      try {
-        if (textareaRef.plainText !== next) {
-          textareaRef.replaceText(next);
-        }
-        syncTextareaCursorOffset(textareaRef, targetCursor);
-      } finally {
-        suppressProgrammaticContentChange = false;
+    withProgrammaticContentChange((ta) => {
+      if (ta.plainText !== next) {
+        ta.replaceText(next);
       }
-    }
+      syncTextareaCursorOffset(ta, targetCursor);
+    });
     setComposerText(next);
     setComposerCursorIndex(targetCursor);
     ui.appState.setDraftText(draftKey(), next);
@@ -861,13 +886,10 @@ export function ThreadSurface(props: {
       setComposerCursorIndex(saved.length);
     }
     if (textareaRef && textareaRef.plainText !== saved) {
-      suppressProgrammaticContentChange = true;
-      try {
-        textareaRef.setText(saved);
-        syncTextareaCursorOffset(textareaRef, saved.length);
-      } finally {
-        suppressProgrammaticContentChange = false;
-      }
+      withProgrammaticContentChange((ta) => {
+        ta.setText(saved);
+        syncTextareaCursorOffset(ta, saved.length);
+      });
     }
   });
 
@@ -1391,14 +1413,9 @@ export function ThreadSurface(props: {
     setComposerCursorIndex(0);
     setDismissedTriggerKey(null);
     ui.appState.setDraftText(key, "");
-    if (textareaRef) {
-      suppressProgrammaticContentChange = true;
-      try {
-        textareaRef.clear();
-      } finally {
-        suppressProgrammaticContentChange = false;
-      }
-    }
+    withProgrammaticContentChange((ta) => {
+      ta.clear();
+    });
   };
 
   let submitInFlight = false;
@@ -2940,22 +2957,11 @@ export function ThreadSurface(props: {
                                             gap={1}
                                           >
                                             <box flexDirection="row" gap={0} flexShrink={1} overflow="hidden">
-                                              <text fg={c().border} flexShrink={0} wrapMode="none">
-                                                {`${branchGlyph()} `}
-                                              </text>
-                                              <text
-                                                fg={
-                                                  summary().isFailed
-                                                    ? c().error
-                                                    : summary().isRunning
-                                                      ? ui.theme().semantic.info
-                                                      : c().textMuted
-                                                }
-                                                wrapMode="none"
-                                                flexShrink={1}
-                                              >
-                                                {`${summary().icon} ${truncateText(summary().title, budgets().titleMaxChars)}`}
-                                              </text>
+                                              <WorkItemSummaryRow
+                                                summary={summary()}
+                                                branchGlyph={branchGlyph()}
+                                                titleMaxChars={budgets().titleMaxChars}
+                                              />
                                             </box>
                                             <Show when={workEntry.item.type === "file_change"}>
                                               <DiffStatPips

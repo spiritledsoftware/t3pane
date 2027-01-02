@@ -9,7 +9,7 @@ import type {
   PullRequestReviewVerdict,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import {
   allowedPullRequestReviewVerdicts,
@@ -42,6 +42,7 @@ import {
 } from "../diff/patchParser.ts";
 import { computeTwoColumnLayout } from "../paneLayout.ts";
 import { usePaneWidth } from "../paneWidth.tsx";
+import { useSurfaceReferenceHint } from "./surfaceHelpers.ts";
 
 type PrDetailTab = "summary" | "timeline" | "diff" | "guide";
 
@@ -102,6 +103,12 @@ export function PullRequestsSurface(props: {
   }));
 
   const envId = () => ui.primaryEnvId();
+  const prListInput = () => ({
+    state: prState(),
+    involvement: involvement(),
+    limit: 60,
+    ...(search().trim() ? { query: search().trim() } : {}),
+  });
 
   const prListRes = useDynamicAtom(
     ui.runtime.registry,
@@ -110,12 +117,7 @@ export function PullRequestsSurface(props: {
       if (!e) return null;
       return ui.runtime.atoms.pullRequests.list({
         environmentId: e,
-        input: {
-          state: prState(),
-          involvement: involvement(),
-          limit: 60,
-          ...(search().trim() ? { query: search().trim() } : {}),
-        },
+        input: prListInput(),
       });
     },
     AsyncResult.initial(),
@@ -165,38 +167,38 @@ export function PullRequestsSurface(props: {
   );
 
   // Publish active PR reference hint while focused; clear on blur/unmount
-  createEffect(() => {
+  useSurfaceReferenceHint(ui, "pull-requests", isFocused, () => {
     const pr = selectedPr();
-    if (isFocused() && pr) {
-      ui.appState.setSurfaceReferenceHint("pull-requests", {
-        surface: "pull-requests",
-        url: pr.url,
-        prNumber: pr.number,
-        citeText: `PR #${pr.number}: ${pr.title} (${pr.url})`,
-      });
-    } else {
-      ui.appState.setSurfaceReferenceHint("pull-requests", null);
-    }
+    return pr
+      ? {
+          surface: "pull-requests",
+          url: pr.url,
+          prNumber: pr.number,
+          citeText: `PR #${pr.number}: ${pr.title} (${pr.url})`,
+        }
+      : null;
   });
-  onCleanup(() => {
-    ui.appState.setSurfaceReferenceHint("pull-requests", null);
+
+  const selectedPrTarget = createMemo(() => {
+    const e = envId();
+    const pr = selectedPr();
+    if (!e || !pr) return null;
+    return {
+      environmentId: e,
+      input: {
+        projectId: pr.projectId,
+        host: pr.host,
+        repository: pr.repository,
+        number: pr.number,
+      },
+    };
   });
 
   const prDetailRes = useDynamicAtom(
     ui.runtime.registry,
     () => {
-      const e = envId();
-      const pr = selectedPr();
-      if (!e || !pr) return null;
-      return ui.runtime.atoms.pullRequests.detail({
-        environmentId: e,
-        input: {
-          projectId: pr.projectId,
-          host: pr.host,
-          repository: pr.repository,
-          number: pr.number,
-        },
-      });
+      const target = selectedPrTarget();
+      return target ? ui.runtime.atoms.pullRequests.detail(target) : null;
     },
     AsyncResult.initial(),
   );
@@ -205,18 +207,8 @@ export function PullRequestsSurface(props: {
     ui.runtime.registry,
     () => {
       if (detailTab() !== "timeline") return null;
-      const e = envId();
-      const pr = selectedPr();
-      if (!e || !pr) return null;
-      return ui.runtime.atoms.pullRequests.activity({
-        environmentId: e,
-        input: {
-          projectId: pr.projectId,
-          host: pr.host,
-          repository: pr.repository,
-          number: pr.number,
-        },
-      });
+      const target = selectedPrTarget();
+      return target ? ui.runtime.atoms.pullRequests.activity(target) : null;
     },
     AsyncResult.initial(),
   );
@@ -225,18 +217,8 @@ export function PullRequestsSurface(props: {
     ui.runtime.registry,
     () => {
       if (detailTab() !== "diff") return null;
-      const e = envId();
-      const pr = selectedPr();
-      if (!e || !pr) return null;
-      return ui.runtime.atoms.pullRequests.diff({
-        environmentId: e,
-        input: {
-          projectId: pr.projectId,
-          host: pr.host,
-          repository: pr.repository,
-          number: pr.number,
-        },
-      });
+      const target = selectedPrTarget();
+      return target ? ui.runtime.atoms.pullRequests.diff(target) : null;
     },
     AsyncResult.initial(),
   );
@@ -245,18 +227,8 @@ export function PullRequestsSurface(props: {
     ui.runtime.registry,
     () => {
       if (detailTab() !== "guide") return null;
-      const e = envId();
-      const pr = selectedPr();
-      if (!e || !pr) return null;
-      return ui.runtime.atoms.pullRequests.reviewGuide({
-        environmentId: e,
-        input: {
-          projectId: pr.projectId,
-          host: pr.host,
-          repository: pr.repository,
-          number: pr.number,
-        },
-      });
+      const target = selectedPrTarget();
+      return target ? ui.runtime.atoms.pullRequests.reviewGuide(target) : null;
     },
     AsyncResult.initial(),
   );
@@ -547,38 +519,33 @@ export function PullRequestsSurface(props: {
     if (key.defaultPrevented || ui.pendingChords().length > 0) return;
     if (!isFocused() || ui.appState.overlay().kind !== "none") return;
 
-    if (commentOpen()) {
+    const handleModalInputKey = (
+      active: boolean,
+      setOpen: (open: boolean) => void,
+      submit: () => void,
+    ): boolean => {
+      if (!active) return false;
       if (key.name === "escape") {
         key.preventDefault();
-        setCommentOpen(false);
+        setOpen(false);
       } else if (key.name === "return") {
         key.preventDefault();
-        void submitTopComment();
+        submit();
       }
-      return;
-    }
+      return true;
+    };
 
-    if (replyThreadId() !== null) {
-      if (key.name === "escape") {
-        key.preventDefault();
-        setReplyThreadId(null);
-      } else if (key.name === "return") {
-        key.preventDefault();
-        void submitThreadReply();
-      }
+    if (handleModalInputKey(commentOpen(), setCommentOpen, () => void submitTopComment())) return;
+    if (
+      handleModalInputKey(
+        replyThreadId() !== null,
+        () => setReplyThreadId(null),
+        () => void submitThreadReply(),
+      )
+    ) {
       return;
     }
-
-    if (inlineDraftOpen()) {
-      if (key.name === "escape") {
-        key.preventDefault();
-        setInlineDraftOpen(false);
-      } else if (key.name === "return") {
-        key.preventDefault();
-        addInlineDraftComment();
-      }
-      return;
-    }
+    if (handleModalInputKey(inlineDraftOpen(), setInlineDraftOpen, addInlineDraftComment)) return;
 
     if (reviewSubmitOpen()) {
       if (key.name === "escape") {
@@ -763,12 +730,7 @@ export function PullRequestsSurface(props: {
         ui.runtime.registry.refresh(
           ui.runtime.atoms.pullRequests.list({
             environmentId: e,
-            input: {
-              state: prState(),
-              involvement: involvement(),
-              limit: 60,
-              ...(search().trim() ? { query: search().trim() } : {}),
-            },
+            input: prListInput(),
           }),
         );
         ui.appState.pushToast("Refreshing pull requests…", "info");
@@ -782,6 +744,34 @@ export function PullRequestsSurface(props: {
       : state === "merged"
         ? ui.theme().semantic.guest
         : c().error;
+
+  const InlineComposerBar = (p: {
+    readonly label: string;
+    readonly value: string;
+    readonly onInput: (value: string) => void;
+    readonly placeholder: string;
+  }) => (
+    <box
+      flexDirection="row"
+      gap={1}
+      flexShrink={0}
+      paddingLeft={1}
+      paddingRight={1}
+      backgroundColor={c().surfaceOverlay}
+    >
+      <text fg={c().accent} flexShrink={0}>
+        {p.label}
+      </text>
+      <TextInput
+        focused={true}
+        value={p.value}
+        onInput={p.onInput}
+        placeholder={p.placeholder}
+        width="100%"
+        backgroundColor={c().surface}
+      />
+    </box>
+  );
 
   return (
     <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>
@@ -1083,50 +1073,22 @@ export function PullRequestsSurface(props: {
 
                 {/* Top-level Comment Input */}
                 <Show when={commentOpen()}>
-                  <box
-                    flexDirection="row"
-                    gap={1}
-                    flexShrink={0}
-                    paddingLeft={1}
-                    paddingRight={1}
-                    backgroundColor={c().surfaceOverlay}
-                  >
-                    <text fg={c().accent} flexShrink={0}>
-                      PR Comment:
-                    </text>
-                    <TextInput
-                      focused={true}
-                      value={commentBody()}
-                      onInput={(v) => setCommentBody(v)}
-                      placeholder="Write comment (Enter to post, Esc to cancel)…"
-                      width="100%"
-                      backgroundColor={c().surface}
-                    />
-                  </box>
+                  <InlineComposerBar
+                    label="PR Comment:"
+                    value={commentBody()}
+                    onInput={(v) => setCommentBody(v)}
+                    placeholder="Write comment (Enter to post, Esc to cancel)…"
+                  />
                 </Show>
 
                 {/* Inline Review Draft Composer */}
                 <Show when={inlineDraftOpen()}>
-                  <box
-                    flexDirection="row"
-                    gap={1}
-                    flexShrink={0}
-                    paddingLeft={1}
-                    paddingRight={1}
-                    backgroundColor={c().surfaceOverlay}
-                  >
-                    <text fg={c().accent} flexShrink={0}>
-                      {`Inline (${activeDiffFile()?.path}:${activeDiffLine()?.newLine ?? activeDiffLine()?.oldLine ?? "?"}):`}
-                    </text>
-                    <TextInput
-                      focused={true}
-                      value={inlineDraftBody()}
-                      onInput={(v) => setInlineDraftBody(v)}
-                      placeholder="Draft inline review comment (Enter queues, Esc cancels)…"
-                      width="100%"
-                      backgroundColor={c().surface}
-                    />
-                  </box>
+                  <InlineComposerBar
+                    label={`Inline (${activeDiffFile()?.path}:${activeDiffLine()?.newLine ?? activeDiffLine()?.oldLine ?? "?"}):`}
+                    value={inlineDraftBody()}
+                    onInput={(v) => setInlineDraftBody(v)}
+                    placeholder="Draft inline review comment (Enter queues, Esc cancels)…"
+                  />
                 </Show>
 
                 {/* Submit Review Bar (verdict + summary + inline drafts) */}
@@ -1169,26 +1131,12 @@ export function PullRequestsSurface(props: {
 
                 {/* Inline Reply Bar for Review Threads */}
                 <Show when={replyThreadId() !== null}>
-                  <box
-                    flexDirection="row"
-                    gap={1}
-                    flexShrink={0}
-                    paddingLeft={1}
-                    paddingRight={1}
-                    backgroundColor={c().surfaceOverlay}
-                  >
-                    <text fg={c().accent} flexShrink={0}>
-                      Reply:
-                    </text>
-                    <TextInput
-                      focused={true}
-                      value={replyBody()}
-                      onInput={(v) => setReplyBody(v)}
-                      placeholder="Reply to review thread (Enter to post, Esc to cancel)…"
-                      width="100%"
-                      backgroundColor={c().surface}
-                    />
-                  </box>
+                  <InlineComposerBar
+                    label="Reply:"
+                    value={replyBody()}
+                    onInput={(v) => setReplyBody(v)}
+                    placeholder="Reply to review thread (Enter to post, Esc to cancel)…"
+                  />
                 </Show>
 
                 <AutoScrollBox flexGrow={1} width="100%">

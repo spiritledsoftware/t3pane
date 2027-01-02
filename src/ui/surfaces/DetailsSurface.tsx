@@ -2,7 +2,6 @@ import type { ScrollBoxRenderable } from "@opentui/core";
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
 import { For, Show, createMemo } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { resolveThreadPullRequestSummary } from "../../state/sidebarThreads.ts";
@@ -14,6 +13,7 @@ import {
   useT3Ui,
 } from "../context.tsx";
 import { AutoScrollBox, QuietAction, ToastStack } from "../components/Primitives.tsx";
+import { useVcsStatusForCwd } from "./surfaceHelpers.ts";
 import { useSubagentReachability } from "../thread/subagentReachability.ts";
 import {
   resolveSubagentEffectiveStatus,
@@ -169,19 +169,7 @@ export function DetailsSurface(props: {
   );
 
   // Live VCS status for current checkout / worktree
-  const vcsStatusRes = useDynamicAtom(
-    ui.runtime.registry,
-    () => {
-      const e = envId();
-      const dir = cwd();
-      if (!e || !dir) return null;
-      return ui.runtime.atoms.vcs.status({
-        environmentId: e,
-        input: { cwd: dir, omitWorkingTreeFiles: false },
-      });
-    },
-    AsyncResult.initial(),
-  );
+  const vcsStatusRes = useVcsStatusForCwd(ui, envId, cwd);
 
   const vcsStatus = createMemo(() => {
     const r = vcsStatusRes();

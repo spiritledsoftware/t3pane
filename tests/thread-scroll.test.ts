@@ -2,11 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { ScrollBoxRenderable, type Renderable } from "@opentui/core";
 import type { PendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import {
-  ApprovalRequestId,
   EnvironmentId,
   MessageId,
   ProjectId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
@@ -35,9 +35,17 @@ const THREAD_A = ThreadId.make("thread-a");
 const THREAD_B = ThreadId.make("thread-b");
 const RUN_A = RunId.make("run-a");
 const RUN_B = RunId.make("run-b");
-const NOW = DateTime.makeUnsafe("2026-12-20T12:00:00.000Z");
+const NOW_ISO = "2026-12-20T12:00:00.000Z";
+const NOW = DateTime.makeUnsafe(NOW_ISO);
 
 type VisibleItem = OrchestrationV2ThreadProjection["visibleTurnItems"][number];
+
+function makeVisibleItem(threadId: ThreadId, item: Record<string, unknown>): VisibleItem {
+  return {
+    sourceThreadId: threadId,
+    item: item as unknown as OrchestrationV2TurnItem,
+  } as VisibleItem;
+}
 
 function makeAssistantItem(
   threadId: ThreadId,
@@ -46,7 +54,7 @@ function makeAssistantItem(
   text: string,
   status: "running" | "completed" = "running",
 ): VisibleItem {
-  const item = {
+  return makeVisibleItem(threadId, {
     id,
     type: "assistant_message",
     runId,
@@ -55,15 +63,11 @@ function makeAssistantItem(
     text,
     createdAt: NOW,
     updatedAt: NOW,
-  } as unknown as OrchestrationV2TurnItem;
-  return {
-    sourceThreadId: threadId,
-    item,
-  } as VisibleItem;
+  });
 }
 
 function makeUserItem(threadId: ThreadId, runId: RunId, id: string, text: string): VisibleItem {
-  const item = {
+  return makeVisibleItem(threadId, {
     id,
     type: "user_message",
     runId,
@@ -72,11 +76,7 @@ function makeUserItem(threadId: ThreadId, runId: RunId, id: string, text: string
     text,
     createdAt: NOW,
     updatedAt: NOW,
-  } as unknown as OrchestrationV2TurnItem;
-  return {
-    sourceThreadId: threadId,
-    item,
-  } as VisibleItem;
+  });
 }
 
 function makeReasoningItem(
@@ -86,7 +86,7 @@ function makeReasoningItem(
   text: string,
   status: "running" | "completed" = "running",
 ): VisibleItem {
-  const item = {
+  return makeVisibleItem(threadId, {
     id,
     type: "reasoning",
     runId,
@@ -94,11 +94,7 @@ function makeReasoningItem(
     text,
     createdAt: NOW,
     updatedAt: NOW,
-  } as unknown as OrchestrationV2TurnItem;
-  return {
-    sourceThreadId: threadId,
-    item,
-  } as VisibleItem;
+  });
 }
 
 function makeCommandWorkItem(
@@ -108,7 +104,7 @@ function makeCommandWorkItem(
   command: string,
   status: "running" | "completed" = "running",
 ): VisibleItem {
-  const item = {
+  return makeVisibleItem(threadId, {
     id,
     type: "command_execution",
     runId,
@@ -117,11 +113,7 @@ function makeCommandWorkItem(
     input: command,
     createdAt: NOW,
     updatedAt: NOW,
-  } as unknown as OrchestrationV2TurnItem;
-  return {
-    sourceThreadId: threadId,
-    item,
-  } as VisibleItem;
+  });
 }
 
 function makeStreamingProjection(
@@ -559,14 +551,14 @@ describe("ThreadSurface streaming auto-scroll lock", () => {
     const pendingAtom = Atom.make<PendingThreadRequests | null>({
       approvals: [
         {
-          requestId: ApprovalRequestId.make("req-approval-1"),
+          requestId: RuntimeRequestId.make("req-approval-1"),
           requestKind: "command",
           detail: "rm -rf tmp",
           reason: "Cleanup",
-          createdAt: NOW,
+          createdAt: NOW_ISO,
           responseCapability: "live",
           supportsFeedback: true,
-        } as unknown as PendingThreadRequests["approvals"][number],
+        },
       ],
       userInputs: [],
     });

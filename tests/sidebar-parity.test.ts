@@ -34,6 +34,7 @@ import {
   makeProjectShell,
   makeRuntimeCommand,
   makeShellSnapshot,
+  makeSubagentChildOverrides,
   makeThreadShell,
 } from "./helpers/mockRuntime.ts";
 
@@ -297,24 +298,17 @@ describe("snooze/archive action guards & wake clock", () => {
       id: parentId,
       pendingBackgroundTasks: [{ taskId: "sub-1", kind: "subagent", childThreadId: childId }],
     });
-    const child = makeThread("child-sub", {
-      id: childId,
-      creationSource: "mcp",
-      status: "running",
-      activeRunId: RunId.make("run-child"),
-      activityRunStatus: "running",
-      lineage: {
-        parentThreadId: parentId,
-        relationshipToParent: "subagent",
-        rootThreadId: parentId,
-      },
-      pendingRuntimeRequest: {
-        id: RuntimeRequestId.make("req-child"),
-        kind: "command",
-        blocking: true,
-        createdAt: DateTime.makeUnsafe(NOW_ISO),
-      },
-    });
+    const child = makeThread(
+      "child-sub",
+      makeSubagentChildOverrides(parentId, childId, {
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("req-child"),
+          kind: "command",
+          blocking: true,
+          createdAt: DateTime.makeUnsafe(NOW_ISO),
+        },
+      }),
+    );
     const ctx = buildThreadStatusContext([
       { environmentId: ENV_LOCAL, thread: parent },
       { environmentId: ENV_LOCAL, thread: child },

@@ -120,48 +120,42 @@ None bump should not satisfy user-facing check.
 });
 
 describe("hasRootRuntimeDependencyChange", () => {
-  const basePkg = JSON.stringify({
-    name: "t3pane-workspace",
-    scripts: { test: "bun test tests" },
-    workspaces: { catalog: { effect: "4.2.0", culori: "^4.0.2" } },
-    dependencies: { effect: "catalog:", "@opentui/core": "0.9.19" },
-    overrides: { effect: "4.2.0" },
-    devDependencies: { oxlint: "latest" },
-  });
+  function packageJson(
+    overrides: {
+      readonly scripts?: Record<string, string>;
+      readonly catalog?: Record<string, string>;
+      readonly dependencies?: Record<string, string>;
+      readonly devDependencies?: Record<string, string>;
+    } = {},
+  ): string {
+    return JSON.stringify({
+      name: "t3pane-workspace",
+      scripts: { test: "bun test tests", ...overrides.scripts },
+      workspaces: { catalog: { effect: "4.2.0", culori: "^4.0.2", ...overrides.catalog } },
+      dependencies: { effect: "catalog:", "@opentui/core": "0.9.19", ...overrides.dependencies },
+      overrides: { effect: "4.2.0" },
+      devDependencies: { oxlint: "latest", ...overrides.devDependencies },
+    });
+  }
+
+  const basePkg = packageJson();
 
   test("ignores scripts and devDependencies changes", () => {
-    const headPkg = JSON.stringify({
-      name: "t3pane-workspace",
-      scripts: { test: "bun test tests", "test:tear": "tear test --runs 100" },
-      workspaces: { catalog: { effect: "4.2.0", culori: "^4.0.2", yaml: "^2.9.0" } },
-      dependencies: { effect: "catalog:", "@opentui/core": "0.9.19" },
-      overrides: { effect: "4.2.0" },
-      devDependencies: { oxlint: "latest", "@anomaly/tear": "^0.4.0" },
+    const headPkg = packageJson({
+      scripts: { "test:tear": "tear test --runs 100" },
+      catalog: { yaml: "^2.9.0" },
+      devDependencies: { "@anomaly/tear": "^0.4.0" },
     });
     expect(hasRootRuntimeDependencyChange(basePkg, headPkg)).toBe(false);
   });
 
   test("detects direct runtime dependency updates", () => {
-    const headPkg = JSON.stringify({
-      name: "t3pane-workspace",
-      scripts: { test: "bun test tests" },
-      workspaces: { catalog: { effect: "4.2.0", culori: "^4.0.2" } },
-      dependencies: { effect: "catalog:", "@opentui/core": "0.9.20" },
-      overrides: { effect: "4.2.0" },
-      devDependencies: { oxlint: "latest" },
-    });
+    const headPkg = packageJson({ dependencies: { "@opentui/core": "0.9.20" } });
     expect(hasRootRuntimeDependencyChange(basePkg, headPkg)).toBe(true);
   });
 
   test("detects catalog version bumps referenced by runtime dependencies", () => {
-    const headPkg = JSON.stringify({
-      name: "t3pane-workspace",
-      scripts: { test: "bun test tests" },
-      workspaces: { catalog: { effect: "4.3.0", culori: "^4.0.2" } },
-      dependencies: { effect: "catalog:", "@opentui/core": "0.9.19" },
-      overrides: { effect: "4.2.0" },
-      devDependencies: { oxlint: "latest" },
-    });
+    const headPkg = packageJson({ catalog: { effect: "4.3.0" } });
     expect(hasRootRuntimeDependencyChange(basePkg, headPkg)).toBe(true);
   });
 });

@@ -1,38 +1,16 @@
 import { describe, expect, test } from "bun:test";
-import { parseColor, type KeyEvent } from "@opentui/core";
 import { VtScreen, keyEventToPtySequence } from "../src/ui/terminal/vtScreen.ts";
+import { makeKeyEvent } from "./helpers/liveTuiHarness.ts";
+import { rendersCursor } from "./helpers/vtScreenAssertions.ts";
 
-const CURSOR_BG_HEX = "#ff00ff";
-const CURSOR_BG_RGBA = parseColor(CURSOR_BG_HEX);
+const fakeKey = makeKeyEvent;
 
-function rendersCursor(vt: VtScreen): boolean {
-  const styled = vt.renderToStyledText({
-    defaultFg: "#cdd6f4",
-    defaultBg: "#1e1e2e",
-    cursorFg: "#1e1e2e",
-    cursorBg: CURSOR_BG_HEX,
-    showCursor: true,
-  });
-  return styled.chunks.some(
-    (c) =>
-      c.bg !== undefined &&
-      c.bg.r === CURSOR_BG_RGBA.r &&
-      c.bg.g === CURSOR_BG_RGBA.g &&
-      c.bg.b === CURSOR_BG_RGBA.b,
-  );
-}
-
-function fakeKey(partial: Partial<KeyEvent> & { name: string }): KeyEvent {
-  return {
-    name: partial.name,
-    ctrl: partial.ctrl ?? false,
-    meta: partial.meta ?? false,
-    option: partial.option ?? false,
-    shift: partial.shift ?? false,
-    super: partial.super ?? false,
-    sequence: partial.sequence ?? "",
-    preventDefault() {},
-  } as unknown as KeyEvent;
+async function createScrollbackVt(): Promise<VtScreen> {
+  const vt = new VtScreen(30, 4, 100);
+  let out = "";
+  for (let i = 1; i <= 10; i++) out += `line-${i}\r\n`;
+  await vt.writeAsync(out);
+  return vt;
 }
 
 describe("VT100 headless terminal screen", () => {
@@ -67,12 +45,8 @@ describe("VT100 headless terminal screen", () => {
   });
 
   test("clamps viewport offset and restores cursor when scrollback is cleared", async () => {
-    const vt = new VtScreen(30, 4, 100);
+    const vt = await createScrollbackVt();
     try {
-      let out = "";
-      for (let i = 1; i <= 10; i++) out += `line-${i}\r\n`;
-      await vt.writeAsync(out);
-
       vt.scrollLines(-5);
       expect(vt.isScrolledUp).toBe(true);
       expect(rendersCursor(vt)).toBe(false);
@@ -86,12 +60,8 @@ describe("VT100 headless terminal screen", () => {
   });
 
   test("clamps viewport offset and restores cursor when entering alternate screen", async () => {
-    const vt = new VtScreen(30, 4, 100);
+    const vt = await createScrollbackVt();
     try {
-      let out = "";
-      for (let i = 1; i <= 10; i++) out += `line-${i}\r\n`;
-      await vt.writeAsync(out);
-
       vt.scrollLines(-5);
       expect(vt.isScrolledUp).toBe(true);
       expect(rendersCursor(vt)).toBe(false);
@@ -109,12 +79,8 @@ describe("VT100 headless terminal screen", () => {
   });
 
   test("preserves scrollback offset on normal output and clears it on terminal reset", async () => {
-    const vt = new VtScreen(30, 4, 100);
+    const vt = await createScrollbackVt();
     try {
-      let out = "";
-      for (let i = 1; i <= 10; i++) out += `line-${i}\r\n`;
-      await vt.writeAsync(out);
-
       vt.scrollLines(-3);
       expect(vt.isScrolledUp).toBe(true);
       expect(rendersCursor(vt)).toBe(false);
@@ -134,12 +100,8 @@ describe("VT100 headless terminal screen", () => {
   });
 
   test("clamps viewport offset on partial and full scrollback shrink during resize", async () => {
-    const vt = new VtScreen(30, 4, 100);
+    const vt = await createScrollbackVt();
     try {
-      let out = "";
-      for (let i = 1; i <= 10; i++) out += `line-${i}\r\n`;
-      await vt.writeAsync(out);
-
       // Scroll all the way to the top of scrollback
       vt.scrollLines(-100);
       expect(vt.isScrolledUp).toBe(true);

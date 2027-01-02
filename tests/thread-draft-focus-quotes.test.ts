@@ -1,7 +1,4 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import {
   EnvironmentId,
   MessageId,
@@ -20,6 +17,7 @@ import {
   splitReasoningSummaryAndBody,
 } from "../src/ui/thread/timeline.ts";
 import { createVirtualTtyHarness } from "./helpers/liveTuiHarness.ts";
+import { isolateTestEnvironment } from "./helpers/testEnvironment.ts";
 import {
   createStubRuntime,
   makeProjectShell,
@@ -29,24 +27,8 @@ import {
   makeThreadShell,
 } from "./helpers/mockRuntime.ts";
 
-const isolatedRoot = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-draft-quotes-test-"));
-const prevXdgConfig = process.env.XDG_CONFIG_HOME;
-const prevXdgState = process.env.XDG_STATE_HOME;
-const prevT3Home = process.env.T3_HOME;
-
-process.env.XDG_CONFIG_HOME = path.join(isolatedRoot, "config");
-process.env.XDG_STATE_HOME = path.join(isolatedRoot, "state");
-process.env.T3_HOME = path.join(isolatedRoot, "t3home");
-
-afterAll(() => {
-  if (prevXdgConfig === undefined) delete process.env.XDG_CONFIG_HOME;
-  else process.env.XDG_CONFIG_HOME = prevXdgConfig;
-  if (prevXdgState === undefined) delete process.env.XDG_STATE_HOME;
-  else process.env.XDG_STATE_HOME = prevXdgState;
-  if (prevT3Home === undefined) delete process.env.T3_HOME;
-  else process.env.T3_HOME = prevT3Home;
-  fs.rmSync(isolatedRoot, { recursive: true, force: true });
-});
+const isolatedEnv = isolateTestEnvironment("t3pane-draft-quotes-test-");
+afterAll(() => isolatedEnv.restore());
 
 const ENV1 = EnvironmentId.make("env-1");
 const ENV2 = EnvironmentId.make("env-2");

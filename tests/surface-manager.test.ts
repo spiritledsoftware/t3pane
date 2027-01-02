@@ -1,8 +1,5 @@
-import { describe, expect, test } from "bun:test";
-import fs from "node:fs";
+import { afterAll, describe, expect, test } from "bun:test";
 import type net from "node:net";
-import os from "node:os";
-import path from "node:path";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import type { HelloPayload } from "../src/attach/protocol.ts";
 import {
@@ -13,127 +10,14 @@ import {
 } from "../src/daemon/surfaceManager.ts";
 import type { VirtualTtyConnection } from "../src/daemon/virtualTty.ts";
 import { NoneMuxProvider } from "../src/mux/providers/none.ts";
-import {
-  MuxUnsupportedError,
-  type FloatOptions,
-  type MuxCapabilities,
-  type MuxPaneInfo,
-  type MuxProvider,
-  type SplitOptions,
-} from "../src/mux/types.ts";
-import type { T3ClientRuntime } from "../src/runtime/clientRuntime.ts";
+import type { MuxProvider } from "../src/mux/types.ts";
 import { createAppState } from "../src/state/appState.ts";
+import { FakeAsyncMuxProvider, dummyRuntime } from "./helpers/surfaceManagerFixtures.ts";
+import { isolateTestEnvironment } from "./helpers/testEnvironment.ts";
 
 // Isolate config/state dirs so tests never touch the developer's ~/.t3 or ~/.config/t3pane
-const isolatedRoot = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-sm-unit-"));
-process.env.XDG_CONFIG_HOME = path.join(isolatedRoot, "config");
-process.env.XDG_STATE_HOME = path.join(isolatedRoot, "state");
-process.env.T3_HOME = path.join(isolatedRoot, "t3home");
-
-interface FakeMuxPane {
-  readonly id: string;
-  readonly floating: boolean;
-  readonly shell: boolean;
-}
-
-class FakeAsyncMuxProvider implements MuxProvider {
-  readonly name: MuxProvider["name"];
-  readonly capabilities: MuxCapabilities;
-
-  readonly originPaneId = "pane-origin";
-  readonly livePanes = new Map<string, FakeMuxPane>([
-    ["pane-origin", { id: "pane-origin", floating: false, shell: false }],
-  ]);
-  readonly focusedPanes: string[] = [];
-  readonly openedFloats: FloatOptions[] = [];
-  readonly openedSplits: SplitOptions[] = [];
-  readonly openedSplitArgvs: Array<ReadonlyArray<string>> = [];
-  readonly openedShells: Array<{ readonly cwd: string; readonly options: SplitOptions }> = [];
-  failNextFloat = false;
-  failAllSplits = false;
-  private nextId = 1;
-
-  constructor(options?: {
-    readonly name?: MuxProvider["name"];
-    readonly nativeFloats?: boolean;
-  }) {
-    this.name = options?.name ?? "rex";
-    this.capabilities = {
-      nativeSplits: true,
-      nativeFloats: options?.nativeFloats ?? true,
-      focusById: true,
-      focusDirection: true,
-      nativeShell: true,
-    };
-  }
-
-  private async tick(): Promise<void> {
-    await new Promise((resolve) => setTimeout(resolve, 1));
-  }
-
-  async findCurrentPane(): Promise<string | null> {
-    return this.originPaneId;
-  }
-
-  async openSplit(argv: ReadonlyArray<string>, options: SplitOptions): Promise<string> {
-    await this.tick();
-    this.openedSplitArgvs.push(argv);
-    this.openedSplits.push(options);
-    if (this.failAllSplits) {
-      throw new Error("simulated split failure");
-    }
-    const id = `pane-${this.nextId++}`;
-    this.livePanes.set(id, { id, floating: false, shell: false });
-    return id;
-  }
-
-  async openFloat(_argv: ReadonlyArray<string>, options: FloatOptions): Promise<string> {
-    await this.tick();
-    this.openedFloats.push(options);
-    if (!this.capabilities.nativeFloats || this.failNextFloat) {
-      this.failNextFloat = false;
-      throw new MuxUnsupportedError(this.name, "nativeFloats", "simulated float failure");
-    }
-    const id = `pane-${this.nextId++}`;
-    this.livePanes.set(id, { id, floating: true, shell: false });
-    return id;
-  }
-
-  async openShell(cwd: string, options: SplitOptions): Promise<string> {
-    await this.tick();
-    this.openedShells.push({ cwd, options });
-    const id = `pane-${this.nextId++}`;
-    this.livePanes.set(id, { id, floating: false, shell: true });
-    return id;
-  }
-
-  async focusPane(paneId: string): Promise<void> {
-    await this.tick();
-    if (!this.livePanes.has(paneId)) {
-      throw new Error(`Pane not found: ${paneId}`);
-    }
-    this.focusedPanes.push(paneId);
-  }
-
-  async closePane(paneId: string): Promise<void> {
-    await this.tick();
-    this.livePanes.delete(paneId);
-  }
-
-  async listPanes(): Promise<ReadonlyArray<MuxPaneInfo>> {
-    return [...this.livePanes.values()].map((p) => ({
-      id: p.id,
-      floating: p.floating,
-    }));
-  }
-}
-
-const dummyRuntime = {
-  discovered: null,
-  hasAuth: false,
-  notifyWakeup() {},
-  async dispose() {},
-} as unknown as T3ClientRuntime;
+const isolatedEnv = isolateTestEnvironment("t3pane-sm-unit-");
+afterAll(() => isolatedEnv.restore());
 
 function createFakeSocket() {
   let destroyed = false;

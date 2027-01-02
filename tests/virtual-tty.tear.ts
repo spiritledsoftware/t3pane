@@ -1,16 +1,15 @@
-import fs from "node:fs";
-import net from "node:net";
-import os from "node:os";
-import path from "node:path";
+import type net from "node:net";
 import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
 import {
-  FrameDecoder,
   FrameType,
-  decodeJsonPayload,
   type ExecExternalPayload,
   type ExecResultPayload,
 } from "../src/attach/protocol.ts";
-import { createSocketRenderer, type VirtualTtyConnection } from "../src/daemon/virtualTty.ts";
+import type { VirtualTtyConnection } from "../src/daemon/virtualTty.ts";
+import {
+  createVirtualTtyLoopback,
+  type VirtualTtyLoopback,
+} from "./helpers/virtualTtyLoopback.ts";
 
 type VttyAct =
   | { op: "start-exec"; tag: "e1" | "e2" }
@@ -32,8 +31,7 @@ interface ExecEntry {
 }
 
 interface VttyApp {
-  readonly tmpDir: string;
-  readonly server: net.Server;
+  readonly loopback: VirtualTtyLoopback;
   readonly serverSock: net.Socket;
   readonly clientSock: net.Socket;
   readonly tty: VirtualTtyConnection;
@@ -100,46 +98,14 @@ function startTrackedExec(app: VttyApp, tag: string): ExecEntry {
 
 const vttyHost = host<VttyApp, VttyAct, VttyReply, VttySnap>({
   async open() {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-tear-vtty-"));
-    const sockPath = path.join(tmpDir, "vtty.sock");
-
-    let server!: net.Server;
-    const serverConnected = new Promise<net.Socket>((resolve) => {
-      server = net.createServer((s) => resolve(s));
-    });
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(sockPath, () => resolve());
-    });
-
-    const clientSock = net.createConnection(sockPath);
-    await new Promise<void>((resolve, reject) => {
-      clientSock.once("connect", () => resolve());
-      clientSock.once("error", reject);
-    });
-    const serverSock = await serverConnected;
-
-    const receivedExecs: ExecExternalPayload[] = [];
-    const decoder = new FrameDecoder();
-    clientSock.on("data", (chunk: Buffer) => {
-      for (const frame of decoder.push(chunk)) {
-        if (frame.type === FrameType.EXEC_EXTERNAL) {
-          receivedExecs.push(decodeJsonPayload<ExecExternalPayload>(frame.payload));
-        }
-      }
-    });
-
-    const tty = await createSocketRenderer(serverSock, {
+    const loopback = await createVirtualTtyLoopback({
+      prefix: "t3p-vt-tear-",
       surfaceId: "vtty-test",
-      cols: 80,
-      rows: 24,
-      pid: process.pid,
-      env: { TERM: "xterm-256color" },
     });
+    const { serverSock, clientSock, tty, receivedExecs } = loopback;
 
     const app: VttyApp = {
-      tmpDir,
-      server,
+      loopback,
       serverSock,
       clientSock,
       tty,
@@ -281,17 +247,7 @@ const vttyHost = host<VttyApp, VttyAct, VttyReply, VttySnap>({
     };
   },
   async close(app) {
-    await app.tty.destroy();
-    try {
-      app.clientSock.destroy();
-    } catch {}
-    try {
-      app.serverSock.destroy();
-    } catch {}
-    await new Promise<void>((resolve) => app.server.close(() => resolve()));
-    try {
-      fs.rmSync(app.tmpDir, { recursive: true, force: true });
-    } catch {}
+    await app.loopback.cleanup();
   },
 });
 

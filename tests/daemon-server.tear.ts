@@ -13,20 +13,13 @@ import {
 } from "../src/attach/protocol.ts";
 import { startDaemonServer, type DaemonServerHandle } from "../src/daemon/server.ts";
 import { NoneMuxProvider } from "../src/mux/providers/none.ts";
-import type { T3ClientRuntime } from "../src/runtime/clientRuntime.ts";
 import { createAppState } from "../src/state/appState.ts";
+import { waitForConnectionClose } from "./helpers/daemonProbes.ts";
+import { dummyRuntime } from "./helpers/surfaceManagerFixtures.ts";
+import { isolateTestEnvironment } from "./helpers/testEnvironment.ts";
 
-const isolatedRoot = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-tear-daemon-"));
-process.env.XDG_CONFIG_HOME = path.join(isolatedRoot, "config");
-process.env.XDG_STATE_HOME = path.join(isolatedRoot, "state");
-process.env.T3_HOME = path.join(isolatedRoot, "t3home");
-
-const dummyRuntime = {
-  discovered: null,
-  hasAuth: false,
-  notifyWakeup() {},
-  async dispose() {},
-} as unknown as T3ClientRuntime;
+const isolatedEnv = isolateTestEnvironment("t3pane-tear-daemon-");
+process.once("exit", () => isolatedEnv.restore());
 
 type DaemonAct =
   | { op: "ping" }
@@ -147,85 +140,50 @@ const daemonHost = host<DaemonApp, DaemonAct, DaemonReply, DaemonSnap>({
     return app;
   },
   async act(app, a): Promise<DaemonReply> {
+    const sendControl = async (
+      op: DaemonAct["op"],
+      write: (socket: net.Socket) => void,
+      timeoutMs = 250,
+    ): Promise<DaemonReply> => {
+      if (app.controlClosed || app.controlSocket.destroyed) {
+        return { op, gotReply: false, socketOpen: false };
+      }
+      write(app.controlSocket);
+      const reply = await waitForControlReply(app, timeoutMs);
+      return {
+        op,
+        gotReply: reply !== null,
+        socketOpen: !app.controlClosed && !app.controlSocket.destroyed,
+        ok: reply?.ok,
+      };
+    };
+
     switch (a.op) {
-      case "ping": {
-        if (app.controlClosed || app.controlSocket.destroyed) {
-          return { op: a.op, gotReply: false, socketOpen: false };
-        }
-        app.controlSocket.write(encodeJsonFrame(FrameType.CONTROL, { action: "ping" }));
-        const reply = await waitForControlReply(app);
-        return {
-          op: a.op,
-          gotReply: reply !== null,
-          socketOpen: !app.controlClosed && !app.controlSocket.destroyed,
-          ok: reply?.ok,
-        };
-      }
-      case "list-surfaces": {
-        if (app.controlClosed || app.controlSocket.destroyed) {
-          return { op: a.op, gotReply: false, socketOpen: false };
-        }
-        app.controlSocket.write(encodeJsonFrame(FrameType.CONTROL, { action: "list-surfaces" }));
-        const reply = await waitForControlReply(app);
-        return {
-          op: a.op,
-          gotReply: reply !== null,
-          socketOpen: !app.controlClosed && !app.controlSocket.destroyed,
-          ok: reply?.ok,
-        };
-      }
-      case "send-malformed-control": {
-        if (app.controlClosed || app.controlSocket.destroyed) {
-          return { op: a.op, gotReply: false, socketOpen: false };
-        }
-        app.controlSocket.write(encodeFrame(FrameType.CONTROL, "{malformed-json"));
-        const reply = await waitForControlReply(app, 100);
-        return {
-          op: a.op,
-          gotReply: reply !== null,
-          socketOpen: !app.controlClosed && !app.controlSocket.destroyed,
-          ok: reply?.ok,
-        };
-      }
+      case "ping":
+        return sendControl(a.op, (sock) =>
+          sock.write(encodeJsonFrame(FrameType.CONTROL, { action: "ping" })),
+        );
+      case "list-surfaces":
+        return sendControl(a.op, (sock) =>
+          sock.write(encodeJsonFrame(FrameType.CONTROL, { action: "list-surfaces" })),
+        );
+      case "send-malformed-control":
+        return sendControl(
+          a.op,
+          (sock) => sock.write(encodeFrame(FrameType.CONTROL, "{malformed-json")),
+          100,
+        );
       case "send-malformed-hello": {
-        const closed = await new Promise<boolean>((resolve) => {
-          const s = net.createConnection(app.daemon.socketPath);
-          let settled = false;
-          const finish = (didClose: boolean) => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timer);
-            try {
-              s.destroy();
-            } catch {}
-            resolve(didClose);
-          };
-          const timer = setTimeout(() => finish(false), 250);
-          s.resume();
-          s.once("connect", () => {
-            s.write(encodeFrame(FrameType.HELLO, "{malformed-hello"));
-          });
-          s.once("close", () => finish(true));
-          s.once("error", () => finish(true));
-        });
+        const closed = await waitForConnectionClose(
+          app.daemon.socketPath,
+          (s) => s.write(encodeFrame(FrameType.HELLO, "{malformed-hello")),
+        );
         return { op: a.op, gotReply: false, socketOpen: !closed };
       }
       case "send-malformed-exec-result": {
-        const closed = await new Promise<boolean>((resolve) => {
-          const s = net.createConnection(app.daemon.socketPath);
-          let settled = false;
-          const finish = (didClose: boolean) => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timer);
-            try {
-              s.destroy();
-            } catch {}
-            resolve(didClose);
-          };
-          const timer = setTimeout(() => finish(false), 250);
-          s.resume();
-          s.once("connect", () => {
+        const closed = await waitForConnectionClose(
+          app.daemon.socketPath,
+          (s) => {
             s.write(
               encodeJsonFrame(FrameType.HELLO, {
                 surfaceId: "diff",
@@ -236,10 +194,8 @@ const daemonHost = host<DaemonApp, DaemonAct, DaemonReply, DaemonSnap>({
               }),
             );
             s.write(encodeFrame(FrameType.EXEC_RESULT, "{malformed-exec"));
-          });
-          s.once("close", () => finish(true));
-          s.once("error", () => finish(true));
-        });
+          },
+        );
         // Give daemon disconnect cleanup a brief tick to finish tearing down the surface
         await new Promise((r) => setTimeout(r, 30));
         return { op: a.op, gotReply: false, socketOpen: !closed };
@@ -307,6 +263,19 @@ const daemonHost = host<DaemonApp, DaemonAct, DaemonReply, DaemonSnap>({
   },
 });
 
+function assertDaemonClean(w: { readonly snapshots: { readonly d: DaemonSnap } }): void {
+  assert(
+    w.snapshots.d.attachedDeadSurfaces.length === 0,
+    "no-attached-dead-sockets",
+    `surfaces still attached to destroyed sockets: ${w.snapshots.d.attachedDeadSurfaces.join(", ")}`,
+  );
+  assert(
+    w.snapshots.d.leakedRenderers === 0,
+    "no-leaked-renderers",
+    `${w.snapshots.d.leakedRenderers} mounted renderer(s) were never destroyed after client disconnect`,
+  );
+}
+
 export const daemonServerProtocolTest = test<DaemonAct, undefined, { d: typeof daemonHost }>({
   id: "daemon-server-protocol",
   maxSteps: 8,
@@ -356,16 +325,7 @@ export const daemonServerProtocolTest = test<DaemonAct, undefined, { d: typeof d
     }
   },
   check(w) {
-    assert(
-      w.snapshots.d.attachedDeadSurfaces.length === 0,
-      "no-attached-dead-sockets",
-      `surfaces still attached to destroyed sockets: ${w.snapshots.d.attachedDeadSurfaces.join(", ")}`,
-    );
-    assert(
-      w.snapshots.d.leakedRenderers === 0,
-      "no-leaked-renderers",
-      `${w.snapshots.d.leakedRenderers} mounted renderer(s) were never destroyed after client disconnect`,
-    );
+    assertDaemonClean(w);
   },
 });
 
@@ -384,15 +344,6 @@ export const daemonHelloDropTest = test<DaemonAct, undefined, { d: typeof daemon
     w.hosts.d.send(a);
   },
   check(w) {
-    assert(
-      w.snapshots.d.attachedDeadSurfaces.length === 0,
-      "no-attached-dead-sockets",
-      `surfaces still attached to destroyed sockets: ${w.snapshots.d.attachedDeadSurfaces.join(", ")}`,
-    );
-    assert(
-      w.snapshots.d.leakedRenderers === 0,
-      "no-leaked-renderers",
-      `${w.snapshots.d.leakedRenderers} mounted renderer(s) were never destroyed after client disconnect`,
-    );
+    assertDaemonClean(w);
   },
 });

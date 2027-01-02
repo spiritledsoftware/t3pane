@@ -1,17 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import {
   DEFAULT_TUI_SETTINGS,
   loadTuiSettings,
   saveTuiSettings,
 } from "../src/runtime/tuiSettings.ts";
+import { createTempDir } from "./helpers/testEnvironment.ts";
 
 describe("~/.t3/userdata/tui-settings.json loader & Nerd Font icons", () => {
   test("loads defaults when file is absent and persists nerdFontIcons while preserving extra keys", () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-settings-"));
-    const settingsFile = path.join(tmpDir, "tui-settings.json");
+    const tmpDir = createTempDir("t3pane-settings-");
+    const settingsFile = path.join(tmpDir.dir, "tui-settings.json");
     try {
       expect(loadTuiSettings(settingsFile)).toEqual(DEFAULT_TUI_SETTINGS);
 
@@ -73,13 +73,13 @@ describe("~/.t3/userdata/tui-settings.json loader & Nerd Font icons", () => {
         nerdFontIcons: true,
       });
     } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      tmpDir.cleanup();
     }
   });
 
   test("preserves existing Leader Key when saving an invalid Leader Key Chord", () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-settings-leader-"));
-    const settingsFile = path.join(tmpDir, "tui-settings.json");
+    const tmpDir = createTempDir("t3pane-settings-leader-");
+    const settingsFile = path.join(tmpDir.dir, "tui-settings.json");
     try {
       const initial = saveTuiSettings({ leaderKey: "ctrl+b" }, settingsFile);
       expect(initial.leaderKey).toBe("ctrl+b");
@@ -105,13 +105,13 @@ describe("~/.t3/userdata/tui-settings.json loader & Nerd Font icons", () => {
       expect(raw.leader_key).toBeUndefined();
       expect(raw.futureKey).toBe("keep");
     } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      tmpDir.cleanup();
     }
   });
 
   test("preserves existing settings when patch contains explicit undefined or invalid-typed fields", () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-settings-undef-"));
-    const settingsFile = path.join(tmpDir, "tui-settings.json");
+    const tmpDir = createTempDir("t3pane-settings-undef-");
+    const settingsFile = path.join(tmpDir.dir, "tui-settings.json");
     try {
       fs.writeFileSync(
         settingsFile,
@@ -186,16 +186,16 @@ describe("~/.t3/userdata/tui-settings.json loader & Nerd Font icons", () => {
       expect(raw.ansiColors).toBe(true);
       expect(raw.leaderKey).toBe("ctrl+b");
     } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      tmpDir.cleanup();
     }
   });
 
   test("throws and preserves existing file on malformed JSON or non-ENOENT read errors, while still creating on ENOENT", () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-settings-corrupt-"));
-    const newFile = path.join(tmpDir, "missing-tui-settings.json");
-    const corruptFile = path.join(tmpDir, "corrupt-tui-settings.json");
-    const arrayFile = path.join(tmpDir, "array-tui-settings.json");
-    const dirAsFile = path.join(tmpDir, "dir-settings.json");
+    const tmpDir = createTempDir("t3pane-settings-corrupt-");
+    const newFile = path.join(tmpDir.dir, "missing-tui-settings.json");
+    const corruptFile = path.join(tmpDir.dir, "corrupt-tui-settings.json");
+    const arrayFile = path.join(tmpDir.dir, "array-tui-settings.json");
+    const dirAsFile = path.join(tmpDir.dir, "dir-settings.json");
     try {
       // ENOENT: creates new file cleanly
       const created = saveTuiSettings({ nerdFontIcons: true }, newFile);
@@ -219,7 +219,7 @@ describe("~/.t3/userdata/tui-settings.json loader & Nerd Font icons", () => {
       fs.mkdirSync(dirAsFile);
       expect(() => saveTuiSettings({ ansiColors: true }, dirAsFile)).toThrow();
     } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      tmpDir.cleanup();
     }
   });
 });

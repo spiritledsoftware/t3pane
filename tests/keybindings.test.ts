@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { KeyEvent } from "@opentui/core";
 import {
   ensureKeybindingsStarterFile,
   loadTuiKeybindingsFile,
@@ -17,7 +16,6 @@ import {
   loadTuiSettings,
   saveTuiSettings,
 } from "../src/runtime/tuiSettings.ts";
-import type { TuiKeybindingCommand } from "../src/state/keybindingCommands.ts";
 import {
   compileKeybindingTable,
   createTuiKeyContext,
@@ -35,6 +33,7 @@ import {
   type RawUserKeybindingRule,
   type TuiKeyContextInput,
 } from "../src/state/keybindings.ts";
+import { verifyCheatsheetMatchesLiveStepping } from "./helpers/keybindingVerification.ts";
 import { makeKeyEvent, waitFor } from "./helpers/liveTuiHarness.ts";
 
 const fakeKey = makeKeyEvent;
@@ -432,7 +431,6 @@ describe("tui-keybindings.json JSONC persistence, migration, comment preservatio
           () => updates.includes(1),
           () => `expected updates to contain 1; observed updates=${JSON.stringify(updates)}`,
         );
-        expect(updates).toContain(1);
 
         fs.unlinkSync(kbPath);
         await waitForCondition(
@@ -440,7 +438,6 @@ describe("tui-keybindings.json JSONC persistence, migration, comment preservatio
           () =>
             `expected updates.at(-1) to be 0; observed updates=${JSON.stringify(updates)}, fileExists=${fs.existsSync(kbPath)}`,
         );
-        expect(updates.at(-1)).toBe(0);
         expect(fs.existsSync(kbPath)).toBe(false);
       } finally {
         stop();
@@ -787,80 +784,18 @@ describe("tui-keybindings.json JSONC persistence, migration, comment preservatio
 });
 
 describe("Keymap Cheatsheet prefix shadowing alignment", () => {
-  function canonicalChordToFakeKey(canonical: string): KeyEvent {
-    if (canonical === "?") {
-      return fakeKey({ name: "/", shift: true, sequence: "?" });
-    }
-    if (canonical === "+") {
-      return fakeKey({ name: "+", sequence: "+" });
-    }
-    const parts = canonical.endsWith("++")
-      ? [...canonical.slice(0, -2).split("+").filter(Boolean), "+"]
-      : canonical.split("+");
-    const keyName = parts[parts.length - 1] ?? "";
-    const mods = new Set(parts.slice(0, -1));
-    return fakeKey({
-      name: keyName === "space" ? " " : keyName,
-      ctrl: mods.has("ctrl"),
-      super: mods.has("super"),
-      option: mods.has("alt"),
-      meta: mods.has("alt"),
-      shift: mods.has("shift"),
-      sequence: keyName.length === 1 && mods.size === 0 ? keyName : "",
-    });
-  }
-
   function expectCheatsheetMatchesLiveStepping(
     userRules: ReadonlyArray<RawUserKeybindingRule>,
     keyCtx = ctx(),
     leaderKey = "space",
   ) {
     const { rules } = compileKeybindingTable(userRules, leaderKey, { isMac: true });
-    const sheet = getCheatsheetKeybindingRows(rules, keyCtx);
-    const sheetByKey = new Map(sheet.map((r) => [r.canonicalKey, r.command]));
-    expect(sheetByKey.size).toBe(sheet.length);
-
-    // Forward: every cheatsheet row executes its exact command via stepKeySequence
-    for (const row of sheet) {
-      let pending: ReadonlyArray<string> = [];
-      for (let i = 0; i < row.chordKeys.length; i++) {
-        const step = stepKeySequence(
-          pending,
-          canonicalChordToFakeKey(row.chordKeys[i]!),
-          rules,
-          keyCtx,
-        );
-        if (i < row.chordKeys.length - 1) {
-          expect(step.kind).toBe("prefix");
-          if (step.kind === "prefix") {
-            pending = step.pendingChords;
-          }
-        } else {
-          expect(step).toEqual({ kind: "command", command: row.command! });
-        }
-      }
-    }
-
-    // Reverse: every sequence reachable via getActiveContinuations + stepKeySequence is in cheatsheet
-    const reachable = new Map<string, TuiKeybindingCommand | null>();
-    const explore = (prefix: ReadonlyArray<string>) => {
-      for (const entry of getActiveContinuations(prefix, rules, keyCtx)) {
-        const step = stepKeySequence(prefix, canonicalChordToFakeKey(entry.chord), rules, keyCtx);
-        const fullKey = [...prefix, entry.chord].join(" ");
-        if (entry.kind === "command") {
-          expect(step).toEqual({ kind: "command", command: entry.command });
-          reachable.set(fullKey, entry.command);
-        } else {
-          expect(step.kind).toBe("prefix");
-          if (step.kind === "prefix") {
-            explore(step.pendingChords);
-          }
-        }
-      }
-    };
-    explore([]);
-
-    expect(sheetByKey).toEqual(reachable);
+    verifyCheatsheetMatchesLiveStepping(
+      rules,
+      keyCtx,
+      (condition, id, message) => expect(condition, `${id}: ${message}`).toBe(true),
+      (actual, expected, id, message) => expect(actual, `${id}: ${message}`).toEqual(expected),
+    );
   }
 
   test("cheatsheet is bidirectionally equivalent to stepKeySequence and getActiveContinuations across shadowing scenarios", () => {

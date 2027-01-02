@@ -307,6 +307,32 @@ export function makeThreadShell(
   };
 }
 
+export function makeSubagentLineage(
+  parentThreadId: ThreadId,
+): OrchestrationV2ThreadShell["lineage"] {
+  return {
+    parentThreadId,
+    relationshipToParent: "subagent",
+    rootThreadId: parentThreadId,
+  };
+}
+
+export function makeSubagentChildOverrides(
+  parentThreadId: ThreadId,
+  childThreadId: ThreadId,
+  overrides: Partial<OrchestrationV2ThreadShell> = {},
+): Partial<OrchestrationV2ThreadShell> {
+  return {
+    id: childThreadId,
+    creationSource: "mcp",
+    status: "running",
+    activeRunId: RunId.make("run-child"),
+    activityRunStatus: "running",
+    lineage: makeSubagentLineage(parentThreadId),
+    ...overrides,
+  };
+}
+
 export function makeRun(overrides: Partial<OrchestrationV2Run> = {}): OrchestrationV2Run {
   const cleanOverrides = omitUndefined(overrides);
   const id = cleanOverrides.id ?? RunId.make("run-1");
@@ -1057,6 +1083,16 @@ export function createStubRuntime(options: StubRuntimeOptions = {}): StubT3Clien
 
   let disposed = false;
 
+  const setMapEntry = <K, V>(
+    atom: Atom.Writable<ReadonlyMap<K, V>>,
+    key: K,
+    value: V,
+  ) => {
+    const next = new Map(registry.get(atom));
+    next.set(key, value);
+    registry.set(atom, next);
+  };
+
   const stub: StubRuntimeStateControls = {
     catalogAtom,
     snapshotsAtom: snapshotsByEnvAtom,
@@ -1064,28 +1100,17 @@ export function createStubRuntime(options: StubRuntimeOptions = {}): StubT3Clien
     serverConfigsAtom: serverConfigsByEnvAtom,
     connectionStatesAtom: connectionStatesByEnvAtom,
     setSnapshot(environmentId, snapshot, status = "live") {
-      const nextSnaps = new Map(registry.get(snapshotsByEnvAtom));
-      nextSnaps.set(environmentId, snapshot);
-      registry.set(snapshotsByEnvAtom, nextSnaps);
-
-      const nextStatuses = new Map(registry.get(snapshotStatusesByEnvAtom));
-      nextStatuses.set(environmentId, status);
-      registry.set(snapshotStatusesByEnvAtom, nextStatuses);
+      setMapEntry(snapshotsByEnvAtom, environmentId, snapshot);
+      setMapEntry(snapshotStatusesByEnvAtom, environmentId, status);
     },
     setServerConfig(environmentId, config) {
-      const next = new Map(registry.get(serverConfigsByEnvAtom));
-      next.set(environmentId, config);
-      registry.set(serverConfigsByEnvAtom, next);
+      setMapEntry(serverConfigsByEnvAtom, environmentId, config);
     },
     setConnectionState(environmentId, state) {
-      const next = new Map(registry.get(connectionStatesByEnvAtom));
-      next.set(environmentId, state);
-      registry.set(connectionStatesByEnvAtom, next);
+      setMapEntry(connectionStatesByEnvAtom, environmentId, state);
     },
     setSnapshotStatus(environmentId, status) {
-      const next = new Map(registry.get(snapshotStatusesByEnvAtom));
-      next.set(environmentId, status);
-      registry.set(snapshotStatusesByEnvAtom, next);
+      setMapEntry(snapshotStatusesByEnvAtom, environmentId, status);
     },
   };
 

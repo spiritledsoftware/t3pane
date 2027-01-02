@@ -1,11 +1,12 @@
 import { useKeyboard } from "@opentui/solid";
 import { AsyncResult } from "effect/reactivity";
 import fs from "node:fs";
-import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { AutoScrollBox, KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TextInput, ToastStack } from "../components/Primitives.tsx";
 import { usePaneWidth } from "../paneWidth.tsx";
+import { useSurfaceReferenceHint } from "./surfaceHelpers.ts";
 
 const EXPLICIT_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 const HOST_PORT_SHORTHAND_RE =
@@ -122,21 +123,10 @@ export function PreviewSurface(props: { readonly focused?: boolean; readonly sta
     else if (selectedUrlIdx() >= len) setSelectedUrlIdx(len - 1);
   });
 
-  createEffect(() => {
+  useSurfaceReferenceHint(ui, "preview", isFocused, () => {
     const sess = sessions()[selectedUrlIdx()];
     const info = sess ? navInfo(sess.navStatus) : null;
-    if (isFocused() && info?.url) {
-      ui.appState.setSurfaceReferenceHint("preview", {
-        surface: "preview",
-        url: info.url,
-        citeText: info.url,
-      });
-    } else {
-      ui.appState.setSurfaceReferenceHint("preview", null);
-    }
-  });
-  onCleanup(() => {
-    ui.appState.setSurfaceReferenceHint("preview", null);
+    return info?.url ? { surface: "preview", url: info.url, citeText: info.url } : null;
   });
 
   let lastPreviewCommandSeq = 0;
