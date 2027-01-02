@@ -240,7 +240,7 @@ Rather than imposing a fixed visual skin or mimicking a web app inside a termina
 
 - **Borderless interior (`0px` / no perimeter):** Assistant prose, headers, tab strips, quiet actions, and statusline sit directly on the cell grid with no surrounding box.
 - **1-cell left accent rail (`border={["left"]}` / `┃`):** The primary structural marker for `RailBlock`, focused composer input, active/cursor sidebar rows, and `NORMAL`-mode transcript cursor selection.
-- **Single-edge hairlines (`border={["top"]}`, `["bottom"]}`, `["right"]}`):** Separate docked regions without boxing them (composer top divider, single-pane sidebar right divider, Telescope search bottom divider, horizontal `Divider` `── label ──`).
+- **Single-edge hairlines (`border={["top"]}`, `["bottom"]}`, `["right"]}`):** Separate docked regions without boxing them (composer top divider, single-pane sidebar right divider, Telescope search bottom divider).
 - **Rounded box-drawing corners (`border={true} borderStyle="rounded"`, `╭╮╰╯`):** Used exclusively on floating/ephemeral layers—`DetailsSurface` popover (`zIndex: 75`), `OverlaySurface` modals/pickers (`82%` height in-pane or `100%` standalone float), `WhichKeyBar`, `ToastStack`, and inline composer trigger popovers.
 
 ## Components
@@ -270,12 +270,6 @@ The signature in-pane content container replacing nested rounded boxes.
 - **Shape & Padding:** Full width column with 1-cell left border (`border={["left"]}`), default `padding: 0 1ch`, zero top/right/bottom borders.
 - **Color Roles:** Left rail defaults to `terminal-border` and shifts to `terminal-accent` or semantic tone (`warning`, `error`, `success`) on focus/state; optional subtle background (`terminal-surface` / `terminal-surface-raised`).
 - **States:** Idle (`terminal-border` rail), focused/selected (`terminal-accent` rail), alert (`warning`/`error` rail).
-
-### StatusPill
-A compact semantic indicator pairing a single-cell icon with an optional short label.
-- **Shape & Padding:** Inline borderless text (`compact` shows glyph only; full shows `icon label`).
-- **Color Roles:** Colored by `toneColor(theme, badge.tone)` across `info` (`●`/Braille spinner), `success` (`✓`), `warning` (`!`), `error` (`✕`), `indigo` (`?`), `guest` (`◉`), and `muted` (`○`/`◷`).
-- **States:** Idle static glyph; active running state animates 90ms Braille spinner frames (`⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`) with 0 CPU overhead when idle.
 
 ### PowerlineStatusline
 A unified 1-row Neovim/powerline footer anchoring modal state and session metadata.

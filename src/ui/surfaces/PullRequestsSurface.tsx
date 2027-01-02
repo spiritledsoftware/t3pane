@@ -25,12 +25,14 @@ import {
   deriveReviewGuidePresentation,
   formatConversationThreadLocation,
   formatPullRequestInvolvementLabel,
-  resolvePullRequestFilterKeyAction,
   resolvePullRequestPreferredMergeSetting,
   resolvePullRequestSelection,
   stepPullRequestSelection,
 } from "../../state/pullRequestsSurface.ts";
-import { clampSelectionIndex } from "../../state/secondarySurfaces.ts";
+import {
+  clampSelectionIndex,
+  resolveSurfaceFilterKeyAction,
+} from "../../state/secondarySurfaces.ts";
 import { runCheckedAtomCommand } from "../../state/threadExecution.ts";
 import { formatRelativeTime, toneColor, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { MarkdownView } from "../components/MarkdownView.tsx";
@@ -592,7 +594,7 @@ export function PullRequestsSurface(props: {
       }
     }
 
-    const filterAction = resolvePullRequestFilterKeyAction(key);
+    const filterAction = resolveSurfaceFilterKeyAction(key);
     if (filterAction === "cycle-state") {
       key.preventDefault();
       setActionsMenuOpen(false);

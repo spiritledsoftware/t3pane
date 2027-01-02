@@ -11,7 +11,7 @@ import {
   type Accessor,
   type JSX,
 } from "solid-js";
-import { toneColor, useT3Ui, type ThreadStatusBadge } from "../context.tsx";
+import { useT3Ui } from "../context.tsx";
 import { splitHighlightSegments } from "../fuzzy.ts";
 import {
   TOAST_STACK_BOTTOM,
@@ -236,45 +236,6 @@ export function RailBlock(props: {
       onMouseDown={props.onMouseDown}
     >
       {props.children}
-    </box>
-  );
-}
-
-export function StatusPill(props: { readonly badge: ThreadStatusBadge; readonly compact?: boolean }) {
-  const ui = useT3Ui();
-  const color = () => toneColor(ui.theme(), props.badge.tone);
-  return (
-    <text fg={color()}>
-      {props.compact ? props.badge.icon : `${props.badge.icon} ${props.badge.label}`}
-    </text>
-  );
-}
-
-export function SectionHeader(props: {
-  readonly title: string;
-  readonly count?: number;
-  readonly expanded: boolean;
-  readonly onToggle?: () => void;
-  readonly right?: JSX.Element;
-}) {
-  const ui = useT3Ui();
-  const c = () => ui.theme().colors;
-
-  return (
-    <box
-      flexDirection="row"
-      justifyContent="space-between"
-      alignItems="center"
-      width="100%"
-      height={1}
-      paddingLeft={1}
-      paddingRight={1}
-      onMouseDown={() => props.onToggle?.()}
-    >
-      <text fg={c().sidebarMutedForeground}>
-        {`${props.expanded ? ui.icons().chevronDown : ui.icons().chevronRight} ${props.title}${props.count !== undefined ? ` (${props.count})` : ""}`}
-      </text>
-      <Show when={props.right}>{props.right}</Show>
     </box>
   );
 }
@@ -546,18 +507,6 @@ export function DiffStatPips(props: {
         </Show>
       </box>
     </Show>
-  );
-}
-
-export function Divider(props: { readonly label?: string }) {
-  const ui = useT3Ui();
-  const c = () => ui.theme().colors;
-  return (
-    <box flexDirection="row" width="100%" height={1} paddingLeft={1} paddingRight={1} overflow="hidden">
-      <text fg={c().border} wrapMode="none">
-        {props.label ? `── ${props.label} ────────────────────────` : "────────────────────────────────────────"}
-      </text>
-    </box>
   );
 }
 

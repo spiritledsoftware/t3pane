@@ -21,7 +21,10 @@ import {
 } from "@t3tools/client-runtime/state/context-window";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { isActiveSubagentStatus } from "@t3tools/client-runtime/state/subagentRuntime";
-import { deriveThreadPendingBackgroundTasks } from "@t3tools/client-runtime/state/thread-execution";
+import {
+  deriveThreadPendingBackgroundTasks,
+  presentRunStop,
+} from "@t3tools/client-runtime/state/thread-execution";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { PendingUserInputDraftAnswer } from "@t3tools/client-runtime/state/pending-user-input";
 import type { ThreadPendingApproval } from "@t3tools/client-runtime/state/thread-requests";
@@ -48,7 +51,6 @@ import { usePaneWidth } from "../paneWidth.tsx";
 import {
   formatDuration,
   formatRelativeTime,
-  isLocalUiSlashCommand,
   toneColor,
   truncateText,
   useSurfaceKeyContext,
@@ -71,7 +73,6 @@ import {
   isPinnedThreadPane,
   isThreadExecutionLiveRunning,
   isThreadExecutionRunning,
-  presentRunStop,
   resolveTimelineCheckpointEligibility,
   shouldSyncGlobalThreadModes,
 } from "../../state/threadExecution.ts";
@@ -95,6 +96,7 @@ import {
   formatUserInputOptionDescription,
   hasLivePendingApproval,
   isApprovalLive,
+  isLocalSlashCommand,
   isUserInputOptionSelected,
   resolvePendingApprovalsBeforePrompt,
   sortPendingApprovals,
@@ -1475,7 +1477,7 @@ export function ThreadSurface(props: {
       });
       if (ok) {
         clearComposerAfterSend(key);
-        if (!isLocalUiSlashCommand(text)) {
+        if (!isLocalSlashCommand(text)) {
           jumpTranscriptToLatest();
         }
       }
