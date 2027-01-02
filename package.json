@@ -125,6 +125,7 @@
     "@xterm/headless": "^6.0.0",
     "culori": "catalog:",
     "effect": "catalog:",
+    "fuzzysort": "4.1.0",
     "gt-i18n": "12.0.0-samsara.21",
     "jsonc-parser": "catalog:",
     "remark-gfm": "catalog:",
