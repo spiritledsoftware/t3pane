@@ -5,7 +5,7 @@
 
 ## Product Overview
 **One-liner:** Full-parity, terminal-native TUI for T3 Code with real native multiplexer split panes and single-pane fallback.
-**What it does:** `t3pane` connects directly to your existing T3 Code server (local `~/.t3` daemon, remote hosts, and linked peer environments) and gives you the full T3 Code workspace inside your terminal. Inside Rex, Tern, tmux, zellij, herdr, or herdr-app, it materializes native split and floating panes driven by one warm Bun daemon; in plain terminals or over SSH, it falls back cleanly to a 3-column `--single` workspace.
+**What it does:** `t3pane` connects directly to your existing T3 Code server (local `~/.t3` daemon, remote hosts, and linked peer environments) and gives you the full T3 Code workspace inside your terminal. Inside Rex, Tern, tmux, zellij, herdr, or herdr-app, it materializes native split panes (with native floating layers on Rex, zellij, and tmux >= 3.7, and in-pane modal overlays on Tern, herdr, herdr-app, and tmux < 3.7) driven by one warm Bun daemon; in plain terminals or over SSH, it falls back cleanly to a 3-column `--single` workspace.
 **Product category:** Terminal UI (TUI) client for AI coding agent orchestration / T3 Code community client.
 **Product type:** Open-source developer tool (CLI / TUI), MIT-licensed, independent community client (not officially affiliated with T3 Tools Inc.).
 **Business model:** Free, open-source (MIT). Distribution via Homebrew (`brew install spiritledsoftware/tap/t3pane`), standalone install script (`install.sh`), npm/Bun (`bunx t3pane`), and source.
@@ -45,7 +45,7 @@
 ## Differentiation
 **Key differentiators:**
 - **Zero-drift upstream reuse:** Directly imports `@t3tools/client-runtime`, `@t3tools/contracts`, and `@t3tools/shared` from the `vendor/t3code` submodule with zero reimplemented RPC framing or state projection logic.
-- **Native multiplexer panes (not emulated splits inside one box):** Auto-detects Rex, Tern, tmux, zellij, herdr, and herdr-app to spawn real native split panes and floating layers (plus automatic `--single` fallback in plain terminals).
+- **Native multiplexer panes (not emulated splits inside one box):** Auto-detects Rex, Tern, tmux, zellij, herdr, and herdr-app to spawn real native split panes, plus native floating layers on Rex, zellij, and tmux >= 3.7 (in-pane modal overlays on Tern, herdr, herdr-app, and tmux < 3.7), with automatic `--single` fallback in plain terminals.
 - **Single warm daemon, multi-renderer topology:** One Bun daemon holds one `AtomRegistry` and mounts isolated `@opentui/solid` renderers per surface; each pane runs a thin `t3pane attach` raw TTY socket client (~60–70ms cold start) so selecting a thread updates sibling panes in the same microtask and detaching leaves the daemon warm for instant reattach.
 - **Full workspace parity, not a toy subset:** Sidebar shelves, streaming transcripts, subagent split panes, interactive approvals/questions/secrets, diffs + git worktree manager, inline PR reviews + CI checks, Linear/Jira/GitHub issues, Usage & Quotas, Workflows, Scheduled Tasks, Connections/Peer Links, and server-persisted Settings.
 - **Terminal-native craft:** Borderless typographic hierarchy (1-cell accent rails), `NORMAL`/`INSERT` modal controls, `which-key` leader bar, Telescope-style 2-column pickers, `$EDITOR` draft & `file:line` integration, ANSI-16 terminal palette inheritance, and OSC 52/8/2/9/777 protocols.
@@ -139,7 +139,7 @@ Grounded in Ian's voice (`ian-voice`): direct, concrete, grounded, builder-to-bu
 **Metrics:** *(None published yet; verified internal architectural measurements from `docs/adr/0001-runtime-and-renderer-topology.md` only)*
 - ~60–70ms cold start on `t3pane attach` hot path (zero heavy preload imports).
 - ~67ms full local server connection lifecycle in Phase 0 spike (`available -> connected`, streaming 9 providers, 22 projects, 50 threads).
-- Current package version: `v0.4.0` (`packages/t3pane/package.json`), MIT-licensed, 6 native multiplexer Pane Providers (Rex, Tern, tmux, zellij, herdr, herdr-app) + `--single` fallback.
+- Current package version: `v0.5.2` (`packages/t3pane/package.json`), MIT-licensed, 6 native multiplexer Pane Providers (Rex, Tern, tmux, zellij, herdr, herdr-app) + `--single` fallback.
 **Customers:** *(None to cite yet — pre-public-announcement)*
 **Testimonials:** *(None yet — do not fabricate)*
 **Value themes:**
@@ -147,7 +147,7 @@ Grounded in Ian's voice (`ian-voice`): direct, concrete, grounded, builder-to-bu
 |-------|-------|
 | Zero protocol drift | Direct workspace imports of `@t3tools/client-runtime`, `@t3tools/contracts`, `@t3tools/shared` from `vendor/t3code` (`package.json`) |
 | Native split speed | Single warm Bun daemon + ~60–70ms thin raw TTY socket attach (`src/cli.ts`, `docs/adr/0001-runtime-and-renderer-topology.md`) |
-| Full workspace parity | 13 surfaces implemented & tracked against `docs/parity-spec.md` (Sidebar, Thread, Details, Diffs, Files, PRs, Issues, Terminal, Preview, Workflows, Usage, Scheduled Tasks, Connections, Settings) |
+| Full workspace parity | 14 surfaces implemented & tracked against `docs/parity-spec.md` (Sidebar, Thread, Details, Diffs, Files, PRs, Issues, Terminal, Preview, Workflows, Usage, Scheduled Tasks, Connections, Settings) |
 | Easy install | Homebrew tap (`spiritledsoftware/tap/t3pane`), `install.sh` standalone binary, `bunx t3pane` |
 
 ## Goals

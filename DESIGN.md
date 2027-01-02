@@ -105,6 +105,13 @@ components:
     rounded: "{rounded.none}"
     padding: "0 1ch"
     height: "1lh"
+  mode-badge-input:
+    backgroundColor: "{colors.status-indigo}"
+    textColor: "{colors.terminal-fg}"
+    typography: "{typography.label}"
+    rounded: "{rounded.none}"
+    padding: "0 1ch"
+    height: "1lh"
   composer-dock:
     backgroundColor: "{colors.terminal-surface}"
     textColor: "{colors.terminal-fg}"
@@ -145,7 +152,7 @@ Rather than imposing a fixed visual skin or mimicking a web app inside a termina
 **Key Characteristics:**
 - Terminal-inherited ANSI-16 color semantics first, avoiding imposed hardcoded palettes while maintaining full upstream T3 Code theme sync when truecolor themes are chosen.
 - Borderless typographic interior using 1-cell left accent rails (`┃`) and single-edge hairlines; full rounded borders (`╭╮╰╯`) appear strictly on floating overlays and interrupts.
-- Surgical, keystroke-first interaction cues (`INSERT` / `NORMAL` / `APPROVE` mode badges, non-blocking `which-key` leader popups, inline `key label` hints) with zero `[Bracket]` buttons.
+- Surgical, keystroke-first interaction cues (`INSERT` / `NORMAL` / `APPROVE` / `INPUT` mode badges, non-blocking `which-key` leader popups, inline `key label` hints) with zero `[Bracket]` buttons.
 - Mux-aware progressive chrome that automatically hides headers, footers, and secondary badges in compact or narrow panes so content never gets crushed.
 
 ## Colors
@@ -169,10 +176,10 @@ Rather than imposing a fixed visual skin or mimicking a web app inside a termina
 
 ### Semantic
 - **Status Success** (`#4ade80` truecolor fallback; ANSI-16 bright green `10` / green `2`): `INSERT` mode badge, unread `done` (`✓`) indicators, and success toasts.
-- **Status Info** (`#60a5fa` truecolor fallback; ANSI-16 bright cyan `14` / cyan `6`): `NORMAL` mode badge, `working` / `preparing` / `woke` spinners, links, and info toasts.
+- **Status Info** (`#60a5fa` truecolor fallback; ANSI-16 bright cyan `14` / cyan `6`): `NORMAL` mode badge, `working` / `preparing` / `goal` spinners, `woke` indicator, links, and info toasts.
 - **Status Warning** (`#fe9a00` truecolor fallback; ANSI-16 bright yellow `11` / yellow `3`): `APPROVE` mode badge, `approval` / `limited` badges (`!`), and warning toasts.
 - **Status Error** (`#fb414a` truecolor fallback; ANSI-16 bright red `9` / red `1`): `failed` status (`✕`), error banners, and destructive confirmations.
-- **Status Indigo** (`#818cf8` truecolor fallback; ANSI-16 bright magenta `13` / magenta `5`): Pending user input (`?`) and action-needed states.
+- **Status Indigo** (`#818cf8` truecolor fallback; ANSI-16 bright magenta `13` / magenta `5`): `INPUT` mode badge, pending user input (`?`), and action-needed states.
 - **Status Guest** (`#c084fc` truecolor fallback; ANSI-16 bright magenta `13` / magenta `5`): Guest link requests and keyword syntax highlights.
 - **Diff Addition** (`#86efac` on `#132a1d` truecolor fallback; ANSI-16 bright green `10` / green `2` on raised surface): Added lines in unified and split diffs.
 - **Diff Deletion** (`#fca5a5` on `#2d1418` truecolor fallback; ANSI-16 bright red `9` / red `1` on raised surface): Removed lines in unified and split diffs.
@@ -187,7 +194,7 @@ Rather than imposing a fixed visual skin or mimicking a web app inside a termina
 
 ### Hierarchy
 - **Title** (`bold`, `1rem` / `1ch` grid, `1.2` line-height, `0em` tracking): Surface headers, `markup.heading.1` (bold + underline + accent), `markup.heading.2` (bold + accent), active tabs, and modal overlay titles.
-- **Label** (`bold` / `600`, `1rem` / `1ch` grid, `1.2` line-height, `0em` tracking): Mode pills (` INSERT `, ` NORMAL `, ` APPROVE `), `which-key` leader keys, and `markup.heading.3` (bold primary text).
+- **Label** (`bold` / `600`, `1rem` / `1ch` grid, `1.2` line-height, `0em` tracking): Mode pills (` INSERT `, ` NORMAL `, ` APPROVE `, ` INPUT `), `which-key` leader keys, and `markup.heading.3` (bold primary text).
 - **Body** (`regular` `400`, `1rem` / `1ch` grid, `1.2` line-height, `0em` tracking): Streaming Markdown prose, sidebar thread titles, composer input, and list items; secondary hints and timestamps use muted foreground at the same grid size.
 - **Code** (`regular` `400`, `1rem` / `1ch` grid, `1.2` line-height, `0em` tracking): Inline code, tree-sitter highlighted code blocks, diffs, and server-backed PTY cells; comments render italic muted, keywords bold.
 
@@ -243,7 +250,7 @@ Components feel **surgical, borderless, and keystroke-first**, trading decorativ
 ### SurfaceHeader
 A razor-thin 1-row pane header that identifies the surface and steps aside in tight panes.
 - **Shape & Padding:** Borderless, `height: 1`, `padding: 0 1ch`, `justifyContent: space-between`.
-- **Color Roles:** Background `terminal-bg` (or `toolbar` when non-compact); bold title in `terminal-accent` when `active`, else `terminal-fg`; subtitle in `terminal-muted`.
+- **Color Roles:** Background `terminal-bg` (or `toolbar` when non-compact); bold title in `terminal-accent` when `active`, else `toolbarForeground`; subtitle in `terminal-muted`.
 - **States:** Auto-hides when `hideInShortPane` + `compactChrome` + terminal height `< 14` rows.
 
 ### TabStrip
@@ -273,8 +280,8 @@ A compact semantic indicator pairing a single-cell icon with an optional short l
 ### PowerlineStatusline
 A unified 1-row Neovim/powerline footer anchoring modal state and session metadata.
 - **Shape & Padding:** `height: 1`, full width, borderless, `terminal-bg` (compact) or `chrome` background.
-- **Color Roles:** Solid mode badge on the far left—` INSERT ` on `status-success`, ` NORMAL ` on `status-info`, ` APPROVE ` on `status-warning`—followed by progressive `gap: 1ch` metadata (worktree/branch, multi-env, model in `terminal-accent`, effort, permission, live elapsed timer).
-- **States:** Mode transitions (`INSERT` ↔ `NORMAL` ↔ `APPROVE`), responsive column hiding (`< 58`, `< 66`, `< 70`, `< 84`, `< 96` cols), clickable badges triggering pickers.
+- **Color Roles:** Solid mode badge on the far left—` INSERT ` on `status-success`, ` NORMAL ` on `status-info`, ` APPROVE ` on `status-warning`, ` INPUT ` on `status-indigo`—followed by progressive `gap: 1ch` metadata (worktree/branch, multi-env, model in `terminal-accent`, effort, permission, live elapsed timer).
+- **States:** Mode transitions (`INSERT` ↔ `NORMAL` ↔ `APPROVE` ↔ `INPUT`), responsive column hiding (`< 58`, `< 66`, `< 70`, `< 84`, `< 96` cols), clickable badges triggering pickers.
 
 ### ComposerDock
 An auto-growing (1–8 line) prompt editor anchored cleanly beneath the transcript.
@@ -297,7 +304,7 @@ A centered floating fuzzy finder with live side-by-side preview for threads, fil
 ### ToastStack
 Transient bottom-right status notifications layered above all other surfaces.
 - **Shape & Padding:** Absolute bottom-right stack (`right: 1, bottom: 2`, `zIndex: 90`), rounded full border (`borderStyle="rounded"`), `padding: 0 1ch`.
-- **Color Roles:** `terminal-surface` (`surfaceOverlay`) fill with border and text colored by level (`status-info`, `status-success`, `status-warning`, `status-error`).
+- **Color Roles:** `terminal-surface` (`surfaceOverlay`) fill with border and leading icon colored by level (`status-info`, `status-success`, `status-warning`, `status-error`) and message text in `terminal-fg`.
 - **States:** Ephemeral mount/unmount per toast queue item.
 
 ## Do's and Don'ts
