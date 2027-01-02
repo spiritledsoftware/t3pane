@@ -1,11 +1,5 @@
 import type { OverlayMode } from "../../state/appState.ts";
-import {
-  truncatePathKeepLeaf,
-  truncatePathKeepLeafWithHighlights,
-  type TruncatedPathWithHighlights,
-} from "./telescopePreview.ts";
-
-export { truncatePathKeepLeafWithHighlights, type TruncatedPathWithHighlights };
+import { truncatePathKeepLeaf } from "./telescopePreview.ts";
 
 function truncateEnd(text: string, maxCols: number): string {
   if (maxCols <= 0) return "";

@@ -26,7 +26,6 @@ import {
   validateUserInputSubmission,
   type ToastLevel,
 } from "../src/state/threadRequests.ts";
-import { isLocalUiSlashCommand } from "../src/ui/context.tsx";
 import { makeUserInput } from "./helpers/userInputFixtures.ts";
 
 function makeApproval(
@@ -220,10 +219,9 @@ describe("pending approvals live gating, feedback, and decline-before-prompt", (
     ]) {
       expect(LOCAL_SLASH_COMMANDS.has(cmd)).toBe(true);
       expect(isLocalSlashCommand(cmd)).toBe(true);
-      expect(isLocalUiSlashCommand(cmd)).toBe(true);
-      expect(isLocalUiSlashCommand(`  ${cmd}  `)).toBe(true);
+      expect(isLocalSlashCommand(`  ${cmd}  `)).toBe(true);
     }
-    expect(isLocalUiSlashCommand("/unknown-slash")).toBe(false);
+    expect(isLocalSlashCommand("/unknown-slash")).toBe(false);
 
     let called = false;
     for (const cmd of ["/diff", "/project", "/projects"]) {

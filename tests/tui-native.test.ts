@@ -4,10 +4,8 @@ import { buildEditorArgv, resolveEditorCommand } from "../src/runtime/editor.ts"
 import {
   PROGRAM_STATUS_APP,
   PROGRAM_STATUS_MAX_MSG_BYTES,
-  PROGRAM_STATUS_MAX_SEQUENCE_BYTES,
   PROGRAM_STATUS_MAX_TITLE_BYTES,
   buildOsc52Clipboard,
-  buildOsc8Hyperlink,
   buildOscNotification,
   buildOscProgramStatus,
   buildOscProgramStatusClear,
@@ -135,11 +133,8 @@ describe("Telescope preview & split breakpoint helpers", () => {
 });
 
 describe("native OSC terminal protocols & $EDITOR helpers", () => {
-  test("builds valid OSC 52, OSC 8, OSC 2, and OSC 9/777 sequences", () => {
+  test("builds valid OSC 52, OSC 2, and OSC 9/777 sequences", () => {
     expect(buildOsc52Clipboard("hello")).toBe(`\x1b]52;c;${Buffer.from("hello").toString("base64")}\x07`);
-    expect(buildOsc8Hyperlink("https://github.com/org/repo/pull/1", "PR #1")).toBe(
-      "\x1b]8;;https://github.com/org/repo/pull/1\x1b\\PR #1\x1b]8;;\x1b\\",
-    );
     expect(buildOscTitle("Fix\x07\x1b auth")).toBe("\x1b]2;Fix auth\x07");
     expect(buildOscNotification("Done", { title: "t3pane" })).toBe("\x1b]9;t3pane: Done\x07");
     expect(buildOscNotification("Done", { title: "t3pane", useOsc777: true })).toBe(
@@ -213,9 +208,7 @@ describe("native OSC terminal protocols & $EDITOR helpers", () => {
       title: "t".repeat(400),
       msg: "m".repeat(4000),
     });
-    expect(Buffer.byteLength(oversizedSeq, "utf8")).toBeLessThanOrEqual(
-      PROGRAM_STATUS_MAX_SEQUENCE_BYTES,
-    );
+    expect(Buffer.byteLength(oversizedSeq, "utf8")).toBeLessThanOrEqual(4096);
     const msgMatch = oversizedSeq.match(/msg=([A-Za-z0-9+/=]+)/);
     expect(msgMatch).not.toBeNull();
     expect(Buffer.from(msgMatch![1]!, "base64").byteLength).toBeLessThanOrEqual(

@@ -1,10 +1,5 @@
 import type { IssueInvolvement, IssueListState } from "@t3tools/contracts";
-import {
-  cycleFilterOption,
-  resolveSurfaceFilterKeyAction,
-  type SurfaceFilterKeyAction,
-  type SurfaceFilterKeyEvent,
-} from "./secondarySurfaces.ts";
+import { cycleFilterOption } from "./secondarySurfaces.ts";
 
 // ---------------------------------------------------------------------------
 // Diffs surface helpers
@@ -168,10 +163,6 @@ export function cycleIssueStateFilter(current: IssueListState): IssueListState {
 
 export function cycleIssueInvolvementFilter(current: IssueInvolvement): IssueInvolvement {
   return cycleFilterOption(ISSUE_INVOLVEMENT_FILTER_ORDER, current);
-}
-
-export function resolveIssueFilterKeyAction(key: SurfaceFilterKeyEvent): SurfaceFilterKeyAction {
-  return resolveSurfaceFilterKeyAction(key);
 }
 
 function truncateSegment(text: string, maxWidth: number): string {

@@ -140,10 +140,6 @@ function rexDirection(dir: SplitDirection): "left" | "right" | "above" | "below"
   }
 }
 
-function rexFocusDirection(dir: SplitDirection): "left" | "right" | "up" | "down" {
-  return dir;
-}
-
 export class RexMuxProvider implements MuxProvider {
   readonly name = "rex" as const;
   readonly capabilities: MuxCapabilities = {
@@ -311,7 +307,7 @@ export class RexMuxProvider implements MuxProvider {
     if (sessionRef) args.push("-s", sessionRef);
     args.push(
       "session.focus_direction",
-      JSON.stringify({ direction: rexFocusDirection(direction), wrap: false }),
+      JSON.stringify({ direction, wrap: false }),
     );
     await this.runRex(args, 2000);
   }

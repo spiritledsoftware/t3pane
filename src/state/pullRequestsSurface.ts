@@ -19,9 +19,6 @@ import {
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   cycleFilterOption,
-  resolveSurfaceFilterKeyAction,
-  type SurfaceFilterKeyAction,
-  type SurfaceFilterKeyEvent,
   type SurfaceSemanticTone,
   type SurfaceStatusIcon,
 } from "./secondarySurfaces.ts";
@@ -455,12 +452,4 @@ export function formatPullRequestInvolvementLabel(involvement: PullRequestInvolv
     case "authored":
       return "mine";
   }
-}
-
-export type { SurfaceFilterKeyAction, SurfaceFilterKeyEvent };
-
-export function resolvePullRequestFilterKeyAction(
-  key: SurfaceFilterKeyEvent,
-): SurfaceFilterKeyAction {
-  return resolveSurfaceFilterKeyAction(key);
 }

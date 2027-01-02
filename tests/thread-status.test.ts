@@ -15,7 +15,6 @@ import {
 import * as DateTime from "effect/DateTime";
 import {
   buildThreadStatusContext,
-  isThreadActivelySpinning,
   isThreadActiveTriage,
   isThreadSettled,
   isThreadStatusSpinning,
@@ -75,7 +74,6 @@ describe("resolveThreadStatusBadge", () => {
       urgent: false,
     });
     expect(isThreadStatusSpinning(badge.kind)).toBe(false);
-    expect(isThreadActivelySpinning(thread, { nowMs: NOW_MS })).toBe(false);
     expect(isThreadWorking(presentThreadForStatus(thread))).toBe(true);
     expect(shouldShowSidebarStatusLabel(badge)).toBe(true);
   });
@@ -439,13 +437,6 @@ describe("resolveThreadStatusBadge", () => {
         urgent: false,
       });
       expect(isThreadStatusSpinning(badge.kind)).toBe(false);
-      expect(
-        isThreadActivelySpinning(activeOrWaiting, {
-          environmentId: ENV_LOCAL,
-          context: connectingContext,
-          nowMs: NOW_MS,
-        }),
-      ).toBe(false);
       expect(shouldShowSidebarStatusLabel(badge)).toBe(true);
       expect(
         isThreadActiveTriage(

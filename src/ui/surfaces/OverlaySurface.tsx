@@ -60,7 +60,6 @@ import {
   formatThreadCount,
   resolvePickerEmptyMessage,
   shouldShowGroupInLeftList,
-  truncatePathKeepLeafWithHighlights,
 } from "../overlays/pickerRowFormat.ts";
 import {
   buildModelPreviewInfo,
@@ -68,6 +67,7 @@ import {
   shouldUseSplitPicker,
   sliceFilePreview,
   truncatePathKeepLeaf,
+  truncatePathKeepLeafWithHighlights,
 } from "../overlays/telescopePreview.ts";
 import { listAvailableThemes, mapCustomEnvironmentThemes, resolveTuiTheme } from "../theme/palette.ts";
 

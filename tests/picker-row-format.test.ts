@@ -10,9 +10,11 @@ import {
   formatPickerGroupLabel,
   formatProjectPickerDetail,
   shouldShowGroupInLeftList,
-  truncatePathKeepLeafWithHighlights,
 } from "../src/ui/overlays/pickerRowFormat.ts";
-import { truncatePathKeepLeaf } from "../src/ui/overlays/telescopePreview.ts";
+import {
+  truncatePathKeepLeaf,
+  truncatePathKeepLeafWithHighlights,
+} from "../src/ui/overlays/telescopePreview.ts";
 
 describe("Telescope left-list disambiguator visibility", () => {
   test("middle-truncates file paths and repository names so basenames and repo names stay readable", () => {

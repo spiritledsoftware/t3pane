@@ -159,30 +159,6 @@ export function partitionPresentedSidebarThreads<T extends SidebarThreadEntry>(
 }
 
 /**
- * Convenience wrapper that presents and partitions raw thread entries.
- */
-export function partitionSidebarThreads<T extends SidebarThreadEntry>(
-  entries: ReadonlyArray<T>,
-  options?: PartitionSidebarThreadsOptions,
-): SidebarThreadPartition<T> {
-  return partitionPresentedSidebarThreads(
-    presentSidebarThreads(entries, options?.context),
-    options,
-  );
-}
-
-/**
- * Sort a flat list of threads for `listedThreads` in `T3UiProvider` so
- * `thread.jump.1..9`, switchers, and sidebar jump hints stay aligned.
- */
-export function sortListedThreadsForSidebar<T extends SidebarThreadEntry>(
-  entries: ReadonlyArray<T>,
-  options?: PartitionSidebarThreadsOptions,
-): T[] {
-  return partitionSidebarThreads(entries, options).ordered.map((entry) => entry.item);
-}
-
-/**
  * Page the Settled shelf and gather each page's grouped threads adjacent to one
  * another (mirroring `deriveThreadListShelves` in `@t3tools/client-runtime`).
  */
@@ -230,20 +206,6 @@ export function resolveNextSnoozeWakeAtFromPresented<T extends SidebarThreadEntr
     }
   }
   return earliestIso;
-}
-
-/**
- * Resolve the soonest non-indefinite snooze wake ISO timestamp across all
- * effectively snoozed threads, or `null` when nothing is snoozed.
- */
-export function resolveNextSnoozeWakeAt(
-  entries: ReadonlyArray<SidebarThreadEntry>,
-  options?: { readonly context?: ThreadStatusContext; readonly nowMs?: number },
-): string | null {
-  return resolveNextSnoozeWakeAtFromPresented(
-    presentSidebarThreads(entries, options?.context),
-    options?.nowMs,
-  );
 }
 
 /**

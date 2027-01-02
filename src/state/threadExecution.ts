@@ -23,7 +23,6 @@ import {
   deriveThreadActivityRun,
   deriveThreadStructureRuntime,
   isBackgroundWorkStopPending,
-  presentRunStop,
   type BackgroundWorkStopRequest,
   type RunStopPresentation,
 } from "@t3tools/client-runtime/state/thread-execution";
@@ -47,13 +46,6 @@ import {
   isThreadStatusConnectionPhase,
   resolveThreadStatusKind,
 } from "./threadStatus.ts";
-
-export {
-  BACKGROUND_WORK_STOP_RETRY_AFTER_MS,
-  presentRunStop,
-  type BackgroundWorkStopRequest,
-  type RunStopPresentation,
-};
 
 export type ToastLevel = "info" | "success" | "warning" | "error";
 export type PushToastFn = (message: string, level: ToastLevel) => void;

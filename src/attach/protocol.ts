@@ -36,10 +36,6 @@ export interface ClosePayload {
   readonly reason?: string;
 }
 
-export interface DetachPayload {
-  readonly reason?: string;
-}
-
 export interface ExecExternalPayload {
   readonly id: string;
   readonly argv: ReadonlyArray<string>;

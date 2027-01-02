@@ -596,16 +596,6 @@ export function isThreadStatusSpinning(kind: ThreadStatusKind): boolean {
   return kind === "working" || kind === "goal" || kind === "preparing";
 }
 
-/** Whether a thread is actively running a turn that should render with a live spinner. */
-export function isThreadActivelySpinning(
-  thread: OrchestrationV2ThreadShell,
-  options?: ResolveThreadStatusOptions,
-): boolean {
-  return isThreadStatusSpinning(
-    resolveThreadStatusKind(presentThreadForStatus(thread, options), options?.nowMs),
-  );
-}
-
 /** Whether a thread's status label should be rendered on Line 2 of a sidebar row. */
 export function shouldShowSidebarStatusLabel(
   badge: Pick<ThreadStatusBadge, "kind" | "urgent">,

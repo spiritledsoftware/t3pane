@@ -14,8 +14,9 @@ import * as DateTime from "effect/DateTime";
 import {
   MAX_TIMER_DELAY_MS,
   computeNextSnoozeWakeDelayMs,
-  partitionSidebarThreads,
-  resolveNextSnoozeWakeAt,
+  partitionPresentedSidebarThreads,
+  presentSidebarThreads,
+  resolveNextSnoozeWakeAtFromPresented,
   resolveSidebarRowTimeDescriptor,
   resolveSnoozeActionState,
   resolveThreadPullRequestSummary,
@@ -178,7 +179,10 @@ describe("sidebar shelf sorting & listedThreads parity", () => {
       },
     ];
 
-    const part = partitionSidebarThreads(entries, { nowMs: NOW_MS, boringSidebar: true });
+    const part = partitionPresentedSidebarThreads(presentSidebarThreads(entries), {
+      nowMs: NOW_MS,
+      boringSidebar: true,
+    });
     expect(part.pinned.map((e) => e.item.thread.id)).toEqual([
       ThreadId.make("pin-1"),
       ThreadId.make("pin-sibling"),
@@ -331,8 +335,8 @@ describe("snooze/archive action guards & wake clock", () => {
       MAX_TIMER_DELAY_MS,
     );
 
-    const nextWake = resolveNextSnoozeWakeAt(
-      [
+    const nextWake = resolveNextSnoozeWakeAtFromPresented(
+      presentSidebarThreads([
         {
           environmentId: ENV_LOCAL,
           thread: makeThread("indef", {
@@ -354,8 +358,8 @@ describe("snooze/archive action guards & wake clock", () => {
             snoozedUntil: DateTime.makeUnsafe("2026-12-20T12:10:00.000Z"),
           }),
         },
-      ],
-      { nowMs: NOW_MS },
+      ]),
+      NOW_MS,
     );
     expect(nextWake).toBe("2026-12-20T12:10:00.000Z");
   });

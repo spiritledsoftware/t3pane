@@ -7,6 +7,7 @@ import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   deriveThreadPendingBackgroundTasks,
   deriveThreadStructureRuntime,
+  presentRunStop,
 } from "@t3tools/client-runtime/state/thread-execution";
 import type {
   QueuedThreadRun,
@@ -122,7 +123,6 @@ import {
   executeStopThreadTurn,
   executeToggleInteractionMode,
   isThreadExecutionRunning,
-  presentRunStop,
   resolvePinnedSurfaceThreadRef,
   resolveThreadComposerDispatchMode,
   resolveUndoCheckpointEligibility,
@@ -139,8 +139,6 @@ import {
 } from "./theme/palette.ts";
 import { getFileIcon, getIcons, type TuiIcons } from "./theme/icons.ts";
 import type { ColorInput, KeyEvent, SyntaxStyle } from "@opentui/core";
-
-export { resolveThreadStatusBadge, type ThreadStatusBadge };
 
 export interface ScopedProject {
   readonly environmentId: EnvironmentId;
@@ -193,8 +191,6 @@ export function formatDuration(ms: number): string {
   const remMin = min % 60;
   return `${hr}h ${remMin}m`;
 }
-
-export { isLocalSlashCommand as isLocalUiSlashCommand } from "../state/threadRequests.ts";
 
 const LOCAL_SLASH_OVERLAY_COMMANDS: ReadonlyMap<string, OverlayMode> = new Map([
   ["/model", { kind: "model-picker" }],

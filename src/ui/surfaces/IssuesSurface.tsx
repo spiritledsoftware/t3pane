@@ -4,13 +4,15 @@ import type { IssueInvolvement, IssueListState } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
-import { clampSelectionIndex } from "../../state/secondarySurfaces.ts";
+import {
+  clampSelectionIndex,
+  resolveSurfaceFilterKeyAction,
+} from "../../state/secondarySurfaces.ts";
 import { runCheckedAtomCommand } from "../../state/threadExecution.ts";
 import {
   cycleIssueInvolvementFilter,
   cycleIssueStateFilter,
   formatIssueRowMeta,
-  resolveIssueFilterKeyAction,
   resolveIssueIdentity,
 } from "../../state/workspaceSurfaces.ts";
 import { formatRelativeTime, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
@@ -190,7 +192,7 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
       return;
     }
 
-    const filterAction = resolveIssueFilterKeyAction(key);
+    const filterAction = resolveSurfaceFilterKeyAction(key);
     if (filterAction === "cycle-state") {
       key.preventDefault();
       setIssueState((st) => cycleIssueStateFilter(st));

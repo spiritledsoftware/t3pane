@@ -10,7 +10,6 @@
 const MAX_OSC52_BYTES = 100 * 1024; // 100 KiB safety cap per terminal specs
 
 export const PROGRAM_STATUS_APP = "t3pane";
-export const PROGRAM_STATUS_MAX_SEQUENCE_BYTES = 4096;
 export const PROGRAM_STATUS_MAX_TITLE_BYTES = 192;
 export const PROGRAM_STATUS_MAX_MSG_BYTES = 2048;
 export const PROGRAM_STATUS_MAX_ID_BYTES = 128;
@@ -183,15 +182,6 @@ export function buildOsc52Clipboard(text: string): string {
   const buf = Buffer.from(text, "utf8");
   const clipped = buf.length > MAX_OSC52_BYTES ? buf.subarray(0, MAX_OSC52_BYTES) : buf;
   return `\x1b]52;c;${clipped.toString("base64")}\x07`;
-}
-
-/**
- * Build an OSC 8 hyperlink sequence (`\x1b]8;;<url>\x1b\\<label>\x1b]8;;\x1b\\`).
- */
-export function buildOsc8Hyperlink(url: string, label: string): string {
-  const safeUrl = stripControlChars(url);
-  if (!safeUrl) return label;
-  return `\x1b]8;;${safeUrl}\x1b\\${label}\x1b]8;;\x1b\\`;
 }
 
 /**
