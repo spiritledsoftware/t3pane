@@ -30,6 +30,7 @@ import {
   presentSidebarThreads,
   resolveSnoozeActionState,
 } from "../../state/sidebarThreads.ts";
+import { runCheckedAtomCommand } from "../../state/threadExecution.ts";
 import { isThreadSettled, presentThreadForStatus } from "../../state/threadStatus.ts";
 import { filterListedThreads } from "../../state/threadVisibility.ts";
 import {
@@ -103,7 +104,7 @@ interface PickerEntry {
   readonly shortcut?: string;
   readonly matchIndices?: ReadonlyArray<number>;
   readonly preview?: PickerPreview;
-  readonly onSelect: () => void | Promise<void>;
+  readonly onSelect: () => void | boolean | Promise<void | boolean>;
 }
 
 const EFFORT_LEVELS = [
@@ -666,6 +667,9 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
   const [modelPickerProviderId, setModelPickerProviderId] = createSignal<string | null>(null);
   const [addProjectPath, setAddProjectPath] = createSignal(process.cwd());
   const [addProjectTitle, setAddProjectTitle] = createSignal("");
+  const [addProjectField, setAddProjectField] = createSignal<"path" | "title">("path");
+  let addProjectSubmitting = false;
+  let handoffSubmitting = false;
 
   useSurfaceKeyContext("overlay", () => {
     const k = mode().kind;
@@ -681,6 +685,9 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
     setSelectedIdx(0);
     setModelPickerProviderId(null);
     setQuery(m.kind === "command-palette" ? (m.initialQuery ?? "") : "");
+    if (m.kind === "add-project") {
+      setAddProjectField("path");
+    }
   });
 
   const activeEnvId = createMemo(
@@ -1517,15 +1524,28 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
         label: t.label,
         detail: t.reason ?? (t.projectId ? "Matching project ready" : "Select project on target"),
         onSelect: async () => {
-          await runAtomCommand(ui.runtime.registry, ui.runtime.atoms.handoff.start, {
-            environmentId: m.environmentId,
-            input: {
-              threadId: m.threadId,
-              targetEnvironmentId: t.environmentId,
-              ...(t.projectId ? { targetProjectId: t.projectId } : {}),
-            } as never,
-          });
-          ui.appState.pushToast(`Handoff started to ${t.label}`, "success");
+          if (handoffSubmitting) return false;
+          handoffSubmitting = true;
+          try {
+            const handoffRes = await runCheckedAtomCommand({
+              execute: () =>
+                runAtomCommand(ui.runtime.registry, ui.runtime.atoms.handoff.start, {
+                  environmentId: m.environmentId,
+                  input: {
+                    threadId: m.threadId,
+                    targetEnvironmentId: t.environmentId,
+                    ...(t.projectId ? { targetProjectId: t.projectId } : {}),
+                  } as never,
+                }),
+              errorPrefix: `Could not start handoff to ${t.label}`,
+              pushToast: ui.appState.pushToast,
+            });
+            if (!handoffRes.ok) return false;
+            ui.appState.pushToast(`Handoff started to ${t.label}`, "success");
+            return true;
+          } finally {
+            handoffSubmitting = false;
+          }
         },
       }));
     }
@@ -1702,6 +1722,23 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
     chunkKeymapGridRows(cheatsheetSections().globalChords, keymapGridLayout().columns),
   );
 
+  const runPickerEntrySelect = (
+    entry: PickerEntry,
+    expectedKind: ReturnType<typeof mode>["kind"],
+  ) => {
+    void Promise.resolve()
+      .then(() => entry.onSelect())
+      .then(
+        (outcome) => {
+          if (outcome !== false && mode().kind === expectedKind) close();
+        },
+        (err) => {
+          const message = err instanceof Error ? err.message : String(err);
+          ui.appState.pushToast(`Action failed: ${message}`, "error");
+        },
+      );
+  };
+
   useKeyboard((key) => {
     if (key.defaultPrevented) return;
     const m = mode();
@@ -1743,23 +1780,52 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
     }
 
     if (m.kind === "add-project") {
-      if (key.name === "return") {
+      const noModifiers = !key.ctrl && !key.option && !key.meta && !key.super;
+      if (noModifiers && key.name === "tab") {
         key.preventDefault();
+        setAddProjectField((f) => (f === "path" ? "title" : "path"));
+        return;
+      }
+      if (noModifiers && key.name === "return") {
+        key.preventDefault();
+        if (addProjectSubmitting) return;
         const envId = ui.primaryEnvId();
         const root = addProjectPath().trim();
-        if (envId && root) {
-          const title = addProjectTitle().trim() || root.split("/").filter(Boolean).pop() || "Project";
-          void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.projects.create, {
-            environmentId: envId,
-            input: {
-              projectId: ProjectId.make(crypto.randomUUID()),
-              title,
-              workspaceRoot: root,
-            },
-          });
-          ui.appState.pushToast(`Added project ${title}`, "success");
+        if (!envId) {
+          ui.appState.pushToast("No active environment to add project to", "warning");
+          return;
         }
-        close();
+        if (!root) {
+          ui.appState.pushToast("Enter a workspace directory path", "warning");
+          setAddProjectField("path");
+          return;
+        }
+        const title = addProjectTitle().trim() || root.split("/").filter(Boolean).pop() || "Project";
+        addProjectSubmitting = true;
+        void (async () => {
+          try {
+            const res = await runCheckedAtomCommand({
+              execute: () =>
+                runAtomCommand(ui.runtime.registry, ui.runtime.atoms.projects.create, {
+                  environmentId: envId,
+                  input: {
+                    projectId: ProjectId.make(crypto.randomUUID()),
+                    title,
+                    workspaceRoot: root,
+                  },
+                }),
+              errorPrefix: `Could not add project ${title}`,
+              pushToast: ui.appState.pushToast,
+            });
+            if (!res.ok) return;
+            ui.appState.pushToast(`Added project ${title}`, "success");
+            setAddProjectPath(process.cwd());
+            setAddProjectTitle("");
+            if (mode().kind === "add-project") close();
+          } finally {
+            addProjectSubmitting = false;
+          }
+        })();
       }
       return;
     }
@@ -1829,12 +1895,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
       key.preventDefault();
       const chosen = list[selectedIdx()];
       if (chosen) {
-        const res = chosen.onSelect();
-        if (mode().kind === m.kind) {
-          Promise.resolve(res).finally(() => {
-            if (mode().kind === m.kind) close();
-          });
-        }
+        runPickerEntrySelect(chosen, m.kind);
       }
     }
   });
@@ -2081,23 +2142,28 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
         {/* Add Project Modal */}
         <Show when={mode().kind === "add-project"}>
           <box flexDirection="column" padding={2} gap={1}>
-            <text fg={c().textMuted}>Workspace directory path:</text>
+            <text fg={addProjectField() === "path" ? c().accent : c().textMuted}>
+              Workspace directory path:
+            </text>
             <TextInput
-              focused={true}
+              focused={addProjectField() === "path"}
               value={addProjectPath()}
               onInput={(v) => setAddProjectPath(v)}
               width="100%"
               backgroundColor={c().surface}
             />
-            <text fg={c().textMuted}>Optional display title:</text>
+            <text fg={addProjectField() === "title" ? c().accent : c().textMuted}>
+              Optional display title:
+            </text>
             <TextInput
+              focused={addProjectField() === "title"}
               value={addProjectTitle()}
               onInput={(v) => setAddProjectTitle(v)}
               placeholder="(defaults to folder name)"
               width="100%"
               backgroundColor={c().surface}
             />
-            <text fg={c().accent}>Enter add project · Esc cancel</text>
+            <text fg={c().accent}>Tab switch field · Enter add project · Esc cancel</text>
           </box>
         </Show>
 
@@ -2194,11 +2260,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
                         backgroundColor={active() ? c().sidebarRowActive : undefined}
                         onMouseDown={() => {
                           setSelectedIdx(idx());
-                          const prevKind = mode().kind;
-                          const res = entry.onSelect();
-                          Promise.resolve(res).finally(() => {
-                            if (mode().kind === prevKind) close();
-                          });
+                          runPickerEntrySelect(entry, mode().kind);
                         }}
                       >
                         <box flexDirection="row" gap={1} flexShrink={1} overflow="hidden">
