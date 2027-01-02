@@ -625,6 +625,7 @@ type ServerSurfaceSlice = Pick<
   | "deleteScheduledTask"
   | "upsertScheduledTask"
   | "updateSettings"
+  | "answerSecretRequest"
   | "resourceTelemetry"
 >;
 type ShellSurfaceSlice = Pick<RuntimeAtoms["shell"], "stateValueAtom">;
@@ -879,6 +880,7 @@ export function createStubRuntime(options: StubRuntimeOptions = {}): StubT3Clien
     deleteScheduledTask: makeRuntimeCommand<any, any, any>("stub:server:deleteScheduledTask"),
     upsertScheduledTask: makeRuntimeCommand<any, any, any>("stub:server:upsertScheduledTask"),
     updateSettings: makeRuntimeCommand<any, any, any>("stub:server:updateSettings"),
+    answerSecretRequest: makeRuntimeCommand<any, any, any>("stub:server:answerSecretRequest"),
     resourceTelemetry: () => defaultInitialAsyncAtom,
     ...options.server,
   } satisfies ServerSurfaceSlice;

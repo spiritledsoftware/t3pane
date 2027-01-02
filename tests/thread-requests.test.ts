@@ -3,7 +3,12 @@ import type {
   ThreadPendingApproval,
   ThreadPendingUserInput,
 } from "@t3tools/client-runtime/state/thread-requests";
-import { RuntimeRequestId } from "@t3tools/contracts";
+import {
+  RuntimeRequestId,
+  SecretRequestError,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import {
@@ -13,6 +18,7 @@ import {
   canRespondToUserInput,
   createInitialUserInputDrafts,
   executeApprovalResponse,
+  executeSecretRequestAnswer,
   executeUserInputDismissal,
   executeUserInputSubmission,
   isUserInputOptionSelected,
@@ -469,5 +475,212 @@ describe("RPC failure feedback, post-await scope guard, and in-flight duplicate 
     expect(await first).toBe(true);
     expect(rpcCalls).toBe(1);
     expect(toasts).toEqual([{ message: "Approval: accept", level: "success" }]);
+  });
+});
+
+describe("executeSecretRequestAnswer", () => {
+  const baseItem = {
+    id: TurnItemId.make("item-secret-1"),
+    threadId: ThreadId.make("thread-secret-1"),
+    label: "OPENAI_API_KEY",
+    placeholder: "sk-...",
+  };
+
+  test("rejects empty required secret without calling execute or clearing draft", async () => {
+    const toasts: Array<{ message: string; level: ToastLevel }> = [];
+    let executeCalls = 0;
+    let cleared = false;
+
+    const res = await executeSecretRequestAnswer({
+      item: baseItem,
+      reply: { type: "save", values: { "": "   " } },
+      inFlightIds: new Set(),
+      execute: async () => {
+        executeCalls += 1;
+        return AsyncResult.success(undefined);
+      },
+      onSuccess: () => {
+        cleared = true;
+      },
+      pushToast: (message, level) => toasts.push({ message, level }),
+    });
+
+    expect(res.ok).toBe(false);
+    expect(executeCalls).toBe(0);
+    expect(cleared).toBe(false);
+    expect(toasts).toEqual([
+      { message: "Enter the required secret value before saving.", level: "warning" },
+    ]);
+  });
+
+  test("preserves draft and surfaces safe error message on failure (never leaks secret)", async () => {
+    const toasts: Array<{ message: string; level: ToastLevel }> = [];
+    let cleared = false;
+
+    // 1. Known SecretRequestError message surfaces cleanly
+    const knownRes = await executeSecretRequestAnswer({
+      item: baseItem,
+      reply: { type: "save", values: { "": "sk-top-secret-value" } },
+      inFlightIds: new Set(),
+      execute: async () =>
+        AsyncResult.failure(Cause.fail(new SecretRequestError({ reason: "store_failed" }))),
+      onSuccess: () => {
+        cleared = true;
+      },
+      pushToast: (message, level) => toasts.push({ message, level }),
+    });
+
+    expect(knownRes).toEqual({ ok: false, errorMessage: "Could not store the secret." });
+    expect(cleared).toBe(false);
+    expect(toasts).toEqual([{ message: "Could not store the secret.", level: "error" }]);
+
+    // 2. Arbitrary transport error containing the raw secret is scrubbed to generic copy
+    toasts.length = 0;
+    const unknownRes = await executeSecretRequestAnswer({
+      item: baseItem,
+      reply: { type: "save", values: { "": "sk-top-secret-value" } },
+      inFlightIds: new Set(),
+      execute: async () =>
+        AsyncResult.failure(Cause.fail(new Error("RPC failed with sk-top-secret-value"))),
+      onSuccess: () => {
+        cleared = true;
+      },
+      pushToast: (message, level) => toasts.push({ message, level }),
+    });
+
+    expect(unknownRes).toEqual({
+      ok: false,
+      errorMessage: "Could not answer the request. Try again.",
+    });
+    expect(cleared).toBe(false);
+    expect(toasts).toEqual([
+      { message: "Could not answer the request. Try again.", level: "error" },
+    ]);
+    expect(toasts[0]!.message).not.toContain("sk-top-secret-value");
+  });
+
+  test("sends single-value save, multi-field save, and decline payloads and clears only on success", async () => {
+    const toasts: Array<{ message: string; level: ToastLevel }> = [];
+    const payloads: unknown[] = [];
+    let clears = 0;
+
+    // Single-value save
+    const singleOk = await executeSecretRequestAnswer({
+      item: baseItem,
+      reply: { type: "save", values: { "": "  sk-live-123  " } },
+      inFlightIds: new Set(),
+      execute: async (payload) => {
+        payloads.push(payload);
+        return AsyncResult.success(undefined);
+      },
+      onSuccess: () => {
+        clears += 1;
+      },
+      pushToast: (message, level) => toasts.push({ message, level }),
+    });
+    expect(singleOk).toEqual({ ok: true });
+    expect(clears).toBe(1);
+    expect(payloads[0]).toEqual({
+      threadId: baseItem.threadId,
+      turnItemId: baseItem.id,
+      answer: { type: "save", secret: "sk-live-123" },
+    });
+    expect(toasts[0]).toEqual({ message: "Secret saved securely", level: "success" });
+
+    // Multi-field save (omits empty optional field)
+    const multiItem = {
+      ...baseItem,
+      fields: [
+        { name: "email", label: "Email", secret: false },
+        { name: "token", label: "API Token", secret: true },
+        { name: "region", label: "Region", secret: false, optional: true },
+      ],
+    };
+    const multiOk = await executeSecretRequestAnswer({
+      item: multiItem,
+      reply: {
+        type: "save",
+        values: { email: "dev@example.com", token: "tok-999", region: "  " },
+      },
+      inFlightIds: new Set(),
+      execute: async (payload) => {
+        payloads.push(payload);
+        return AsyncResult.success(undefined);
+      },
+      onSuccess: () => {
+        clears += 1;
+      },
+      pushToast: (message, level) => toasts.push({ message, level }),
+    });
+    expect(multiOk).toEqual({ ok: true });
+    expect(payloads[1]).toEqual({
+      threadId: baseItem.threadId,
+      turnItemId: baseItem.id,
+      answer: { type: "save", values: { email: "dev@example.com", token: "tok-999" } },
+    });
+
+    // Decline
+    const declineOk = await executeSecretRequestAnswer({
+      item: baseItem,
+      reply: { type: "decline" },
+      inFlightIds: new Set(),
+      execute: async (payload) => {
+        payloads.push(payload);
+        return AsyncResult.success(undefined);
+      },
+      onSuccess: () => {
+        clears += 1;
+      },
+      pushToast: (message, level) => toasts.push({ message, level }),
+    });
+    expect(declineOk).toEqual({ ok: true });
+    expect(payloads[2]).toEqual({
+      threadId: baseItem.threadId,
+      turnItemId: baseItem.id,
+      answer: { type: "decline" },
+    });
+    expect(toasts.at(-1)).toEqual({ message: "Secret request declined", level: "warning" });
+  });
+
+  test("suppresses error toast on interrupt and blocks duplicate concurrent submissions", async () => {
+    const toasts: Array<{ message: string; level: ToastLevel }> = [];
+    const inFlight = new Set<string>();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let calls = 0;
+
+    const first = executeSecretRequestAnswer({
+      item: baseItem,
+      reply: { type: "save", values: { "": "secret-1" } },
+      inFlightIds: inFlight,
+      execute: async () => {
+        calls += 1;
+        await gate;
+        return AsyncResult.failure(Cause.interrupt(0));
+      },
+      onSuccess: () => {
+        throw new Error("should not clear on interrupt");
+      },
+      pushToast: (message, level) => toasts.push({ message, level }),
+    });
+    const second = executeSecretRequestAnswer({
+      item: baseItem,
+      reply: { type: "save", values: { "": "secret-1" } },
+      inFlightIds: inFlight,
+      execute: async () => {
+        calls += 1;
+        return AsyncResult.success(undefined);
+      },
+      onSuccess: () => {},
+      pushToast: (message, level) => toasts.push({ message, level }),
+    });
+
+    expect(await second).toEqual({ ok: false, errorMessage: null });
+    release();
+    expect(await first).toEqual({ ok: false, errorMessage: null });
+    expect(calls).toBe(1);
+    expect(toasts).toEqual([]);
   });
 });

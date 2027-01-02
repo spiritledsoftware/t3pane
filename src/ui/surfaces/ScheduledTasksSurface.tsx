@@ -1,5 +1,9 @@
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
-import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import {
+  atomCommandFailureMessage,
+  isAtomCommandInterrupted,
+  runAtomCommand,
+} from "@t3tools/client-runtime/state/runtime";
 import { reportedScheduledRunStatus, type ScheduledTask } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
@@ -11,6 +15,7 @@ import {
   parseScheduledTaskScheduleInput,
 } from "../../state/scheduledTasksSurface.ts";
 import { clampSelectionIndex } from "../../state/secondarySurfaces.ts";
+import { runCheckedAtomCommand } from "../../state/threadExecution.ts";
 import { formatRelativeTime, toneColor, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { MarkdownView } from "../components/MarkdownView.tsx";
 import { AutoScrollBox, KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TextInput, ToastStack } from "../components/Primitives.tsx";
@@ -68,10 +73,16 @@ export function ScheduledTasksSurface(props: {
   const toggleEnabled = async (task: ScheduledTask) => {
     const e = envId();
     if (!e) return;
-    await runAtomCommand(ui.runtime.registry, ui.runtime.atoms.server.setScheduledTaskEnabled, {
-      environmentId: e,
-      input: { id: task.id, enabled: !task.enabled },
+    const res = await runCheckedAtomCommand({
+      execute: () =>
+        runAtomCommand(ui.runtime.registry, ui.runtime.atoms.server.setScheduledTaskEnabled, {
+          environmentId: e,
+          input: { id: task.id, enabled: !task.enabled },
+        }),
+      errorPrefix: `Could not ${task.enabled ? "pause" : "enable"} task "${task.title}"`,
+      pushToast: ui.appState.pushToast,
     });
+    if (!res.ok) return;
     ui.appState.pushToast(
       `${task.enabled ? "Paused" : "Enabled"} task "${task.title}"`,
       "success",
@@ -81,10 +92,16 @@ export function ScheduledTasksSurface(props: {
   const runNow = async (task: ScheduledTask) => {
     const e = envId();
     if (!e) return;
-    await runAtomCommand(ui.runtime.registry, ui.runtime.atoms.server.runScheduledTaskNow, {
-      environmentId: e,
-      input: { id: task.id },
+    const res = await runCheckedAtomCommand({
+      execute: () =>
+        runAtomCommand(ui.runtime.registry, ui.runtime.atoms.server.runScheduledTaskNow, {
+          environmentId: e,
+          input: { id: task.id },
+        }),
+      errorPrefix: `Could not trigger "${task.title}"`,
+      pushToast: ui.appState.pushToast,
     });
+    if (!res.ok) return;
     ui.appState.pushToast(`Triggered "${task.title}"`, "success");
   };
 
@@ -97,16 +114,26 @@ export function ScheduledTasksSurface(props: {
       message: `Permanently delete scheduled task "${task.title}"?`,
       confirmLabel: "Delete",
       onConfirm: () => {
-        void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.server.deleteScheduledTask, {
-          environmentId: e,
-          input: { id: task.id },
-        });
-        ui.appState.pushToast(`Deleted task "${task.title}"`, "info");
+        void (async () => {
+          const res = await runCheckedAtomCommand({
+            execute: () =>
+              runAtomCommand(ui.runtime.registry, ui.runtime.atoms.server.deleteScheduledTask, {
+                environmentId: e,
+                input: { id: task.id },
+              }),
+            errorPrefix: `Could not delete task "${task.title}"`,
+            pushToast: ui.appState.pushToast,
+          });
+          if (!res.ok) return;
+          ui.appState.pushToast(`Deleted task "${task.title}"`, "info");
+        })();
       },
     });
   };
 
+  let createSubmitting = false;
   const submitCreate = async () => {
+    if (createSubmitting) return;
     const e = envId();
     const project = ui.activeProject()?.project ?? ui.allProjects()[0]?.project;
     const cfg = ui.activeServerConfig();
@@ -135,26 +162,41 @@ export function ScheduledTasksSurface(props: {
     }
 
     setCreateError(null);
-    await runAtomCommand(ui.runtime.registry, ui.runtime.atoms.server.upsertScheduledTask, {
-      environmentId: e,
-      input: {
-        title,
-        prompt,
-        enabled: true,
-        schedule: parsedSchedule.schedule,
-        projectId: project.id,
-        workspaceStrategy: { type: "root" },
-        modelSelection: defaultSelection,
-        runtimeMode: ui.appState.runtimeMode(),
-        interactionMode: ui.appState.interactionMode(),
-      },
-    });
-
-    setCreateOpen(false);
-    setCreateError(null);
-    setNewTitle("");
-    setNewPrompt("");
-    ui.appState.pushToast(`Created scheduled task "${title}"`, "success");
+    createSubmitting = true;
+    try {
+      const res = await runAtomCommand(
+        ui.runtime.registry,
+        ui.runtime.atoms.server.upsertScheduledTask,
+        {
+          environmentId: e,
+          input: {
+            title,
+            prompt,
+            enabled: true,
+            schedule: parsedSchedule.schedule,
+            projectId: project.id,
+            workspaceStrategy: { type: "root" },
+            modelSelection: defaultSelection,
+            runtimeMode: ui.appState.runtimeMode(),
+            interactionMode: ui.appState.interactionMode(),
+          },
+        },
+      );
+      if (res._tag === "Failure") {
+        if (!isAtomCommandInterrupted(res)) {
+          const message = atomCommandFailureMessage(res);
+          setCreateError(message);
+          ui.appState.pushToast(`Could not create scheduled task "${title}": ${message}`, "error");
+        }
+        return;
+      }
+      setCreateOpen(false);
+      setNewTitle("");
+      setNewPrompt("");
+      ui.appState.pushToast(`Created scheduled task "${title}"`, "success");
+    } finally {
+      createSubmitting = false;
+    }
   };
 
   useKeyboard((key) => {
@@ -229,6 +271,7 @@ export function ScheduledTasksSurface(props: {
       <Show when={createOpen()}>
         <box
           flexDirection="column"
+          flexShrink={0}
           padding={1}
           gap={1}
           backgroundColor={c().surfaceOverlay}
@@ -243,7 +286,10 @@ export function ScheduledTasksSurface(props: {
             <TextInput
               focused={createField() === "title"}
               value={newTitle()}
-              onInput={(v) => setNewTitle(v)}
+              onInput={(v) => {
+                setNewTitle(v);
+                if (createError()) setCreateError(null);
+              }}
               placeholder="Daily dependency audit"
               width="100%"
               backgroundColor={c().surface}
@@ -273,7 +319,10 @@ export function ScheduledTasksSurface(props: {
             <TextInput
               focused={createField() === "prompt"}
               value={newPrompt()}
-              onInput={(v) => setNewPrompt(v)}
+              onInput={(v) => {
+                setNewPrompt(v);
+                if (createError()) setCreateError(null);
+              }}
               placeholder="Check outdated packages and summarize…"
               width="100%"
               backgroundColor={c().surface}

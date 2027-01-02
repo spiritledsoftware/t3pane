@@ -1,9 +1,19 @@
 import type { KeyBinding, ScrollBoxRenderable, TextareaRenderable } from "@opentui/core";
-import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
+import { useKeyboard, usePaste, useTerminalDimensions } from "@opentui/solid";
 import {
   isProviderWorkspaceSnapshotScanning,
   type ProviderWorkspaceSnapshotRefreshState,
 } from "@t3tools/client-runtime/providerSkills";
+import {
+  secretRequestAnswerInput,
+  secretRequestDisplay,
+  secretRequestInputs,
+  secretRequestPrivacyLabel,
+  secretRequestPrivacyNote,
+  secretRequestValue,
+  type SecretRequestItem,
+  type SecretRequestReply,
+} from "@t3tools/client-runtime/secret-request";
 import {
   deriveLatestContextWindowSnapshot,
   keptProviderTurns,
@@ -78,6 +88,7 @@ import {
   canRespondToUserInput,
   createInitialUserInputDrafts,
   executeApprovalResponse,
+  executeSecretRequestAnswer,
   executeUserInputDismissal,
   executeUserInputSubmission,
   formatUserInputOptionDescription,
@@ -489,8 +500,13 @@ export function ThreadSurface(props: {
   const isFindOpen = () => ui.appState.threadFindQuery() !== null;
   const isSurfaceInteractive = () =>
     isFocused() && ui.appState.overlay().kind === "none" && !showDetailsPopover();
+  const [activeSecretInput, setActiveSecretInput] = createSignal<{
+    readonly itemId: string;
+    readonly fieldKey: string;
+  } | null>(null);
+  const isSecretInputActive = () => activeSecretInput() !== null;
   const isComposerActive = () =>
-    composerFocused() && !isFindOpen() && !hasResumableUserInput();
+    composerFocused() && !isFindOpen() && !hasResumableUserInput() && !isSecretInputActive();
 
   const activeUserInputScopeKey = createMemo(() =>
     userInputRequestScopeKey(threadRef(), activePendingUserInput()?.requestId),
@@ -504,8 +520,13 @@ export function ThreadSurface(props: {
   const [triggerIndex, setTriggerIndex] = createSignal(0);
   const [triggerMenuArmed, setTriggerMenuArmed] = createSignal(false);
   const [dismissedTriggerKey, setDismissedTriggerKey] = createSignal<string | null>(null);
-  const [secretInputText, setSecretInputText] = createSignal("");
-  const [revealSecret, setRevealSecret] = createSignal(false);
+  const [secretDrafts, setSecretDrafts] = createSignal<
+    Record<string, Readonly<Record<string, string>>>
+  >({});
+  const [secretRevealed, setSecretRevealed] = createSignal<Record<string, boolean>>({});
+  const [secretErrors, setSecretErrors] = createSignal<Record<string, string>>({});
+  const [secretSubmitting, setSecretSubmitting] = createSignal<ReadonlySet<string>>(new Set());
+  const inFlightSecretIds = new Set<string>();
   const [scrolledAboveBottom, setScrolledAboveBottom] = createSignal(false);
   const [transcriptViewportHeight, setTranscriptViewportHeight] = createSignal<number | null>(null);
   let textareaRef: TextareaRenderable | undefined;
@@ -807,6 +828,11 @@ export function ThreadSurface(props: {
       setHistoryDraftBackup("");
       setTriggerMenuArmed(false);
       setDismissedTriggerKey(null);
+      setActiveSecretInput(null);
+      setSecretDrafts({});
+      setSecretRevealed({});
+      setSecretErrors({});
+      setSecretSubmitting(new Set<string>());
       const nextFocused = resolveComposerFocusOnRouteChange({
         currentFocused: untrack(composerFocused),
         isDraftRoute:
@@ -1007,16 +1033,20 @@ export function ThreadSurface(props: {
   useSurfaceKeyContext("thread", () => {
     const findOpen = isFindOpen();
     const askActive = hasResumableUserInput();
+    const secretActive = isSecretInputActive();
     const activeComposer = isComposerActive();
     return {
       active: isFocused(),
       threadFocus: isFocused() && !showDetailsPopover(),
       editableFocus:
-        isFocused() && !showDetailsPopover() && (findOpen || activeComposer || askActive),
+        isFocused() &&
+        !showDetailsPopover() &&
+        (findOpen || activeComposer || askActive || secretActive),
       composerFocus: isFocused() && !showDetailsPopover() && activeComposer,
       composerEmpty: composerText().trim().length === 0,
       composerMenuOpen: isFocused() && !showDetailsPopover() && activeComposer && activeTrigger() !== null,
-      normalMode: !showDetailsPopover() && !composerFocused() && !findOpen && !askActive,
+      normalMode:
+        !showDetailsPopover() && !composerFocused() && !findOpen && !askActive && !secretActive,
       insertMode: !showDetailsPopover() && activeComposer,
       turnRunning: isRunning(),
     };
@@ -1649,8 +1679,142 @@ export function ThreadSurface(props: {
       const target = resolveSubagentTarget(item);
       if (!target) return;
       subagentReachability.openSubagentTarget(target, item.driver);
+      return;
+    }
+    if (
+      item.type === "secret_request" &&
+      !isLinkedReadOnly() &&
+      secretRequestDisplay(item, block.entry.visibility).kind === "pending"
+    ) {
+      const firstInput = secretRequestInputs(item)[0];
+      if (firstInput) {
+        setComposerFocused(false);
+        setActiveSecretInput({ itemId: item.id, fieldKey: firstInput.key });
+      }
     }
   };
+
+  const secretFieldRevealKey = (itemId: string, fieldKey: string) => `${itemId}\u0000${fieldKey}`;
+
+  const getSecretItemValues = (itemId: string): Readonly<Record<string, string>> =>
+    secretDrafts()[itemId] ?? {};
+
+  const setSecretFieldValue = (itemId: string, fieldKey: string, value: string) => {
+    setSecretDrafts((prev) => ({
+      ...prev,
+      [itemId]: { ...prev[itemId], [fieldKey]: value },
+    }));
+    setSecretErrors((prev) => {
+      if (!(itemId in prev)) return prev;
+      const next = { ...prev };
+      delete next[itemId];
+      return next;
+    });
+  };
+
+  const isSecretFieldRevealed = (itemId: string, fieldKey: string): boolean =>
+    Boolean(secretRevealed()[secretFieldRevealKey(itemId, fieldKey)]);
+
+  const toggleSecretFieldRevealed = (itemId: string, fieldKey: string) => {
+    const key = secretFieldRevealKey(itemId, fieldKey);
+    setSecretRevealed((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const findPendingSecretRequestItem = (itemId: string): SecretRequestItem | null => {
+    if (isLinkedReadOnly()) return null;
+    for (const block of timelineBlocks()) {
+      if (block.kind !== "item") continue;
+      const item = block.entry.item;
+      if (
+        item.type === "secret_request" &&
+        item.id === itemId &&
+        secretRequestDisplay(item, block.entry.visibility).kind === "pending"
+      ) {
+        return item;
+      }
+    }
+    return null;
+  };
+
+  const submitSecretRequestAnswer = async (
+    item: SecretRequestItem,
+    reply: SecretRequestReply,
+  ) => {
+    const ref = threadRef();
+    if (!ref || isLinkedReadOnly()) return;
+    setSecretErrors((prev) => {
+      if (!(item.id in prev)) return prev;
+      const next = { ...prev };
+      delete next[item.id];
+      return next;
+    });
+    setSecretSubmitting((prev) => {
+      const next = new Set(prev);
+      next.add(item.id);
+      return next;
+    });
+    try {
+      const res = await executeSecretRequestAnswer({
+        item,
+        reply,
+        inFlightIds: inFlightSecretIds,
+        execute: (payload) =>
+          runAtomCommand(
+            ui.runtime.registry,
+            ui.runtime.atoms.server.answerSecretRequest,
+            { environmentId: ref.environmentId, input: payload },
+            { reportFailure: false, reportDefect: false },
+          ),
+        onSuccess: () => {
+          setSecretDrafts((prev) => {
+            if (!(item.id in prev)) return prev;
+            const next = { ...prev };
+            delete next[item.id];
+            return next;
+          });
+          setSecretErrors((prev) => {
+            if (!(item.id in prev)) return prev;
+            const next = { ...prev };
+            delete next[item.id];
+            return next;
+          });
+          if (activeSecretInput()?.itemId === item.id) {
+            setActiveSecretInput(null);
+          }
+        },
+        pushToast: ui.appState.pushToast,
+      });
+      if (!res.ok && res.errorMessage) {
+        setSecretErrors((prev) => ({ ...prev, [item.id]: res.errorMessage! }));
+      }
+    } finally {
+      setSecretSubmitting((prev) => {
+        if (!prev.has(item.id)) return prev;
+        const next = new Set(prev);
+        next.delete(item.id);
+        return next;
+      });
+    }
+  };
+
+  const pasteDecoder = new TextDecoder();
+  usePaste((event) => {
+    if (event.defaultPrevented || !isSurfaceInteractive()) return;
+    const active = activeSecretInput();
+    if (!active) return;
+    const item = findPendingSecretRequestItem(active.itemId);
+    if (!item) {
+      setActiveSecretInput(null);
+      return;
+    }
+    const field = secretRequestInputs(item).find((f) => f.key === active.fieldKey);
+    if (!field || !field.secret || isSecretFieldRevealed(item.id, field.key)) return;
+    const pasted = pasteDecoder.decode(event.bytes).replace(/[\r\n]+/g, "");
+    if (!pasted) return;
+    event.preventDefault();
+    const current = secretRequestValue(getSecretItemValues(item.id), field.key);
+    setSecretFieldValue(item.id, field.key, current + pasted);
+  });
 
   useKeyboard((key) => {
     if (key.defaultPrevented || ui.pendingChords().length > 0) return;
@@ -1664,6 +1828,80 @@ export function ThreadSurface(props: {
         ui.appState.setThreadFindQuery(null);
       }
       return;
+    }
+
+    // Isolate keys while a pending secret_request field is focused
+    const activeSecret = activeSecretInput();
+    if (activeSecret !== null) {
+      const secretItem = findPendingSecretRequestItem(activeSecret.itemId);
+      if (!secretItem) {
+        setActiveSecretInput(null);
+      } else {
+        const fields = secretRequestInputs(secretItem);
+        const fieldIdx = Math.max(
+          0,
+          fields.findIndex((f) => f.key === activeSecret.fieldKey),
+        );
+        const activeField = fields[fieldIdx];
+        if (key.name === "escape") {
+          key.preventDefault();
+          setActiveSecretInput(null);
+          return;
+        }
+        if (key.name === "tab" && fields.length > 1) {
+          key.preventDefault();
+          const delta = key.shift ? -1 : 1;
+          const nextField = fields[(fieldIdx + delta + fields.length) % fields.length]!;
+          setActiveSecretInput({ itemId: secretItem.id, fieldKey: nextField.key });
+          return;
+        }
+        if (key.name === "return") {
+          key.preventDefault();
+          if (fieldIdx + 1 < fields.length) {
+            setActiveSecretInput({
+              itemId: secretItem.id,
+              fieldKey: fields[fieldIdx + 1]!.key,
+            });
+          } else {
+            void submitSecretRequestAnswer(secretItem, {
+              type: "save",
+              values: getSecretItemValues(secretItem.id),
+            });
+          }
+          return;
+        }
+        if (activeField && activeField.secret && !isSecretFieldRevealed(secretItem.id, activeField.key)) {
+          key.preventDefault();
+          if (secretSubmitting().has(secretItem.id)) return;
+          const current = secretRequestValue(getSecretItemValues(secretItem.id), activeField.key);
+          if (key.name === "backspace") {
+            const chars = Array.from(current);
+            if (chars.length > 0) {
+              setSecretFieldValue(secretItem.id, activeField.key, chars.slice(0, -1).join(""));
+            }
+          } else if (key.ctrl && !key.option && !key.meta && !key.super && key.name === "u") {
+            if (current.length > 0) {
+              setSecretFieldValue(secretItem.id, activeField.key, "");
+            }
+          } else if (
+            !key.ctrl &&
+            !key.option &&
+            !key.meta &&
+            !key.super &&
+            key.sequence &&
+            key.sequence.length > 0 &&
+            Array.from(key.sequence).every((ch) => {
+              const code = ch.codePointAt(0) ?? 0;
+              return code >= 0x20 && code !== 0x7f;
+            })
+          ) {
+            setSecretFieldValue(secretItem.id, activeField.key, current + key.sequence);
+          }
+          return;
+        }
+        // Unmasked TextInput handles its own typing/editing keys directly.
+        return;
+      }
     }
 
     // Ctrl+O toggles all work groups in either INSERT or NORMAL mode
@@ -3069,49 +3307,189 @@ export function ThreadSurface(props: {
 
                   // 6. Secret Request Rail
                   if (item.type === "secret_request") {
-                    const resolved = item.status === "completed" || item.status === "cancelled";
+                    const display = () => secretRequestDisplay(item, block.entry.visibility);
+                    const isPendingLocal = () =>
+                      !isLinkedReadOnly() && display().kind === "pending";
+                    const fields = secretRequestInputs(item);
+                    const itemValues = () => getSecretItemValues(item.id);
+                    const isSubmitting = () => secretSubmitting().has(item.id);
+                    const itemError = () => secretErrors()[item.id] ?? null;
+                    const canSave = () =>
+                      !isSubmitting() &&
+                      secretRequestAnswerInput(item, { type: "save", values: itemValues() }) !==
+                        null;
+                    const isCardActive = () => activeSecretInput()?.itemId === item.id;
+                    const inputWidth = () => Math.max(16, Math.min(36, paneWidth() - 24));
+                    const railColor = () => {
+                      const d = display();
+                      if (isBlockSelected() || isCardActive()) return c().accent;
+                      if (d.kind === "answered") {
+                        return d.outcome === "saved" ? ui.theme().semantic.success : c().border;
+                      }
+                      return c().warning;
+                    };
+                    const cardBg = () =>
+                      display().kind === "answered" ? c().surfaceRaised : c().warningSurface;
+
                     return (
-                      <RailBlock railColor={c().warning} bg={c().warningSurface}>
-                        <text fg={c().warning}>
-                          <strong>{`${ui.icons().key} Secret Request · ${item.label}`}</strong>
-                        </text>
+                      <RailBlock
+                        railColor={railColor()}
+                        bg={cardBg()}
+                        onMouseDown={() => {
+                          setBlockCursor(idx());
+                          setComposerFocused(false);
+                        }}
+                      >
+                        <box flexDirection="row" justifyContent="space-between" gap={1} width="100%">
+                          <text
+                            fg={
+                              display().kind === "answered"
+                                ? c().text
+                                : c().warning
+                            }
+                          >
+                            <strong>{`${ui.icons().key} Secret Request · ${item.label}`}</strong>
+                          </text>
+                          <text fg={c().textMuted} flexShrink={0}>
+                            {secretRequestPrivacyLabel(item)}
+                          </text>
+                        </box>
                         <Show when={item.reason}>
                           <text fg={c().textMuted}>{item.reason}</text>
                         </Show>
                         <Show
-                          when={!resolved}
-                          fallback={<text fg={c().textMuted}>{`Status: ${item.status}`}</text>}
+                          when={isPendingLocal()}
+                          fallback={
+                            <text fg={c().textMuted}>
+                              {(() => {
+                                const d = display();
+                                if (d.kind === "answered" || d.kind === "pending-elsewhere") {
+                                  return d.label;
+                                }
+                                return "Open the original thread to answer this secret request.";
+                              })()}
+                            </text>
+                          }
                         >
-                          <box flexDirection="row" gap={2} alignItems="center">
-                            <text fg={c().text}>Value</text>
-                            <TextInput
-                              value={secretInputText()}
-                              onInput={(v) => setSecretInputText(v)}
-                              placeholder="Enter secret…"
-                              width={32}
-                              textColor={revealSecret() ? c().text : c().warning}
-                            />
-                            <QuietAction
-                              label={
-                                revealSecret()
-                                  ? "hide"
-                                  : "•".repeat(Math.min(8, secretInputText().length || 4))
-                              }
-                              onPress={() => setRevealSecret((r) => !r)}
-                            />
-                            <QuietAction
-                              label="save"
-                              color={c().accent}
-                              bold={true}
-                              onPress={() => {
-                                if (!secretInputText()) return;
-                                setSecretInputText("");
-                                ui.appState.pushToast(
-                                  "Secret captured (use T3 Desktop or `t3` CLI to persist encrypted vault entry)",
-                                  "info",
+                          <text fg={c().textMuted}>{secretRequestPrivacyNote(item)}</text>
+                          <box flexDirection="column" gap={1}>
+                            <For each={fields}>
+                              {(field) => {
+                                const val = () => secretRequestValue(itemValues(), field.key);
+                                const revealed = () =>
+                                  !field.secret || isSecretFieldRevealed(item.id, field.key);
+                                const isFieldFocused = () =>
+                                  activeSecretInput()?.itemId === item.id &&
+                                  activeSecretInput()?.fieldKey === field.key;
+                                const fieldLabel =
+                                  fields.length > 1 ? `${field.label}:` : "Value:";
+                                return (
+                                  <box flexDirection="row" gap={1} alignItems="center">
+                                    <text
+                                      fg={isFieldFocused() ? c().accent : c().text}
+                                      flexShrink={0}
+                                    >
+                                      {fieldLabel}
+                                    </text>
+                                    <Show
+                                      when={revealed()}
+                                      fallback={
+                                        <box
+                                          width={inputWidth()}
+                                          paddingLeft={1}
+                                          paddingRight={1}
+                                          backgroundColor={
+                                            isFieldFocused() ? c().surfaceOverlay : c().surface
+                                          }
+                                          onMouseDown={() => {
+                                            setBlockCursor(idx());
+                                            setComposerFocused(false);
+                                            setActiveSecretInput({
+                                              itemId: item.id,
+                                              fieldKey: field.key,
+                                            });
+                                          }}
+                                        >
+                                          <text
+                                            fg={
+                                              val().length > 0
+                                                ? c().text
+                                                : c().placeholder
+                                            }
+                                            wrapMode="none"
+                                          >
+                                            {val().length > 0
+                                              ? `${"•".repeat(Math.min(val().length, inputWidth() - 3))}${isFieldFocused() ? "▏" : ""}`
+                                              : `${field.placeholder}${isFieldFocused() ? "▏" : ""}`}
+                                          </text>
+                                        </box>
+                                      }
+                                    >
+                                      <box
+                                        width={inputWidth()}
+                                        onMouseDown={() => {
+                                          setBlockCursor(idx());
+                                          setComposerFocused(false);
+                                          setActiveSecretInput({
+                                            itemId: item.id,
+                                            fieldKey: field.key,
+                                          });
+                                        }}
+                                      >
+                                        <TextInput
+                                          focused={isFieldFocused()}
+                                          value={val()}
+                                          onInput={(v) => setSecretFieldValue(item.id, field.key, v)}
+                                          placeholder={field.placeholder}
+                                          width="100%"
+                                          backgroundColor={c().surface}
+                                        />
+                                      </box>
+                                    </Show>
+                                    <Show when={field.secret}>
+                                      <QuietAction
+                                        label={revealed() ? "hide" : "show"}
+                                        onPress={() =>
+                                          toggleSecretFieldRevealed(item.id, field.key)
+                                        }
+                                      />
+                                    </Show>
+                                  </box>
                                 );
                               }}
-                            />
+                            </For>
+                            <box flexDirection="row" gap={2} alignItems="center">
+                              <QuietAction
+                                label={isSubmitting() ? "Saving…" : "Save securely"}
+                                color={canSave() ? c().accent : c().textMuted}
+                                bold={canSave()}
+                                onPress={() =>
+                                  void submitSecretRequestAnswer(item, {
+                                    type: "save",
+                                    values: itemValues(),
+                                  })
+                                }
+                              />
+                              <QuietAction
+                                label="Decline"
+                                color={c().textMuted}
+                                onPress={() =>
+                                  void submitSecretRequestAnswer(item, { type: "decline" })
+                                }
+                              />
+                              <text fg={c().textMuted}>
+                                {isCardActive()
+                                  ? fields.length > 1
+                                    ? "Tab next · Enter save · Esc blur"
+                                    : "Enter save · Esc blur"
+                                  : "Click or Enter to type"}
+                              </text>
+                            </box>
+                            <Show when={itemError()}>
+                              {(err) => (
+                                <text fg={c().error}>{`${ui.icons().error} ${err()}`}</text>
+                              )}
+                            </Show>
                           </box>
                         </Show>
                       </RailBlock>
@@ -3693,6 +4071,7 @@ export function ThreadSurface(props: {
           paddingRight={1}
           onMouseDown={() => {
             ui.appState.closeDetailsPopover();
+            setActiveSecretInput(null);
             setComposerFocused(true);
           }}
         >

@@ -5,6 +5,7 @@ import { AsyncResult } from "effect/reactivity";
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { clampSelectionIndex } from "../../state/secondarySurfaces.ts";
+import { runCheckedAtomCommand } from "../../state/threadExecution.ts";
 import {
   cycleIssueInvolvementFilter,
   cycleIssueStateFilter,
@@ -138,24 +139,40 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
     ui.appState.pushToast(`Prepared draft thread for ${iss.key}`, "success");
   };
 
+  let commentSubmitting = false;
   const submitComment = async () => {
+    if (commentSubmitting) return;
     const e = envId();
     const iss = selectedIssue();
     const body = commentBody().trim();
-    setCommentOpen(false);
-    setCommentBody("");
     if (!e || !iss || !body) return;
-    await runAtomCommand(ui.runtime.registry, ui.runtime.atoms.issues.comment, {
-      environmentId: e,
-      input: {
-        projectId: iss.projectId,
-        tracker: iss.tracker,
-        scope: iss.scope,
-        key: iss.key,
-        body,
-      },
-    });
-    ui.appState.pushToast(`Commented on ${iss.key}`, "success");
+    const issueIdentity = resolveIssueIdentity(iss);
+    commentSubmitting = true;
+    try {
+      const res = await runCheckedAtomCommand({
+        execute: () =>
+          runAtomCommand(ui.runtime.registry, ui.runtime.atoms.issues.comment, {
+            environmentId: e,
+            input: {
+              projectId: iss.projectId,
+              tracker: iss.tracker,
+              scope: iss.scope,
+              key: iss.key,
+              body,
+            },
+          }),
+        errorPrefix: `Could not comment on ${iss.key}`,
+        pushToast: ui.appState.pushToast,
+      });
+      if (!res.ok) return;
+      if (resolveIssueIdentity(selectedIssue()) === issueIdentity) {
+        setCommentOpen(false);
+        setCommentBody("");
+      }
+      ui.appState.pushToast(`Commented on ${iss.key}`, "success");
+    } finally {
+      commentSubmitting = false;
+    }
   };
 
   useKeyboard((key) => {

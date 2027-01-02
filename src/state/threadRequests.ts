@@ -9,8 +9,15 @@ import {
   type PendingUserInputQuestion,
 } from "@t3tools/client-runtime/state/pending-user-input";
 import {
+  secretRequestAnswerInput,
+  secretRequestFailureMessage,
+  type SecretRequestItem,
+  type SecretRequestReply,
+} from "@t3tools/client-runtime/secret-request";
+import {
   atomCommandFailureMessage,
   isAtomCommandInterrupted,
+  squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import {
@@ -22,7 +29,11 @@ import {
   type ThreadPendingApproval,
   type ThreadPendingUserInput,
 } from "@t3tools/client-runtime/state/thread-requests";
-import type { ProviderApprovalDecision, ScopedThreadRef } from "@t3tools/contracts";
+import type {
+  ProviderApprovalDecision,
+  ScopedThreadRef,
+  SecretRequestAnswerInput,
+} from "@t3tools/contracts";
 
 export const APPROVAL_NOT_LIVE_MESSAGE =
   "This approval request is no longer live and cannot be answered.";
@@ -399,4 +410,45 @@ export function validateUserInputSubmission(
       ? `Answer required question "${incomplete.header}" before submitting.`
       : "Complete all required questions before submitting.",
   };
+}
+
+export async function executeSecretRequestAnswer(input: {
+  readonly item: Pick<SecretRequestItem, "id" | "threadId" | "label" | "placeholder" | "fields">;
+  readonly reply: SecretRequestReply;
+  readonly inFlightIds: Set<string>;
+  readonly execute: (
+    payload: SecretRequestAnswerInput,
+  ) => Promise<AtomCommandResult<unknown, unknown>>;
+  readonly onSuccess: () => void;
+  readonly pushToast: PushToastFn;
+}): Promise<{ readonly ok: true } | { readonly ok: false; readonly errorMessage: string | null }> {
+  if (input.inFlightIds.has(input.item.id)) {
+    return { ok: false, errorMessage: null };
+  }
+  const payload = secretRequestAnswerInput(input.item, input.reply);
+  if (payload === null) {
+    const message = "Enter the required secret value before saving.";
+    input.pushToast(message, "warning");
+    return { ok: false, errorMessage: message };
+  }
+  input.inFlightIds.add(input.item.id);
+  try {
+    const res = await input.execute(payload);
+    if (res._tag === "Failure") {
+      if (isAtomCommandInterrupted(res)) {
+        return { ok: false, errorMessage: null };
+      }
+      const message = secretRequestFailureMessage(squashAtomCommandFailure(res));
+      input.pushToast(message, "error");
+      return { ok: false, errorMessage: message };
+    }
+    input.onSuccess();
+    input.pushToast(
+      input.reply.type === "decline" ? "Secret request declined" : "Secret saved securely",
+      input.reply.type === "decline" ? "warning" : "success",
+    );
+    return { ok: true };
+  } finally {
+    input.inFlightIds.delete(input.item.id);
+  }
 }

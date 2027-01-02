@@ -2624,10 +2624,16 @@ export const T3UiProvider: ParentComponent<{
       case "thread.regenerateTitle": {
         const t = activeThreadShell();
         if (!t) return;
-        await runAtomCommand(runtime.registry, runtime.atoms.threadCommands.armTitleRegeneration, {
-          environmentId: t.environmentId,
-          input: { threadId: t.thread.id },
+        const res = await runCheckedAtomCommand({
+          execute: () =>
+            runAtomCommand(runtime.registry, runtime.atoms.threadCommands.armTitleRegeneration, {
+              environmentId: t.environmentId,
+              input: { threadId: t.thread.id },
+            }),
+          errorPrefix: "Could not regenerate title",
+          pushToast: appState.pushToast,
         });
+        if (!res.ok) return;
         appState.pushToast("Title regeneration requested", "info");
         return;
       }
@@ -2649,16 +2655,28 @@ export const T3UiProvider: ParentComponent<{
         if (!t) return;
         const settled = isThreadSettled(t.thread);
         if (settled) {
-          await runAtomCommand(runtime.registry, runtime.atoms.threadCommands.unsettle, {
-            environmentId: t.environmentId,
-            input: { threadId: t.thread.id, reason: "user" },
+          const res = await runCheckedAtomCommand({
+            execute: () =>
+              runAtomCommand(runtime.registry, runtime.atoms.threadCommands.unsettle, {
+                environmentId: t.environmentId,
+                input: { threadId: t.thread.id, reason: "user" },
+              }),
+            errorPrefix: "Could not re-open thread",
+            pushToast: appState.pushToast,
           });
+          if (!res.ok) return;
           appState.pushToast("Thread re-opened", "info");
         } else {
-          await runAtomCommand(runtime.registry, runtime.atoms.threadCommands.settle, {
-            environmentId: t.environmentId,
-            input: { threadId: t.thread.id },
+          const res = await runCheckedAtomCommand({
+            execute: () =>
+              runAtomCommand(runtime.registry, runtime.atoms.threadCommands.settle, {
+                environmentId: t.environmentId,
+                input: { threadId: t.thread.id },
+              }),
+            errorPrefix: "Could not settle thread",
+            pushToast: appState.pushToast,
           });
+          if (!res.ok) return;
           appState.pushToast("Thread settled", "success");
         }
         return;
@@ -2667,16 +2685,28 @@ export const T3UiProvider: ParentComponent<{
         const t = activeThreadShell();
         if (!t) return;
         if (t.thread.pinnedAt) {
-          await runAtomCommand(runtime.registry, runtime.atoms.threadCommands.unpin, {
-            environmentId: t.environmentId,
-            input: { threadId: t.thread.id },
+          const res = await runCheckedAtomCommand({
+            execute: () =>
+              runAtomCommand(runtime.registry, runtime.atoms.threadCommands.unpin, {
+                environmentId: t.environmentId,
+                input: { threadId: t.thread.id },
+              }),
+            errorPrefix: "Could not unpin thread",
+            pushToast: appState.pushToast,
           });
+          if (!res.ok) return;
           appState.pushToast("Thread unpinned", "info");
         } else {
-          await runAtomCommand(runtime.registry, runtime.atoms.threadCommands.pin, {
-            environmentId: t.environmentId,
-            input: { threadId: t.thread.id },
+          const res = await runCheckedAtomCommand({
+            execute: () =>
+              runAtomCommand(runtime.registry, runtime.atoms.threadCommands.pin, {
+                environmentId: t.environmentId,
+                input: { threadId: t.thread.id },
+              }),
+            errorPrefix: "Could not pin thread",
+            pushToast: appState.pushToast,
           });
+          if (!res.ok) return;
           appState.pushToast("Thread pinned", "info");
         }
         return;

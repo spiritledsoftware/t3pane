@@ -31,6 +31,7 @@ import {
   stepPullRequestSelection,
 } from "../../state/pullRequestsSurface.ts";
 import { clampSelectionIndex } from "../../state/secondarySurfaces.ts";
+import { runCheckedAtomCommand } from "../../state/threadExecution.ts";
 import { formatRelativeTime, toneColor, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { MarkdownView } from "../components/MarkdownView.tsx";
 import { AutoScrollBox, KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TabStrip, TextInput, ToastStack } from "../components/Primitives.tsx";
@@ -328,40 +329,64 @@ export function PullRequestsSurface(props: {
     };
   };
 
+  let topCommentSubmitting = false;
   const submitTopComment = async () => {
+    if (topCommentSubmitting) return;
     const e = envId();
+    const pr = selectedPr();
     const ref = prRef();
     const body = commentBody().trim();
-    setCommentOpen(false);
-    setCommentBody("");
-    if (!e || !ref || !body) return;
-    await runAtomCommand(ui.runtime.registry, ui.runtime.atoms.pullRequests.comment, {
-      environmentId: e,
-      input: { ...ref, body },
-    });
-    ui.appState.pushToast(`Commented on PR #${ref.number}`, "success");
+    if (!e || !pr || !ref || !body) return;
+    topCommentSubmitting = true;
+    try {
+      const res = await runCheckedAtomCommand({
+        execute: () =>
+          runAtomCommand(ui.runtime.registry, ui.runtime.atoms.pullRequests.comment, {
+            environmentId: e,
+            input: { ...ref, body },
+          }),
+        errorPrefix: `Could not comment on PR #${ref.number}`,
+        pushToast: ui.appState.pushToast,
+      });
+      if (!res.ok) return;
+      if (selectedPr()?.url === pr.url) {
+        setCommentOpen(false);
+        setCommentBody("");
+      }
+      ui.appState.pushToast(`Commented on PR #${ref.number}`, "success");
+    } finally {
+      topCommentSubmitting = false;
+    }
   };
 
+  let threadReplySubmitting = false;
   const submitThreadReply = async () => {
+    if (threadReplySubmitting) return;
     const e = envId();
+    const pr = selectedPr();
     const ref = prRef();
     const tid = replyThreadId();
     const body = replyBody().trim();
-    setReplyThreadId(null);
-    setReplyBody("");
-    if (!e || !ref || !tid || !body) return;
-    const res = await runAtomCommand(
-      ui.runtime.registry,
-      ui.runtime.atoms.pullRequests.replyToThread,
-      {
-        environmentId: e,
-        input: { ...ref, threadId: tid, body },
-      },
-    );
-    if (res._tag === "Success") {
+    if (!e || !pr || !ref || !tid || !body) return;
+    threadReplySubmitting = true;
+    try {
+      const res = await runCheckedAtomCommand({
+        execute: () =>
+          runAtomCommand(ui.runtime.registry, ui.runtime.atoms.pullRequests.replyToThread, {
+            environmentId: e,
+            input: { ...ref, threadId: tid, body },
+          }),
+        errorPrefix: "Failed to reply to review thread",
+        pushToast: ui.appState.pushToast,
+      });
+      if (!res.ok) return;
+      if (selectedPr()?.url === pr.url && replyThreadId() === tid) {
+        setReplyThreadId(null);
+        setReplyBody("");
+      }
       ui.appState.pushToast("Replied to review thread", "success");
-    } else {
-      ui.appState.pushToast("Failed to reply to review thread", "error");
+    } finally {
+      threadReplySubmitting = false;
     }
   };
 
@@ -409,43 +434,75 @@ export function PullRequestsSurface(props: {
     );
   };
 
+  let fullReviewSubmitting = false;
   const submitFullReview = async () => {
+    if (fullReviewSubmitting) return;
     const e = envId();
+    const pr = selectedPr();
     const ref = prRef();
     const d = detail();
     const body = reviewSummary().trim();
     const verdict = reviewVerdict();
     const comments = draftComments();
-    setReviewSubmitOpen(false);
-    setReviewSummary("");
-    if (!e || !ref) return;
+    if (!e || !pr || !ref) return;
     if (verdict === "comment" && !body && comments.length === 0) {
       ui.appState.pushToast("Add a review summary or inline draft comment first", "warning");
       return;
     }
-    const res = await runAtomCommand(
-      ui.runtime.registry,
-      ui.runtime.atoms.pullRequests.submitReview,
-      {
-        environmentId: e,
-        input: {
-          ...ref,
-          ...(d?.headSha ? { expectedHeadSha: d.headSha } : {}),
-          verdict,
-          body,
-          comments: [...comments],
-        },
-      },
-    );
-    if (res._tag === "Success") {
-      setDraftComments([]);
+    fullReviewSubmitting = true;
+    try {
+      const res = await runCheckedAtomCommand({
+        execute: () =>
+          runAtomCommand(ui.runtime.registry, ui.runtime.atoms.pullRequests.submitReview, {
+            environmentId: e,
+            input: {
+              ...ref,
+              ...(d?.headSha ? { expectedHeadSha: d.headSha } : {}),
+              verdict,
+              body,
+              comments: [...comments],
+            },
+          }),
+        errorPrefix: "Review submission failed",
+        pushToast: ui.appState.pushToast,
+      });
+      if (!res.ok) return;
+      if (selectedPr()?.url === pr.url) {
+        setReviewSubmitOpen(false);
+        setReviewSummary("");
+        setDraftComments([]);
+      }
       ui.appState.pushToast(
         `Submitted ${verdict} review on PR #${ref.number} (${comments.length} inline)`,
         "success",
       );
-    } else {
-      ui.appState.pushToast("Review submission failed", "error");
+    } finally {
+      fullReviewSubmitting = false;
     }
+  };
+
+  const linkSelectedPullRequest = async () => {
+    const t = ui.activeThreadShell();
+    const pr = selectedPr();
+    if (!t || !pr) return;
+    const res = await runCheckedAtomCommand({
+      execute: () =>
+        runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.linkPullRequest, {
+          environmentId: t.environmentId,
+          input: {
+            threadId: t.thread.id,
+            host: pr.host,
+            repository: pr.repository,
+            number: pr.number,
+            url: pr.url,
+            source: "manual",
+          },
+        }),
+      errorPrefix: `Could not link PR #${pr.number}`,
+      pushToast: ui.appState.pushToast,
+    });
+    if (!res.ok) return;
+    ui.appState.pushToast(`Linked PR #${pr.number} to active thread`, "success");
   };
 
   const runPrAction = async (action: PullRequestAction, mergeMethod?: PullRequestMergeMethod) => {
@@ -687,22 +744,8 @@ export function PullRequestsSurface(props: {
       const line = row?.newLine ?? row?.oldLine ?? undefined;
       void ui.openFileInEditor(file.path, line);
     } else if (key.name === "l" && selectedPr()) {
-      const t = ui.activeThreadShell();
-      const pr = selectedPr()!;
-      if (t) {
-        void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.threadCommands.linkPullRequest, {
-          environmentId: t.environmentId,
-          input: {
-            threadId: t.thread.id,
-            host: pr.host,
-            repository: pr.repository,
-            number: pr.number,
-            url: pr.url,
-            source: "manual",
-          },
-        });
-        ui.appState.pushToast(`Linked PR #${pr.number} to active thread`, "success");
-      }
+      key.preventDefault();
+      void linkSelectedPullRequest();
     } else if (key.name === "r") {
       const e = envId();
       if (e) {
