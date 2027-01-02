@@ -8,8 +8,9 @@ export interface PendingTerminalCommand<E extends string = string, T extends str
 /**
  * Tracks initial commands queued for newly spawned terminal tabs:
  * - Captures `environmentId` and `threadId` at spawn time so later thread switches cannot misroute input.
- * - Delivers immediately when the target PTY session attaches (cancelling the fallback timer) or on fallback timeout.
- * - Cancels all pending timers on tab close or surface unmount so timers never leak or execute post-unmount.
+ * - Waits until PTY attach reaches `Success` before sending (never fires early on slow/remote servers).
+ * - Tracks and clears any post-attach settle timer on tab close, attach failure, or surface unmount
+ *   so timers never leak or execute post-unmount.
  */
 export class PendingTerminalCommandQueue<E extends string = string, T extends string = string> {
   private disposed = false;
@@ -17,13 +18,13 @@ export class PendingTerminalCommandQueue<E extends string = string, T extends st
     string,
     {
       readonly entry: PendingTerminalCommand<E, T>;
-      readonly timer: ReturnType<typeof setTimeout>;
+      timer: ReturnType<typeof setTimeout> | null;
     }
   >();
 
   constructor(
     private readonly onWrite: (entry: PendingTerminalCommand<E, T>) => void,
-    private readonly fallbackDelayMs = 250,
+    private readonly postAttachDelayMs = 0,
   ) {}
 
   private keyOf(environmentId: E, threadId: T, terminalId: string): string {
@@ -34,24 +35,35 @@ export class PendingTerminalCommandQueue<E extends string = string, T extends st
     if (this.disposed) return;
     const key = this.keyOf(entry.environmentId, entry.threadId, entry.terminalId);
     const existing = this.pending.get(key);
-    if (existing) {
+    if (existing?.timer) {
       clearTimeout(existing.timer);
-      this.pending.delete(key);
     }
-    const timer = setTimeout(() => {
-      this.flush(entry.environmentId, entry.threadId, entry.terminalId);
-    }, this.fallbackDelayMs);
-    this.pending.set(key, { entry, timer });
+    this.pending.set(key, { entry, timer: null });
   }
 
-  flush(environmentId: E, threadId: T, terminalId: string): boolean {
+  /**
+   * Called when the target PTY attach stream reaches `Success`.
+   * Delivers immediately (or after `postAttachDelayMs` if configured), at most once.
+   */
+  notifyAttached(environmentId: E, threadId: T, terminalId: string): boolean {
     if (this.disposed) return false;
     const key = this.keyOf(environmentId, threadId, terminalId);
     const queued = this.pending.get(key);
-    if (!queued) return false;
-    clearTimeout(queued.timer);
-    this.pending.delete(key);
-    this.onWrite(queued.entry);
+    if (!queued || queued.timer !== null) return false;
+
+    if (this.postAttachDelayMs <= 0) {
+      this.pending.delete(key);
+      this.onWrite(queued.entry);
+      return true;
+    }
+
+    queued.timer = setTimeout(() => {
+      if (this.disposed) return;
+      const current = this.pending.get(key);
+      if (!current || current !== queued) return;
+      this.pending.delete(key);
+      this.onWrite(current.entry);
+    }, this.postAttachDelayMs);
     return true;
   }
 
@@ -59,7 +71,7 @@ export class PendingTerminalCommandQueue<E extends string = string, T extends st
     const key = this.keyOf(environmentId, threadId, terminalId);
     const queued = this.pending.get(key);
     if (!queued) return;
-    clearTimeout(queued.timer);
+    if (queued.timer) clearTimeout(queued.timer);
     this.pending.delete(key);
   }
 
@@ -67,7 +79,7 @@ export class PendingTerminalCommandQueue<E extends string = string, T extends st
     if (this.disposed) return;
     this.disposed = true;
     for (const { timer } of this.pending.values()) {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
     }
     this.pending.clear();
   }

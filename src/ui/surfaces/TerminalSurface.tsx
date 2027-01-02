@@ -139,7 +139,7 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
     if (res._tag !== "Success") return;
 
     if (curEnvId) {
-      initialCommandQueue.flush(curEnvId, curThreadId, curTerminalId);
+      initialCommandQueue.notifyAttached(curEnvId, curThreadId, curTerminalId);
     }
 
     const chunks = res.value.output.chunks;

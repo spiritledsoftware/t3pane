@@ -9,6 +9,7 @@ import {
   DETAILS_FLOAT_HEIGHT_ROWS,
   DETAILS_FLOAT_WIDTH_COLS,
   SurfaceManager,
+  buildRunAndStayShellArgv,
 } from "../src/daemon/surfaceManager.ts";
 import type { VirtualTtyConnection } from "../src/daemon/virtualTty.ts";
 import { NoneMuxProvider } from "../src/mux/providers/none.ts";
@@ -49,6 +50,7 @@ class FakeAsyncMuxProvider implements MuxProvider {
   readonly openedSplitArgvs: Array<ReadonlyArray<string>> = [];
   readonly openedShells: Array<{ readonly cwd: string; readonly options: SplitOptions }> = [];
   failNextFloat = false;
+  failAllSplits = false;
   private nextId = 1;
 
   constructor(options?: {
@@ -77,6 +79,9 @@ class FakeAsyncMuxProvider implements MuxProvider {
     await this.tick();
     this.openedSplitArgvs.push(argv);
     this.openedSplits.push(options);
+    if (this.failAllSplits) {
+      throw new Error("simulated split failure");
+    }
     const id = `pane-${this.nextId++}`;
     this.livePanes.set(id, { id, floating: false, shell: false });
     return id;
@@ -732,5 +737,42 @@ describe("SurfaceManager single-pane maximize and focus consistency", () => {
       title: "T3 Terminal",
     });
     expect(single.appState.singleRightSurface()).toBeNull();
+
+    // 5. Native-split fallback: if opening the fallback terminal surface fails (returns null),
+    // do NOT queue a stale terminalCommand
+    const failingNative = createNativeManager();
+    failingNative.mux.failAllSplits = true;
+    await failingNative.sm.openTerminal({
+      cwd: "/repo/app",
+      isLocalEnvironment: true,
+      title: "Script: build",
+      command: "bun run build",
+    });
+    expect(failingNative.appState.terminalCommand()).toBeNull();
+  });
+
+  test("buildRunAndStayShellArgv handles trailing semicolons, comments, and $SHELL paths with spaces", () => {
+    const withSemi = buildRunAndStayShellArgv("echo hi;", "/bin/sh");
+    expect(withSemi).toEqual(["/bin/sh", "-lc", "echo hi;\nexec '/bin/sh' -l"]);
+    expect(Bun.spawnSync(["/bin/sh", "-n", "-c", withSemi[2]!]).exitCode).toBe(0);
+
+    const withComment = buildRunAndStayShellArgv("echo hi # trailing comment", "/bin/sh");
+    expect(withComment).toEqual([
+      "/bin/sh",
+      "-lc",
+      "echo hi # trailing comment\nexec '/bin/sh' -l",
+    ]);
+    expect(Bun.spawnSync(["/bin/sh", "-n", "-c", withComment[2]!]).exitCode).toBe(0);
+
+    const withSpacesAndQuote = buildRunAndStayShellArgv(
+      "bun run dev",
+      "/Users/my user/it's/zsh",
+    );
+    expect(withSpacesAndQuote).toEqual([
+      "/Users/my user/it's/zsh",
+      "-lc",
+      "bun run dev\nexec '/Users/my user/it'\\''s/zsh' -l",
+    ]);
+    expect(Bun.spawnSync(["/bin/sh", "-n", "-c", withSpacesAndQuote[2]!]).exitCode).toBe(0);
   });
 });

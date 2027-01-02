@@ -17,6 +17,7 @@ import {
   execGitAsync,
   type SpawnedGitProcess,
 } from "../src/ui/diff/gitLocal.ts";
+import { displayWidth } from "../src/ui/paneLayout.ts";
 import { parsePreviewExternalUrl } from "../src/ui/surfaces/PreviewSurface.tsx";
 import { PendingTerminalCommandQueue } from "../src/ui/terminal/initialCommandQueue.ts";
 import { createVirtualTtyHarness } from "./helpers/liveTuiHarness.ts";
@@ -294,7 +295,10 @@ describe("PreviewSurface URL validation and thread media reset", () => {
       const lines = surface.getScreen().split("\n");
       const chipRowIdx = lines.findIndex((line) => line.includes("alpha-two.png"));
       expect(chipRowIdx).toBeGreaterThanOrEqual(0);
-      const chipCol = lines[chipRowIdx]!.indexOf("alpha-two.png") + 2;
+      const chipLine = lines[chipRowIdx]!;
+      const chipIdx = chipLine.indexOf("alpha-two.png");
+      expect(chipIdx).toBeGreaterThanOrEqual(0);
+      const chipCol = displayWidth(chipLine.slice(0, chipIdx)) + 2;
       const chipRow = chipRowIdx + 1;
       surface.sendKeys(`\x1b[<0;${chipCol};${chipRow}M\x1b[<0;${chipCol};${chipRow}m`);
       await surface.waitFor(() =>
@@ -321,9 +325,48 @@ describe("PreviewSurface URL validation and thread media reset", () => {
 });
 
 describe("PendingTerminalCommandQueue lifecycle and attach coordination", () => {
-  test("cancels pending timers on dispose so commands never fire post-unmount", async () => {
+  test("does not send early before PTY attach completes on a slow/remote server, then delivers once on attach Success", async () => {
     const writes: Array<{ environmentId: string; threadId: string; terminalId: string; data: string }> = [];
-    const queue = new PendingTerminalCommandQueue((entry) => writes.push(entry), 25);
+    const queue = new PendingTerminalCommandQueue((entry) => writes.push(entry));
+
+    queue.schedule({
+      environmentId: "env-remote",
+      threadId: "thread-a",
+      terminalId: "term-2",
+      data: "bun run dev\r",
+    });
+    expect(queue.pendingCount).toBe(1);
+
+    // Waiting well past 250ms while PTY attach is still in flight must NOT send prematurely
+    await Bun.sleep(300);
+    expect(writes).toEqual([]);
+    expect(queue.pendingCount).toBe(1);
+
+    // Attach completes for a different thread -> does NOT flush thread-a's command
+    expect(queue.notifyAttached("env-remote", "thread-b", "term-2")).toBe(false);
+    expect(writes).toHaveLength(0);
+
+    // Slow attach finally reaches Success for exact (env-remote, thread-a, term-2) -> delivers once
+    expect(queue.notifyAttached("env-remote", "thread-a", "term-2")).toBe(true);
+    expect(writes).toEqual([
+      {
+        environmentId: "env-remote",
+        threadId: "thread-a",
+        terminalId: "term-2",
+        data: "bun run dev\r",
+      },
+    ]);
+    expect(queue.pendingCount).toBe(0);
+
+    // Subsequent attach notifications do NOT double-deliver
+    expect(queue.notifyAttached("env-remote", "thread-a", "term-2")).toBe(false);
+    expect(writes).toHaveLength(1);
+    queue.dispose();
+  });
+
+  test("cancels pending entries and post-attach timers on dispose so commands never fire post-unmount", async () => {
+    const writes: Array<{ environmentId: string; threadId: string; terminalId: string; data: string }> = [];
+    const queue = new PendingTerminalCommandQueue((entry) => writes.push(entry), 30);
 
     queue.schedule({
       environmentId: "env-1",
@@ -331,58 +374,28 @@ describe("PendingTerminalCommandQueue lifecycle and attach coordination", () => 
       terminalId: "term-2",
       data: "bun test\r",
     });
+    expect(queue.notifyAttached("env-1", "thread-1", "term-2")).toBe(true);
     expect(queue.pendingCount).toBe(1);
 
+    // Unmount before post-attach settle timer fires -> clears timer and prevents write
     queue.dispose();
     expect(queue.pendingCount).toBe(0);
 
-    await Bun.sleep(50);
+    await Bun.sleep(60);
     expect(writes).toEqual([]);
 
-    // Post-dispose schedule/flush calls are ignored
+    // Post-dispose schedule/notifyAttached calls are ignored
     queue.schedule({
       environmentId: "env-1",
       threadId: "thread-1",
       terminalId: "term-3",
       data: "echo nope\r",
     });
-    expect(queue.flush("env-1", "thread-1", "term-3")).toBe(false);
+    expect(queue.notifyAttached("env-1", "thread-1", "term-3")).toBe(false);
     expect(writes).toEqual([]);
   });
 
-  test("delivers once when PTY attaches early (cancelling fallback timer) and preserves captured env/thread", async () => {
-    const writes: Array<{ environmentId: string; threadId: string; terminalId: string; data: string }> = [];
-    const queue = new PendingTerminalCommandQueue((entry) => writes.push(entry), 40);
-
-    queue.schedule({
-      environmentId: "env-a",
-      threadId: "thread-a",
-      terminalId: "term-2",
-      data: "bun run dev\r",
-    });
-
-    // Attach completes for a different thread -> does NOT flush thread-a's command
-    expect(queue.flush("env-a", "thread-b", "term-2")).toBe(false);
-    expect(writes).toHaveLength(0);
-
-    // Attach completes for exact (env-a, thread-a, term-2) -> delivers immediately and cancels timer
-    expect(queue.flush("env-a", "thread-a", "term-2")).toBe(true);
-    expect(writes).toEqual([
-      {
-        environmentId: "env-a",
-        threadId: "thread-a",
-        terminalId: "term-2",
-        data: "bun run dev\r",
-      },
-    ]);
-
-    // Waiting past fallback delay must NOT double-deliver
-    await Bun.sleep(60);
-    expect(writes).toHaveLength(1);
-    queue.dispose();
-  });
-
-  test("cancel drops queued command when tab closes before attach", async () => {
+  test("cancel drops queued command on attach failure or tab close", async () => {
     const writes: unknown[] = [];
     const queue = new PendingTerminalCommandQueue((entry) => writes.push(entry), 25);
 
@@ -394,6 +407,7 @@ describe("PendingTerminalCommandQueue lifecycle and attach coordination", () => 
     });
     queue.cancel("env-1", "thread-1", "term-2");
     expect(queue.pendingCount).toBe(0);
+    expect(queue.notifyAttached("env-1", "thread-1", "term-2")).toBe(false);
 
     await Bun.sleep(50);
     expect(writes).toEqual([]);

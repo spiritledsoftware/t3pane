@@ -269,13 +269,13 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
 
   const runGitLocal = async (args: string[], label: string) => {
     const dir = cwd();
+    const e = envId();
     if (!dir) return;
     try {
       const res = await execGitAsync(dir, args);
       if (res.exitCode === 0) {
         ui.appState.pushToast(label, "success");
         setRefreshTick((t) => t + 1);
-        const e = envId();
         if (e) {
           void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.vcs.refreshStatus, {
             environmentId: e,
