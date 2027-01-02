@@ -1,7 +1,4 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import {
   EnvironmentId,
   ProjectId,
@@ -23,6 +20,7 @@ import {
   resolveWorktreeBaseBranch,
 } from "../src/state/newThreadDefaults.ts";
 import { startLiveTuiSurface } from "./helpers/liveTuiHarness.ts";
+import { isolateTestEnvironment } from "./helpers/testEnvironment.ts";
 import {
   createStubRuntime,
   makeProjectShell,
@@ -34,24 +32,8 @@ import {
   makeThreadShell,
 } from "./helpers/mockRuntime.ts";
 
-const isolatedRoot = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-newthread-test-"));
-const prevXdgConfig = process.env.XDG_CONFIG_HOME;
-const prevXdgState = process.env.XDG_STATE_HOME;
-const prevT3Home = process.env.T3_HOME;
-
-process.env.XDG_CONFIG_HOME = path.join(isolatedRoot, "config");
-process.env.XDG_STATE_HOME = path.join(isolatedRoot, "state");
-process.env.T3_HOME = path.join(isolatedRoot, "t3home");
-
-afterAll(() => {
-  if (prevXdgConfig === undefined) delete process.env.XDG_CONFIG_HOME;
-  else process.env.XDG_CONFIG_HOME = prevXdgConfig;
-  if (prevXdgState === undefined) delete process.env.XDG_STATE_HOME;
-  else process.env.XDG_STATE_HOME = prevXdgState;
-  if (prevT3Home === undefined) delete process.env.T3_HOME;
-  else process.env.T3_HOME = prevT3Home;
-  fs.rmSync(isolatedRoot, { recursive: true, force: true });
-});
+const isolatedEnv = isolateTestEnvironment("t3pane-newthread-test-");
+afterAll(() => isolatedEnv.restore());
 
 const ENV1 = EnvironmentId.make("env-1");
 const PROJ1 = ProjectId.make("proj-1");
@@ -92,6 +74,25 @@ function makeConfig(
     providers,
     settings: settingsPatch,
   });
+}
+
+function makeBootstrapInput(
+  overrides: Partial<Parameters<typeof buildNewThreadStartTurnBootstrap>[0]> = {},
+): Parameters<typeof buildNewThreadStartTurnBootstrap>[0] {
+  return {
+    projectId: PROJ1,
+    projectCwd: "/repo",
+    title: "Fix bug",
+    modelSelection: { instanceId: CLAUDE, model: "claude-opus-4-6" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    workspaceMode: "worktree",
+    baseBranch: null,
+    explicitWorktreePath: null,
+    startFromOrigin: true,
+    createdAt: "2026-12-20T00:00:00.000Z",
+    ...overrides,
+  };
 }
 
 describe("newThreadDefaults pure helpers", () => {
@@ -378,19 +379,7 @@ describe("newThreadDefaults pure helpers", () => {
   });
 
   test("buildNewThreadStartTurnBootstrap sets prepareWorktree with non-empty baseBranch and runSetupScript for new worktrees", () => {
-    const bootstrap = buildNewThreadStartTurnBootstrap({
-      projectId: PROJ1,
-      projectCwd: "/repo",
-      title: "Fix bug",
-      modelSelection: { instanceId: CLAUDE, model: "claude-opus-4-6" },
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      workspaceMode: "worktree",
-      baseBranch: null,
-      explicitWorktreePath: null,
-      startFromOrigin: true,
-      createdAt: "2026-12-20T00:00:00.000Z",
-    });
+    const bootstrap = buildNewThreadStartTurnBootstrap(makeBootstrapInput());
 
     expect(bootstrap.createThread?.worktreePath).toBeNull();
     expect(bootstrap.createThread?.branch).toBe("HEAD");
@@ -404,36 +393,25 @@ describe("newThreadDefaults pure helpers", () => {
   });
 
   test("buildNewThreadStartTurnBootstrap clears stale worktreePath in local mode and omits prepareWorktree when reusing existing worktree", () => {
-    const localBootstrap = buildNewThreadStartTurnBootstrap({
-      projectId: PROJ1,
-      projectCwd: "/repo",
-      title: "Local run",
-      modelSelection: { instanceId: CLAUDE, model: "claude-opus-4-6" },
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      workspaceMode: "local",
-      baseBranch: "main",
-      explicitWorktreePath: "/repo/.worktrees/stale",
-      startFromOrigin: true,
-      createdAt: "2026-12-20T00:00:00.000Z",
-    });
+    const localBootstrap = buildNewThreadStartTurnBootstrap(
+      makeBootstrapInput({
+        title: "Local run",
+        workspaceMode: "local",
+        baseBranch: "main",
+        explicitWorktreePath: "/repo/.worktrees/stale",
+      }),
+    );
     expect(localBootstrap.createThread?.worktreePath).toBeNull();
     expect(localBootstrap.createThread?.branch).toBeNull();
     expect(localBootstrap.prepareWorktree).toBeUndefined();
 
-    const reuseBootstrap = buildNewThreadStartTurnBootstrap({
-      projectId: PROJ1,
-      projectCwd: "/repo",
-      title: "Reuse wt",
-      modelSelection: { instanceId: CLAUDE, model: "claude-opus-4-6" },
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      workspaceMode: "worktree",
-      baseBranch: "feat/existing",
-      explicitWorktreePath: "/repo/.worktrees/existing",
-      startFromOrigin: true,
-      createdAt: "2026-12-20T00:00:00.000Z",
-    });
+    const reuseBootstrap = buildNewThreadStartTurnBootstrap(
+      makeBootstrapInput({
+        title: "Reuse wt",
+        baseBranch: "feat/existing",
+        explicitWorktreePath: "/repo/.worktrees/existing",
+      }),
+    );
     expect(reuseBootstrap.createThread?.worktreePath).toBe("/repo/.worktrees/existing");
     expect(reuseBootstrap.createThread?.branch).toBe("feat/existing");
     expect(reuseBootstrap.prepareWorktree).toBeUndefined();

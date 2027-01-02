@@ -318,6 +318,29 @@ export function ConnectionsSurface(props: {
     }
   });
 
+  const TabSubheader = (p: {
+    readonly title: string;
+    readonly keyHint: string;
+    readonly actionLabel: string;
+    readonly onPress: () => void;
+  }) => (
+    <box
+      flexDirection={headerLayout().stackSubheaderActions ? "column" : "row"}
+      justifyContent="space-between"
+      gap={headerLayout().stackSubheaderActions ? 0 : 1}
+    >
+      <text fg={c().text} wrapMode="none">
+        <strong>{truncateToDisplayWidth(p.title, Math.max(16, paneWidth() - 4))}</strong>
+      </text>
+      <QuietAction
+        keyHint={p.keyHint}
+        label={p.actionLabel}
+        color={c().accent}
+        onPress={p.onPress}
+      />
+    </box>
+  );
+
   return (
     <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>
       <SurfaceHeader
@@ -402,26 +425,15 @@ export function ConnectionsSurface(props: {
         <box flexDirection="column" padding={1} gap={1}>
           {/* ENVIRONMENTS TAB */}
           <Show when={tab() === "environments"}>
-            <box
-              flexDirection={headerLayout().stackSubheaderActions ? "column" : "row"}
-              justifyContent="space-between"
-              gap={headerLayout().stackSubheaderActions ? 0 : 1}
-            >
-              <text fg={c().text} wrapMode="none">
-                <strong>
-                  {truncateToDisplayWidth("Connected Environments", Math.max(16, paneWidth() - 4))}
-                </strong>
-              </text>
-              <QuietAction
-                keyHint="a"
-                label="+ Pair Remote Server"
-                color={c().accent}
-                onPress={() => {
-                  setPairField("url");
-                  setPairFormMode("remote");
-                }}
-              />
-            </box>
+            <TabSubheader
+              title="Connected Environments"
+              keyHint="a"
+              actionLabel="+ Pair Remote Server"
+              onPress={() => {
+                setPairField("url");
+                setPairFormMode("remote");
+              }}
+            />
             <For each={envEntries()}>
               {(row, idx) => (
                 <EnvironmentRow
@@ -443,26 +455,15 @@ export function ConnectionsSurface(props: {
 
           {/* PEER LINKS TAB */}
           <Show when={tab() === "peers"}>
-            <box
-              flexDirection={headerLayout().stackSubheaderActions ? "column" : "row"}
-              justifyContent="space-between"
-              gap={headerLayout().stackSubheaderActions ? 0 : 1}
-            >
-              <text fg={c().text} wrapMode="none">
-                <strong>
-                  {truncateToDisplayWidth("Linked Peer Environments", Math.max(16, paneWidth() - 4))}
-                </strong>
-              </text>
-              <QuietAction
-                keyHint="l"
-                label="+ Link Peer"
-                color={c().accent}
-                onPress={() => {
-                  setPairField("url");
-                  setPairFormMode("peer");
-                }}
-              />
-            </box>
+            <TabSubheader
+              title="Linked Peer Environments"
+              keyHint="l"
+              actionLabel="+ Link Peer"
+              onPress={() => {
+                setPairField("url");
+                setPairFormMode("peer");
+              }}
+            />
             <Show
               when={peers().length > 0}
               fallback={
@@ -509,26 +510,12 @@ export function ConnectionsSurface(props: {
 
           {/* ACCESS & PAIRING TAB */}
           <Show when={tab() === "access"}>
-            <box
-              flexDirection={headerLayout().stackSubheaderActions ? "column" : "row"}
-              justifyContent="space-between"
-              gap={headerLayout().stackSubheaderActions ? 0 : 1}
-            >
-              <text fg={c().text} wrapMode="none">
-                <strong>
-                  {truncateToDisplayWidth(
-                    "Authorized Clients & Pairing Links",
-                    Math.max(16, paneWidth() - 4),
-                  )}
-                </strong>
-              </text>
-              <QuietAction
-                keyHint="g"
-                label="Generate Pairing Code"
-                color={c().accent}
-                onPress={() => void generatePairingCode()}
-              />
-            </box>
+            <TabSubheader
+              title="Authorized Clients & Pairing Links"
+              keyHint="g"
+              actionLabel="Generate Pairing Code"
+              onPress={() => void generatePairingCode()}
+            />
             <Show when={generatedPairing()}>
               {(cred) => (
                 <RailBlock

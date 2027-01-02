@@ -26,6 +26,7 @@ import {
 import { UNICODE_ICONS } from "../src/ui/theme/icons.ts";
 import {
   makeConnectionState,
+  makeSubagentChildOverrides,
   makeThreadShell as makeSharedThreadShell,
 } from "./helpers/mockRuntime.ts";
 
@@ -241,24 +242,16 @@ describe("resolveThreadStatusBadge", () => {
       pendingBackgroundTasks: [{ taskId: "sub-1", kind: "subagent", childThreadId: childId }],
       runningSubagentCount: 1,
     });
-    const childNeedsApproval = makeThreadShell({
-      id: childId,
-      creationSource: "mcp",
-      status: "running",
-      activeRunId: RunId.make("run-child"),
-      activityRunStatus: "running",
-      lineage: {
-        parentThreadId: parentId,
-        relationshipToParent: "subagent",
-        rootThreadId: parentId,
-      },
-      pendingRuntimeRequest: {
-        id: RuntimeRequestId.make("req-child"),
-        kind: "command",
-        blocking: true,
-        createdAt: DateTime.makeUnsafe(NOW_ISO),
-      },
-    });
+    const childNeedsApproval = makeThreadShell(
+      makeSubagentChildOverrides(parentId, childId, {
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("req-child"),
+          kind: "command",
+          blocking: true,
+          createdAt: DateTime.makeUnsafe(NOW_ISO),
+        },
+      }),
+    );
 
     const context = buildThreadStatusContext([
       { environmentId: ENV_LOCAL, thread: parent },

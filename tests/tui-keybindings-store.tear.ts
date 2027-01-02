@@ -1,8 +1,8 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import type { KeyEvent } from "@opentui/core";
 import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
+import { canonicalChordToKeyEvent } from "./helpers/keybindingVerification.ts";
+import { createTempDir, type TempDirHandle } from "./helpers/testEnvironment.ts";
 import {
   loadTuiKeybindingsFile,
   resetAllKeybindingOverrides,
@@ -18,24 +18,6 @@ import {
   stepKeySequence,
   type RawUserKeybindingRule,
 } from "../src/state/keybindings.ts";
-
-function canonicalChordToKeyEvent(canonical: string): KeyEvent {
-  if (canonical === "?") {
-    return { name: "/", shift: true, sequence: "?" } as unknown as KeyEvent;
-  }
-  const parts = canonical.split("+");
-  const keyName = parts[parts.length - 1] ?? "";
-  const mods = new Set(parts.slice(0, -1));
-  return {
-    name: keyName === "space" ? " " : keyName,
-    ctrl: mods.has("ctrl"),
-    super: mods.has("super"),
-    option: mods.has("alt"),
-    meta: mods.has("alt"),
-    shift: mods.has("shift"),
-    sequence: keyName.length === 1 && mods.size === 0 ? keyName : "",
-  } as unknown as KeyEvent;
-}
 
 function executeKeySequence(
   rawKey: string,
@@ -84,7 +66,7 @@ interface StoreReply {
 }
 
 interface StoreApp {
-  readonly tmpDir: string;
+  readonly tempDir: TempDirHandle;
   readonly filePath: string;
 }
 
@@ -95,10 +77,10 @@ interface StoreSnap {
 
 const storeHost = host<StoreApp, StoreAct, StoreReply, StoreSnap>({
   open() {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-tear-kbstore-"));
-    const filePath = path.join(tmpDir, "tui-keybindings.json");
+    const tempDir = createTempDir("t3pane-tear-kbstore-");
+    const filePath = path.join(tempDir.dir, "tui-keybindings.json");
     fs.writeFileSync(filePath, "// overrides\n[\n]\n", "utf8");
-    return { tmpDir, filePath };
+    return { tempDir, filePath };
   },
   act(app, a): StoreReply {
     switch (a.op) {
@@ -152,11 +134,31 @@ const storeHost = host<StoreApp, StoreAct, StoreReply, StoreSnap>({
     };
   },
   close(app) {
-    try {
-      fs.rmSync(app.tmpDir, { recursive: true, force: true });
-    } catch {}
+    app.tempDir.cleanup();
   },
 });
+
+function handleStoreReply(reply: StoreReply): void {
+  const r = reply;
+  assert(r.ok, "mutation-ok", `mutation ${r.op} failed`);
+  if (r.op === "upsert") {
+    assert(
+      r.resolvedKind === "command" && r.resolvedCommand === r.command,
+      "upsert-rule-takes-effect",
+      `after upserting "${r.key}" -> "${r.command}", stepping "${r.key}" resolved to ${r.resolvedKind} (${r.resolvedCommand})`,
+    );
+  } else if (r.op === "unbind") {
+    assert(
+      r.resolvedKind !== "command",
+      "unbind-suppresses-key-sequence",
+      `after unbinding "${r.key}", stepping "${r.key}" still executed "${r.resolvedCommand}"`,
+    );
+  }
+}
+
+function checkStoreSnap(w: { readonly snapshots: { readonly s: StoreSnap } }): void {
+  assert(w.snapshots.s.fileOk, "jsonc-remains-valid", "tui-keybindings.json became invalid JSONC");
+}
 
 export const tuiKeybindingsStoreTest = test<StoreAct, undefined, { s: typeof storeHost }>({
   id: "tui-keybindings-store-aliases",
@@ -176,24 +178,10 @@ export const tuiKeybindingsStoreTest = test<StoreAct, undefined, { s: typeof sto
     w.hosts.s.send(a);
   },
   reply(_w, _sent, reply) {
-    const r = reply as StoreReply;
-    assert(r.ok, "mutation-ok", `mutation ${r.op} failed`);
-    if (r.op === "upsert") {
-      assert(
-        r.resolvedKind === "command" && r.resolvedCommand === r.command,
-        "upsert-rule-takes-effect",
-        `after upserting "${r.key}" -> "${r.command}", stepping "${r.key}" resolved to ${r.resolvedKind} (${r.resolvedCommand})`,
-      );
-    } else if (r.op === "unbind") {
-      assert(
-        r.resolvedKind !== "command",
-        "unbind-suppresses-key-sequence",
-        `after unbinding "${r.key}", stepping "${r.key}" still executed "${r.resolvedCommand}"`,
-      );
-    }
+    handleStoreReply(reply as StoreReply);
   },
   check(w) {
-    assert(w.snapshots.s.fileOk, "jsonc-remains-valid", "tui-keybindings.json became invalid JSONC");
+    checkStoreSnap(w);
   },
 });
 
@@ -215,23 +203,9 @@ export const tuiKeybindingsOrderingTest = test<StoreAct, undefined, { s: typeof 
     w.hosts.s.send(a);
   },
   reply(_w, _sent, reply) {
-    const r = reply as StoreReply;
-    assert(r.ok, "mutation-ok", `mutation ${r.op} failed`);
-    if (r.op === "upsert") {
-      assert(
-        r.resolvedKind === "command" && r.resolvedCommand === r.command,
-        "upsert-rule-takes-effect",
-        `after upserting "${r.key}" -> "${r.command}", stepping "${r.key}" resolved to ${r.resolvedKind} (${r.resolvedCommand})`,
-      );
-    } else if (r.op === "unbind") {
-      assert(
-        r.resolvedKind !== "command",
-        "unbind-suppresses-key-sequence",
-        `after unbinding "${r.key}", stepping "${r.key}" still executed "${r.resolvedCommand}"`,
-      );
-    }
+    handleStoreReply(reply as StoreReply);
   },
   check(w) {
-    assert(w.snapshots.s.fileOk, "jsonc-remains-valid", "tui-keybindings.json became invalid JSONC");
+    checkStoreSnap(w);
   },
 });

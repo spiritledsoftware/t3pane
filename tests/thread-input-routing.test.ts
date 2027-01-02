@@ -1,8 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type {
-  PendingThreadRequests,
-  ThreadPendingUserInput,
-} from "@t3tools/client-runtime/state/thread-requests";
+import type { PendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import {
   EnvironmentId,
   MessageId,
@@ -26,6 +23,7 @@ import {
   summarizeWorkItem,
 } from "../src/ui/thread/timeline.ts";
 import { createVirtualTtyHarness } from "./helpers/liveTuiHarness.ts";
+import { makeUserInput } from "./helpers/userInputFixtures.ts";
 import {
   createStubRuntime,
   makeProjectShell,
@@ -34,32 +32,6 @@ import {
   makeThreadProjection,
   makeThreadShell,
 } from "./helpers/mockRuntime.ts";
-
-function makeUserInput(
-  overrides: Omit<Partial<ThreadPendingUserInput>, "requestId"> & {
-    requestId?: string;
-  } = {},
-): ThreadPendingUserInput {
-  return {
-    createdAt: "2026-12-21T12:00:00.000Z",
-    responseCapability: "live",
-    dismissible: true,
-    questions: [
-      {
-        id: "q1",
-        header: "Strategy",
-        question: "Which approach should we use?",
-        options: [
-          { label: "Fast", description: "Fast", value: "fast" },
-          { label: "Thorough", description: "Extra validation checks", value: "thorough" },
-        ],
-        multiSelect: false,
-      },
-    ],
-    ...overrides,
-    requestId: RuntimeRequestId.make(overrides.requestId ?? "req-1"),
-  };
-}
 
 describe("routeAskQuestionKey", () => {
   const multiReq = makeUserInput({

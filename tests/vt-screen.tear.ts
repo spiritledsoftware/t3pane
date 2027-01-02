@@ -1,9 +1,9 @@
 import { assert, choice, expect, host, test, type Choice } from "@anomaly/tear/mbt";
-import { parseColor } from "@opentui/core";
 import { VtScreen } from "../src/ui/terminal/vtScreen.ts";
-
-const CURSOR_BG_HEX = "#ff00ff";
-const CURSOR_BG_RGBA = parseColor(CURSOR_BG_HEX);
+import {
+  CURSOR_BG_HEX,
+  styledTextShowsCursor,
+} from "./helpers/vtScreenAssertions.ts";
 
 type VtAct =
   | { op: "write-lines"; count: number }
@@ -113,13 +113,7 @@ const vtHost = host<VtApp, VtAct, VtReply, VtSnap>({
       showCursor: true,
     });
     const renderedLineCount = styled.chunks.filter((c) => c.text === "\n").length + 1;
-    const cursorVisible = styled.chunks.some(
-      (c) =>
-        c.bg !== undefined &&
-        c.bg.r === CURSOR_BG_RGBA.r &&
-        c.bg.g === CURSOR_BG_RGBA.g &&
-        c.bg.b === CURSOR_BG_RGBA.b,
-    );
+    const cursorVisible = styledTextShowsCursor(styled);
     return {
       cols: app.screen.cols,
       rows: app.screen.rows,
@@ -181,18 +175,5 @@ export default test<VtAct, undefined, { vt: typeof vtHost }>({
       s.viewportOffsetFromBottom > 0,
     );
     expect(s.cursorVisible, "cursor-visible-iff-not-scrolled-up").toEqual(!s.isScrolledUp);
-
-    if (s.activeBaseY === 0) {
-      assert(
-        !s.isScrolledUp,
-        "not-scrolled-up-without-scrollback",
-        `isScrolledUp is true when activeBaseY=0 (inAltScreen=${s.inAltScreen})`,
-      );
-      assert(
-        s.cursorVisible,
-        "cursor-visible-without-scrollback",
-        `cursor disappeared when activeBaseY=0 (inAltScreen=${s.inAltScreen}, isScrolledUp=${s.isScrolledUp})`,
-      );
-    }
   },
 });

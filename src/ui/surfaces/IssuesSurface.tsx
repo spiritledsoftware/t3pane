@@ -2,7 +2,7 @@ import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { IssueInvolvement, IssueListState } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { clampSelectionIndex } from "../../state/secondarySurfaces.ts";
 import { runCheckedAtomCommand } from "../../state/threadExecution.ts";
@@ -18,6 +18,7 @@ import { MarkdownView } from "../components/MarkdownView.tsx";
 import { AutoScrollBox, KeyHintsBar, QuietAction, SurfaceHeader, TabStrip, TextInput, ToastStack } from "../components/Primitives.tsx";
 import { computeIssueDetailHeaderLayout, computeTwoColumnLayout } from "../paneLayout.ts";
 import { usePaneWidth } from "../paneWidth.tsx";
+import { useSurfaceReferenceHint } from "./surfaceHelpers.ts";
 
 export function IssuesSurface(props: { readonly focused?: boolean; readonly standalone?: boolean }) {
   const ui = useT3Ui();
@@ -87,20 +88,11 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
     ),
   );
 
-  createEffect(() => {
+  useSurfaceReferenceHint(ui, "issues", isFocused, () => {
     const iss = selectedIssue();
-    if (isFocused() && iss?.url) {
-      ui.appState.setSurfaceReferenceHint("issues", {
-        surface: "issues",
-        url: iss.url,
-        citeText: `${iss.key}: ${iss.title} (${iss.url})`,
-      });
-    } else {
-      ui.appState.setSurfaceReferenceHint("issues", null);
-    }
-  });
-  onCleanup(() => {
-    ui.appState.setSurfaceReferenceHint("issues", null);
+    return iss?.url
+      ? { surface: "issues", url: iss.url, citeText: `${iss.key}: ${iss.title} (${iss.url})` }
+      : null;
   });
 
   const detailRes = useDynamicAtom(
@@ -231,6 +223,44 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
     }
   });
 
+  function FilterControl<T extends string>(p: {
+    readonly prefix: string;
+    readonly items: ReadonlyArray<{ readonly id: T; readonly label: string }>;
+    readonly active: T;
+    readonly onSelect: (value: T) => void;
+    readonly onCycle: () => void;
+    readonly showTabs: boolean;
+    readonly compactTabs: boolean;
+  }) {
+    return (
+      <Show
+        when={p.showTabs}
+        fallback={
+          <box flexDirection="row" gap={0} flexShrink={0} onMouseDown={p.onCycle}>
+            <text fg={c().accent} flexShrink={0} wrapMode="none">
+              {p.prefix}
+            </text>
+            <text fg={c().accent} flexShrink={0} wrapMode="none">
+              <strong>{p.active}</strong>
+            </text>
+          </box>
+        }
+      >
+        <box flexDirection="row" gap={1} flexShrink={0}>
+          <text fg={c().accent} flexShrink={0} wrapMode="none" onMouseDown={p.onCycle}>
+            {p.prefix}
+          </text>
+          <TabStrip
+            compact={p.compactTabs}
+            items={p.items}
+            active={p.active}
+            onSelect={p.onSelect}
+          />
+        </box>
+      </Show>
+    );
+  }
+
   return (
     <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>
       <SurfaceHeader
@@ -243,83 +273,34 @@ export function IssuesSurface(props: { readonly focused?: boolean; readonly stan
         active={isFocused()}
         right={
           <box flexDirection="row" gap={paneWidth() < 86 ? 1 : 2} flexShrink={0}>
-            <Show
-              when={paneWidth() >= 56}
-              fallback={
-                <box
-                  flexDirection="row"
-                  gap={0}
-                  flexShrink={0}
-                  onMouseDown={() => setIssueState((st) => cycleIssueStateFilter(st))}
-                >
-                  <text fg={c().accent} flexShrink={0} wrapMode="none">f:</text>
-                  <text fg={c().accent} flexShrink={0} wrapMode="none">
-                    <strong>{issueState()}</strong>
-                  </text>
-                </box>
-              }
-            >
-              <box flexDirection="row" gap={1} flexShrink={0}>
-                <text
-                  fg={c().accent}
-                  flexShrink={0}
-                  wrapMode="none"
-                  onMouseDown={() => setIssueState((st) => cycleIssueStateFilter(st))}
-                >
-                  f:
-                </text>
-                <TabStrip
-                  compact={paneWidth() < 86}
-                  items={[
-                    { id: "open" as const, label: "open" },
-                    { id: "closed" as const, label: "closed" },
-                    { id: "all" as const, label: "all" },
-                  ]}
-                  active={issueState()}
-                  onSelect={(st) => setIssueState(st)}
-                />
-              </box>
-            </Show>
-            <Show
-              when={paneWidth() >= 76}
-              fallback={
-                <Show when={paneWidth() >= 32}>
-                  <text fg={c().border} flexShrink={0} wrapMode="none">│</text>
-                  <box
-                    flexDirection="row"
-                    gap={0}
-                    flexShrink={0}
-                    onMouseDown={() => setInvolvement((inv) => cycleIssueInvolvementFilter(inv))}
-                  >
-                    <text fg={c().accent} flexShrink={0} wrapMode="none">w:</text>
-                    <text fg={c().accent} flexShrink={0} wrapMode="none">
-                      <strong>{involvement()}</strong>
-                    </text>
-                  </box>
-                </Show>
-              }
-            >
+            <FilterControl
+              prefix="f:"
+              items={[
+                { id: "open" as const, label: "open" },
+                { id: "closed" as const, label: "closed" },
+                { id: "all" as const, label: "all" },
+              ]}
+              active={issueState()}
+              onSelect={(st) => setIssueState(st)}
+              onCycle={() => setIssueState((st) => cycleIssueStateFilter(st))}
+              showTabs={paneWidth() >= 56}
+              compactTabs={paneWidth() < 86}
+            />
+            <Show when={paneWidth() >= 32}>
               <text fg={c().border} flexShrink={0} wrapMode="none">│</text>
-              <box flexDirection="row" gap={1} flexShrink={0}>
-                <text
-                  fg={c().accent}
-                  flexShrink={0}
-                  wrapMode="none"
-                  onMouseDown={() => setInvolvement((inv) => cycleIssueInvolvementFilter(inv))}
-                >
-                  w:
-                </text>
-                <TabStrip
-                  compact={paneWidth() < 90}
-                  items={[
-                    { id: "all" as const, label: "all" },
-                    { id: "assigned" as const, label: "assigned" },
-                    { id: "authored" as const, label: "authored" },
-                  ]}
-                  active={involvement()}
-                  onSelect={(inv) => setInvolvement(inv)}
-                />
-              </box>
+              <FilterControl
+                prefix="w:"
+                items={[
+                  { id: "all" as const, label: "all" },
+                  { id: "assigned" as const, label: "assigned" },
+                  { id: "authored" as const, label: "authored" },
+                ]}
+                active={involvement()}
+                onSelect={(inv) => setInvolvement(inv)}
+                onCycle={() => setInvolvement((inv) => cycleIssueInvolvementFilter(inv))}
+                showTabs={paneWidth() >= 76}
+                compactTabs={paneWidth() < 90}
+              />
             </Show>
           </box>
         }

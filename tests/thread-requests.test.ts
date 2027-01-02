@@ -1,8 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type {
-  ThreadPendingApproval,
-  ThreadPendingUserInput,
-} from "@t3tools/client-runtime/state/thread-requests";
+import type { ThreadPendingApproval } from "@t3tools/client-runtime/state/thread-requests";
 import {
   RuntimeRequestId,
   SecretRequestError,
@@ -30,6 +27,7 @@ import {
   type ToastLevel,
 } from "../src/state/threadRequests.ts";
 import { isLocalUiSlashCommand } from "../src/ui/context.tsx";
+import { makeUserInput } from "./helpers/userInputFixtures.ts";
 
 function makeApproval(
   overrides: Omit<Partial<ThreadPendingApproval>, "requestId"> & {
@@ -40,32 +38,6 @@ function makeApproval(
   return {
     requestKind: "command",
     responseCapability: "live",
-    ...overrides,
-    requestId: RuntimeRequestId.make(overrides.requestId),
-  };
-}
-
-function makeUserInput(
-  overrides: Omit<Partial<ThreadPendingUserInput>, "requestId"> & {
-    requestId: string;
-    createdAt: string;
-  },
-): ThreadPendingUserInput {
-  return {
-    questions: [
-      {
-        id: "q1",
-        header: "Framework",
-        question: "Which framework should we use?",
-        options: [
-          { label: "SolidJS", description: "Fine-grained reactivity", value: "solid" },
-          { label: "React", description: "Virtual DOM", value: "react" },
-        ],
-        multiSelect: false,
-      },
-    ],
-    responseCapability: "live",
-    dismissible: true,
     ...overrides,
     requestId: RuntimeRequestId.make(overrides.requestId),
   };

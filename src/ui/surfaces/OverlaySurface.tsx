@@ -69,7 +69,7 @@ import {
   sliceFilePreview,
   truncatePathKeepLeaf,
 } from "../overlays/telescopePreview.ts";
-import { listAvailableThemes, resolveTuiTheme } from "../theme/palette.ts";
+import { listAvailableThemes, mapCustomEnvironmentThemes, resolveTuiTheme } from "../theme/palette.ts";
 
 type PickerPreview =
   | { readonly kind: "thread"; readonly scoped: ScopedThread }
@@ -1243,15 +1243,7 @@ export function OverlaySurface(props: { readonly standalone?: boolean }) {
     }
 
     if (m.kind === "theme-picker") {
-      const custom: ThemeDefinition[] = (ui.activeServerConfig()?.environmentThemes ?? [])
-        .filter((et) => et.colors !== undefined)
-        .map((et) => ({
-          id: et.id,
-          label: et.name,
-          appearance: et.appearance,
-          colors: et.colors as ThemeDefinition["colors"],
-          variants: et.variants as ThemeDefinition["variants"],
-        }));
+      const custom = mapCustomEnvironmentThemes(ui.activeServerConfig()?.environmentThemes);
       const iconPrefix = `${ui.icons().palette} `;
       return fuzzyFilterRank(
         listAvailableThemes(custom),

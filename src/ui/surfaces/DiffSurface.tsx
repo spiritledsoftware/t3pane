@@ -11,11 +11,11 @@ import { truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import {
   AutoScrollBox,
   DiffStatPips,
+  InlinePromptBar,
   KeyHintsBar,
   QuietAction,
   SurfaceHeader,
   TabStrip,
-  TextInput,
   ToastStack,
 } from "../components/Primitives.tsx";
 import { createLocalGitDiffController, execGitAsync } from "../diff/gitLocal.ts";
@@ -23,6 +23,7 @@ import { parseUnifiedPatch } from "../diff/patchParser.ts";
 import { computeDiffPaneLayout, computeWorktreeDrawerLayout } from "../paneLayout.ts";
 import { usePaneWidth } from "../paneWidth.tsx";
 import { formatSplitPath, inferDiffFileStatus } from "../visuals.ts";
+import { useSurfaceReferenceHint, useVcsStatusForCwd } from "./surfaceHelpers.ts";
 
 interface WorktreeItem {
   readonly path: string;
@@ -103,19 +104,7 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
     () => ui.activeProject()?.project.workspaceRoot ?? cwd(),
   );
 
-  const vcsStatusRes = useDynamicAtom(
-    ui.runtime.registry,
-    () => {
-      const e = envId();
-      const dir = cwd();
-      if (!e || !dir) return null;
-      return ui.runtime.atoms.vcs.status({
-        environmentId: e,
-        input: { cwd: dir, omitWorkingTreeFiles: false },
-      });
-    },
-    AsyncResult.initial(),
-  );
+  const vcsStatusRes = useVcsStatusForCwd(ui, envId, cwd);
 
   const checkpoints = useDynamicAtom(
     ui.runtime.registry,
@@ -214,20 +203,9 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
     return f.lines.filter((l) => l.kind === "hunk").length;
   });
 
-  createEffect(() => {
+  useSurfaceReferenceHint(ui, "diff", isFocused, () => {
     const f = activeFile();
-    if (isFocused() && f?.path) {
-      ui.appState.setSurfaceReferenceHint("diff", {
-        surface: "diff",
-        filePath: f.path,
-        citeText: f.path,
-      });
-    } else {
-      ui.appState.setSurfaceReferenceHint("diff", null);
-    }
-  });
-  onCleanup(() => {
-    ui.appState.setSurfaceReferenceHint("diff", null);
+    return f?.path ? { surface: "diff", filePath: f.path, citeText: f.path } : null;
   });
 
   createEffect(() => {
@@ -674,26 +652,12 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
 
       {/* New Branch / Worktree Prompt */}
       <Show when={newBranchOpen() !== "none"}>
-        <box
-          flexDirection="row"
-          gap={1}
-          flexShrink={0}
-          paddingLeft={1}
-          paddingRight={1}
-          backgroundColor={c().surfaceOverlay}
-        >
-          <text fg={c().accent} flexShrink={0}>
-            {newBranchOpen() === "worktree" ? "New Worktree Branch:" : "New Branch:"}
-          </text>
-          <TextInput
-            focused={true}
-            value={newBranchName()}
-            onInput={(v) => setNewBranchName(v)}
-            placeholder="feat/my-feature (Enter to create, Esc to cancel)"
-            width="100%"
-            backgroundColor={c().surface}
-          />
-        </box>
+        <InlinePromptBar
+          label={newBranchOpen() === "worktree" ? "New Worktree Branch:" : "New Branch:"}
+          value={newBranchName()}
+          onInput={(v) => setNewBranchName(v)}
+          placeholder="feat/my-feature (Enter to create, Esc to cancel)"
+        />
       </Show>
 
       {/* Worktree & Branch Manager Drawer */}
@@ -783,50 +747,22 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
 
       {/* Inline Commit Prompt */}
       <Show when={commitOpen()}>
-        <box
-          flexDirection="row"
-          gap={1}
-          flexShrink={0}
-          paddingLeft={1}
-          paddingRight={1}
-          backgroundColor={c().surfaceOverlay}
-        >
-          <text fg={c().accent} flexShrink={0}>
-            Commit message:
-          </text>
-          <TextInput
-            focused={true}
-            value={commitMessage()}
-            onInput={(v) => setCommitMessage(v)}
-            placeholder="feat: … (Enter to commit, Esc to cancel)"
-            width="100%"
-            backgroundColor={c().surface}
-          />
-        </box>
+        <InlinePromptBar
+          label="Commit message:"
+          value={commitMessage()}
+          onInput={(v) => setCommitMessage(v)}
+          placeholder="feat: … (Enter to commit, Esc to cancel)"
+        />
       </Show>
 
       {/* Inline Review Comment Prompt */}
       <Show when={commentOpen()}>
-        <box
-          flexDirection="row"
-          gap={1}
-          flexShrink={0}
-          paddingLeft={1}
-          paddingRight={1}
-          backgroundColor={c().surfaceOverlay}
-        >
-          <text fg={c().accent} flexShrink={0}>
-            {`Comment on ${activeFile()?.path ?? ""}:`}
-          </text>
-          <TextInput
-            focused={true}
-            value={commentText()}
-            onInput={(v) => setCommentText(v)}
-            placeholder="Add review feedback to composer… (Enter to attach)"
-            width="100%"
-            backgroundColor={c().surface}
-          />
-        </box>
+        <InlinePromptBar
+          label={`Comment on ${activeFile()?.path ?? ""}:`}
+          value={commentText()}
+          onInput={(v) => setCommentText(v)}
+          placeholder="Add review feedback to composer… (Enter to attach)"
+        />
       </Show>
 
       {/* Main Split: File Tree (diffnav / lazygit style) + Syntax-Highlighted Diff Viewer */}

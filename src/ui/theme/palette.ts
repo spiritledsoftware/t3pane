@@ -17,6 +17,31 @@ import {
 } from "@t3tools/shared/themePalettes";
 import { formatHex, parse } from "culori";
 
+export interface CustomEnvironmentTheme {
+  readonly id: string;
+  readonly name: string;
+  readonly appearance: ThemeAppearance;
+  readonly colors?: Readonly<Record<string, string>>;
+  readonly variants?: {
+    readonly light?: Readonly<Record<string, string>>;
+    readonly dark?: Readonly<Record<string, string>>;
+  };
+}
+
+export function mapCustomEnvironmentThemes(
+  environmentThemes: ReadonlyArray<CustomEnvironmentTheme> | null | undefined,
+): ThemeDefinition[] {
+  return (environmentThemes ?? [])
+    .filter((et) => et.colors !== undefined)
+    .map((et) => ({
+      id: et.id,
+      label: et.name,
+      appearance: et.appearance,
+      colors: et.colors as ThemeDefinition["colors"],
+      variants: et.variants as ThemeDefinition["variants"],
+    }));
+}
+
 export interface ResolveThemeOptions {
   readonly transparentBackground?: boolean;
   readonly ansiColors?: boolean;
@@ -251,41 +276,24 @@ export function buildSyntaxStyleForRenderer(
   theme: ResolvedTuiTheme,
 ): SyntaxStyle {
   const isDark = theme.appearance === "dark";
-  const kwColor: ColorInput = theme.ansiColors
-    ? RGBA.fromIndex(isDark ? 13 : 5)
-    : isDark
-      ? "#c084fc"
-      : "#7c3aed";
-  const strColor: ColorInput = theme.ansiColors
-    ? RGBA.fromIndex(isDark ? 10 : 2)
-    : isDark
-      ? "#86efac"
-      : "#15803d";
-  const numColor: ColorInput = theme.ansiColors
-    ? RGBA.fromIndex(isDark ? 11 : 3)
-    : isDark
-      ? "#fbbf24"
-      : "#b45309";
-  const fnColor: ColorInput = theme.ansiColors
-    ? RGBA.fromIndex(isDark ? 12 : 4)
-    : isDark
-      ? "#60a5fa"
-      : "#1d4ed8";
-  const typeColor: ColorInput = theme.ansiColors
-    ? RGBA.fromIndex(isDark ? 14 : 6)
-    : isDark
-      ? "#2dd4bf"
-      : "#0f766e";
-  const propColor: ColorInput = theme.ansiColors
-    ? RGBA.fromIndex(isDark ? 12 : 4)
-    : isDark
-      ? "#93c5fd"
-      : "#1e40af";
-  const rawColor: ColorInput = theme.ansiColors
-    ? RGBA.fromIndex(isDark ? 13 : 5)
-    : isDark
-      ? "#f472b6"
-      : "#be185d";
+  const pickColor = (
+    ansiDark: number,
+    ansiLight: number,
+    hexDark: string,
+    hexLight: string,
+  ): ColorInput =>
+    theme.ansiColors
+      ? RGBA.fromIndex(isDark ? ansiDark : ansiLight)
+      : isDark
+        ? hexDark
+        : hexLight;
+  const kwColor = pickColor(13, 5, "#c084fc", "#7c3aed");
+  const strColor = pickColor(10, 2, "#86efac", "#15803d");
+  const numColor = pickColor(11, 3, "#fbbf24", "#b45309");
+  const fnColor = pickColor(12, 4, "#60a5fa", "#1d4ed8");
+  const typeColor = pickColor(14, 6, "#2dd4bf", "#0f766e");
+  const propColor = pickColor(12, 4, "#93c5fd", "#1e40af");
+  const rawColor = pickColor(13, 5, "#f472b6", "#be185d");
 
   const styles: Record<string, StyleDefinitionInput> = {
     default: { fg: theme.colors.text },

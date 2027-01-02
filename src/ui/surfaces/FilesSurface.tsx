@@ -1,8 +1,9 @@
 import { pathToFiletype, type ScrollBoxRenderable } from "@opentui/core";
 import { useKeyboard } from "@opentui/solid";
 import { AsyncResult } from "effect/reactivity";
-import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
+import { useSurfaceReferenceHint } from "./surfaceHelpers.ts";
 import { clampSelectionIndex } from "../../state/secondarySurfaces.ts";
 import {
   deriveFileRowVisualState,
@@ -105,20 +106,9 @@ export function FilesSurface(props: { readonly focused?: boolean; readonly stand
     }
   });
 
-  createEffect(() => {
+  useSurfaceReferenceHint(ui, "files", isFocused, () => {
     const rel = activeFilePath();
-    if (isFocused() && rel) {
-      ui.appState.setSurfaceReferenceHint("files", {
-        surface: "files",
-        filePath: rel,
-        citeText: rel,
-      });
-    } else {
-      ui.appState.setSurfaceReferenceHint("files", null);
-    }
-  });
-  onCleanup(() => {
-    ui.appState.setSurfaceReferenceHint("files", null);
+    return rel ? { surface: "files", filePath: rel, citeText: rel } : null;
   });
 
   const fileContentRes = useDynamicAtom(

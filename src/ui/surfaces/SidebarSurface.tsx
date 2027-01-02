@@ -43,6 +43,7 @@ import {
   shouldShowSidebarStatusLabel,
 } from "../../state/threadStatus.ts";
 import { filterListedThreads, resolveListedAncestorRef } from "../../state/threadVisibility.ts";
+import type { TuiCommandId } from "../../state/keybindings.ts";
 
 type SidebarRow =
   | { readonly kind: "header"; readonly id: string; readonly label: string; readonly count: number; readonly expanded: boolean; readonly toggle: () => void }
@@ -1267,20 +1268,20 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
       {/* Bottom Utility Navigation Rail (collapses automatically on short compact panes) */}
       <Show when={!shortPane()}>
         {(() => {
-          const utilityItems = (): ReadonlyArray<SidebarUtilityBarItem> => {
+          const utilityItems = (): ReadonlyArray<
+            SidebarUtilityBarItem & { readonly command: TuiCommandId }
+          > => {
             const ic = ui.icons();
             return [
-              { icon: ic.settings, label: "Set" },
-              { icon: ic.pullRequest, label: "PRs" },
-              { icon: ic.issue, label: "Iss" },
-              { icon: ic.usage, label: "Use" },
-              { icon: ic.workflow, label: "Wf" },
+              { icon: ic.settings, label: "Set", command: "settings.open" },
+              { icon: ic.pullRequest, label: "PRs", command: "pullRequests.open" },
+              { icon: ic.issue, label: "Iss", command: "issues.open" },
+              { icon: ic.usage, label: "Use", command: "usage.open" },
+              { icon: ic.workflow, label: "Wf", command: "workflows.open" },
             ];
           };
           const barMode = () =>
             resolveSidebarUtilityBarMode(width(), Boolean(props.standalone), utilityItems());
-          const labelFor = (index: number) =>
-            formatSidebarUtilityBarItem(utilityItems()[index]!, barMode());
           return (
             <box
               flexDirection="row"
@@ -1295,41 +1296,17 @@ export function SidebarSurface(props: { readonly focused?: boolean; readonly sta
               border={ui.compactChrome() ? [] : ["top"]}
               borderColor={c().sidebarBorder}
             >
-              <text
-                fg={c().sidebarMutedForeground}
-                wrapMode="none"
-                onMouseDown={() => void ui.dispatchCommand("settings.open")}
-              >
-                {labelFor(0)}
-              </text>
-              <text
-                fg={c().sidebarMutedForeground}
-                wrapMode="none"
-                onMouseDown={() => void ui.dispatchCommand("pullRequests.open")}
-              >
-                {labelFor(1)}
-              </text>
-              <text
-                fg={c().sidebarMutedForeground}
-                wrapMode="none"
-                onMouseDown={() => void ui.dispatchCommand("issues.open")}
-              >
-                {labelFor(2)}
-              </text>
-              <text
-                fg={c().sidebarMutedForeground}
-                wrapMode="none"
-                onMouseDown={() => void ui.dispatchCommand("usage.open")}
-              >
-                {labelFor(3)}
-              </text>
-              <text
-                fg={c().sidebarMutedForeground}
-                wrapMode="none"
-                onMouseDown={() => void ui.dispatchCommand("workflows.open")}
-              >
-                {labelFor(4)}
-              </text>
+              <For each={utilityItems()}>
+                {(item) => (
+                  <text
+                    fg={c().sidebarMutedForeground}
+                    wrapMode="none"
+                    onMouseDown={() => void ui.dispatchCommand(item.command)}
+                  >
+                    {formatSidebarUtilityBarItem(item, barMode())}
+                  </text>
+                )}
+              </For>
             </box>
           );
         })()}

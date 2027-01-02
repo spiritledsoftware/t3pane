@@ -2,7 +2,21 @@ import { describe, expect, test } from "bun:test";
 import {
   lineToPullRequestReviewPosition,
   parseUnifiedPatch,
+  type ParsedPatchFile,
+  type ParsedPatchLine,
 } from "../src/ui/diff/patchParser.ts";
+
+function contentLines(file: ParsedPatchFile): ParsedPatchLine[] {
+  return file.lines.filter(
+    (l) => l.kind === "added" || l.kind === "deleted" || l.kind === "context",
+  );
+}
+
+function expectReviewableLines(lines: ReadonlyArray<ParsedPatchLine>): void {
+  for (const line of lines) {
+    expect(lineToPullRequestReviewPosition(line)).not.toBeNull();
+  }
+}
 
 const SAMPLE_PATCH = `diff --git a/src/foo.ts b/src/foo.ts
 index 1111111..2222222 100644
@@ -32,9 +46,7 @@ describe("unified patch parser for PR inline review comments", () => {
     expect(first.insertions).toBe(2);
     expect(first.deletions).toBe(1);
 
-    const commentable = first.lines.filter(
-      (l) => l.kind === "added" || l.kind === "deleted" || l.kind === "context",
-    );
+    const commentable = contentLines(first);
     expect(commentable).toEqual([
       { kind: "context", oldLine: 10, newLine: 10, text: " const a = 1;" },
       { kind: "deleted", oldLine: 11, newLine: null, text: "-const b = 2;" },
@@ -92,17 +104,13 @@ describe("unified patch parser for PR inline review comments", () => {
       expect(line.text.includes("\r")).toBe(false);
     }
 
-    const commentable = file.lines.filter(
-      (l) => l.kind === "added" || l.kind === "deleted" || l.kind === "context",
-    );
+    const commentable = contentLines(file);
     expect(commentable).toEqual([
       { kind: "context", oldLine: 1, newLine: 1, text: " const a = 1;" },
       { kind: "deleted", oldLine: 2, newLine: null, text: "-const b = 2;" },
       { kind: "added", oldLine: null, newLine: 2, text: "+const b = 3;" },
     ]);
-    for (const line of commentable) {
-      expect(lineToPullRequestReviewPosition(line)).not.toBeNull();
-    }
+    expectReviewableLines(commentable);
   });
 
   test("ignores commit preambles before the first diff --git header", () => {
@@ -253,13 +261,9 @@ describe("unified patch parser for PR inline review comments", () => {
     expect(added.path).toBe("src/added.ts");
     expect(added.insertions).toBe(2);
     expect(added.deletions).toBe(0);
-    const addedContent = added.lines.filter(
-      (l) => l.kind === "added" || l.kind === "deleted" || l.kind === "context",
-    );
+    const addedContent = contentLines(added);
     expect(addedContent).toHaveLength(2);
-    for (const line of addedContent) {
-      expect(lineToPullRequestReviewPosition(line)).not.toBeNull();
-    }
+    expectReviewableLines(addedContent);
 
     const deleted = files[1]!;
     expect(deleted.oldPath).toBe("src/deleted.ts");
@@ -269,13 +273,9 @@ describe("unified patch parser for PR inline review comments", () => {
     expect(deleted.lines.some((l) => l.kind === "meta" && l.text === "\\ No newline at end of file")).toBe(
       true,
     );
-    const deletedContent = deleted.lines.filter(
-      (l) => l.kind === "added" || l.kind === "deleted" || l.kind === "context",
-    );
+    const deletedContent = contentLines(deleted);
     expect(deletedContent).toHaveLength(2);
-    for (const line of deletedContent) {
-      expect(lineToPullRequestReviewPosition(line)).not.toBeNull();
-    }
+    expectReviewableLines(deletedContent);
   });
 
   test("preserves empty context lines inside hunks and resolves copy from/to with ' b/' and BOM escapes", () => {
@@ -303,9 +303,7 @@ describe("unified patch parser for PR inline review comments", () => {
     expect(files).toHaveLength(3);
 
     const emptyCtx = files[0]!;
-    const content = emptyCtx.lines.filter(
-      (l) => l.kind === "added" || l.kind === "deleted" || l.kind === "context",
-    );
+    const content = contentLines(emptyCtx);
     expect(content).toEqual([
       { kind: "context", oldLine: 1, newLine: 1, text: " const a = 1;" },
       { kind: "context", oldLine: 2, newLine: 2, text: " " },
@@ -313,9 +311,7 @@ describe("unified patch parser for PR inline review comments", () => {
       { kind: "deleted", oldLine: 4, newLine: null, text: "-const b = 2;" },
       { kind: "added", oldLine: null, newLine: 4, text: "+const b = 3;" },
     ]);
-    for (const line of content) {
-      expect(lineToPullRequestReviewPosition(line)).not.toBeNull();
-    }
+    expectReviewableLines(content);
 
     expect(files[1]!.oldPath).toBe("dir b/source.ts");
     expect(files[1]!.path).toBe("dir b/copied.ts");

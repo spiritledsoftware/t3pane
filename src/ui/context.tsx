@@ -30,7 +30,6 @@ import {
   type ScopedThreadRef,
   type ServerConfig,
 } from "@t3tools/contracts";
-import type { ThemeDefinition } from "@t3tools/shared/themePalettes";
 import * as DateTime from "effect/DateTime";
 import { AsyncResult } from "effect/reactivity";
 import {
@@ -53,7 +52,7 @@ import {
   buildOscTitle,
 } from "../runtime/osc.ts";
 import { useAtom, useDynamicAtom } from "../runtime/solidBridge.ts";
-import { composerScopeKeyForTarget, type SurfaceKind } from "../state/appState.ts";
+import { composerScopeKeyForTarget, type OverlayMode, type SurfaceKind } from "../state/appState.ts";
 import {
   extractScriptCommandId,
   getCommandMetadata,
@@ -134,6 +133,7 @@ import { resolveToggleReadAction } from "../state/threadVisits.ts";
 import { isSelectedFileStaleForCwd } from "../state/workspaceSurfaces.ts";
 import {
   buildSyntaxStyleForRenderer,
+  mapCustomEnvironmentThemes,
   resolveTuiTheme,
   type ResolvedTuiTheme,
 } from "./theme/palette.ts";
@@ -195,6 +195,28 @@ export function formatDuration(ms: number): string {
 }
 
 export { isLocalSlashCommand as isLocalUiSlashCommand } from "../state/threadRequests.ts";
+
+const LOCAL_SLASH_OVERLAY_COMMANDS: ReadonlyMap<string, OverlayMode> = new Map([
+  ["/model", { kind: "model-picker" }],
+  ["/project", { kind: "project-picker" }],
+  ["/projects", { kind: "project-picker" }],
+  ["/theme", { kind: "theme-picker" }],
+]);
+
+const LOCAL_SLASH_SURFACE_COMMANDS: ReadonlyMap<string, SurfaceKind> = new Map([
+  ["/diff", "diff"],
+  ["/files", "files"],
+  ["/pr", "pull-requests"],
+  ["/prs", "pull-requests"],
+  ["/issues", "issues"],
+  ["/usage", "usage"],
+  ["/workflows", "workflows"],
+  ["/settings", "settings"],
+  ["/connections", "connections"],
+  ["/scheduled", "scheduled-tasks"],
+  ["/schedule", "scheduled-tasks"],
+  ["/preview", "preview"],
+]);
 
 export function truncateText(text: string, max: number): string {
   if (max <= 1) return text.slice(0, Math.max(0, max));
@@ -738,18 +760,17 @@ export const T3UiProvider: ParentComponent<{
     return allProjects()[0] ?? null;
   });
 
+  const activeWorkspaceCwd = createMemo(
+    () =>
+      activeThreadShell()?.thread.worktreePath ??
+      activeProject()?.project.workspaceRoot ??
+      null,
+  );
+
   const theme = createMemo<ResolvedTuiTheme>(() => {
     const prefs = appState.preferences();
     const tui = appState.tuiSettings();
-    const custom: ThemeDefinition[] = (activeServerConfig()?.environmentThemes ?? [])
-      .filter((et) => et.colors !== undefined)
-      .map((et) => ({
-        id: et.id,
-        label: et.name,
-        appearance: et.appearance,
-        colors: et.colors as ThemeDefinition["colors"],
-        variants: et.variants as ThemeDefinition["variants"],
-      }));
+    const custom = mapCustomEnvironmentThemes(activeServerConfig()?.environmentThemes);
     return resolveTuiTheme(prefs.themeId, prefs.appearance, custom, {
       transparentBackground: tui.transparentBackground,
       ansiColors: tui.ansiColors,
@@ -816,10 +837,7 @@ export const T3UiProvider: ParentComponent<{
   };
 
   const openFileInEditor = async (filePath: string, line?: number) => {
-    const cwd =
-      activeThreadShell()?.thread.worktreePath ??
-      activeProject()?.project.workspaceRoot ??
-      process.cwd();
+    const cwd = activeWorkspaceCwd() ?? process.cwd();
     const resolvedPath = filePath.startsWith("/") ? filePath : `${cwd}/${filePath}`;
     await surfaceManager.openInTerminalEditor({
       surfaceId: props.surface.id,
@@ -833,10 +851,7 @@ export const T3UiProvider: ParentComponent<{
     initialText: string,
     onSync: (nextText: string) => void,
   ) => {
-    const cwd =
-      activeThreadShell()?.thread.worktreePath ??
-      activeProject()?.project.workspaceRoot ??
-      process.cwd();
+    const cwd = activeWorkspaceCwd() ?? process.cwd();
     await surfaceManager.editDraftInEditor({
       surfaceId: props.surface.id,
       initialText,
@@ -1382,56 +1397,14 @@ export const T3UiProvider: ParentComponent<{
       await surfaceManager.detachAll();
       return true;
     }
-    if (trimmed === "/model") {
-      await surfaceManager.openOverlay({ kind: "model-picker" });
+    const localOverlay = LOCAL_SLASH_OVERLAY_COMMANDS.get(trimmed);
+    if (localOverlay) {
+      await surfaceManager.openOverlay(localOverlay);
       return true;
     }
-    if (trimmed === "/project" || trimmed === "/projects") {
-      await surfaceManager.openOverlay({ kind: "project-picker" });
-      return true;
-    }
-    if (trimmed === "/theme") {
-      await surfaceManager.openOverlay({ kind: "theme-picker" });
-      return true;
-    }
-    if (trimmed === "/diff") {
-      await surfaceManager.openSurface("diff");
-      return true;
-    }
-    if (trimmed === "/files") {
-      await surfaceManager.openSurface("files");
-      return true;
-    }
-    if (trimmed === "/pr" || trimmed === "/prs") {
-      await surfaceManager.openSurface("pull-requests");
-      return true;
-    }
-    if (trimmed === "/issues") {
-      await surfaceManager.openSurface("issues");
-      return true;
-    }
-    if (trimmed === "/usage") {
-      await surfaceManager.openSurface("usage");
-      return true;
-    }
-    if (trimmed === "/workflows") {
-      await surfaceManager.openSurface("workflows");
-      return true;
-    }
-    if (trimmed === "/settings") {
-      await surfaceManager.openSurface("settings");
-      return true;
-    }
-    if (trimmed === "/connections") {
-      await surfaceManager.openSurface("connections");
-      return true;
-    }
-    if (trimmed === "/scheduled" || trimmed === "/schedule") {
-      await surfaceManager.openSurface("scheduled-tasks");
-      return true;
-    }
-    if (trimmed === "/preview") {
-      await surfaceManager.openSurface("preview");
+    const localSurface = LOCAL_SLASH_SURFACE_COMMANDS.get(trimmed);
+    if (localSurface) {
+      await surfaceManager.openSurface(localSurface);
       return true;
     }
     if (trimmed === "/clear") {
@@ -1741,12 +1714,6 @@ export const T3UiProvider: ParentComponent<{
   );
 
   // Clear stale file selection when active workspace cwd changes, even while FilesSurface is unmounted
-  const activeWorkspaceCwd = createMemo(
-    () =>
-      activeThreadShell()?.thread.worktreePath ??
-      activeProject()?.project.workspaceRoot ??
-      null,
-  );
   createEffect(
     on(
       activeWorkspaceCwd,
@@ -1954,6 +1921,14 @@ export const T3UiProvider: ParentComponent<{
     setReasoningEffort(next);
   };
 
+  const toggleOverlay = async (mode: OverlayMode): Promise<void> => {
+    if (appState.overlay().kind === mode.kind) {
+      await surfaceManager.closeOverlay();
+    } else {
+      await surfaceManager.openOverlay(mode);
+    }
+  };
+
   const dispatchCommand = async (
     command: TuiCommandId,
     options?: { readonly targetThread?: ScopedThreadRef | null },
@@ -1972,8 +1947,7 @@ export const T3UiProvider: ParentComponent<{
         appState.pushToast(`Project script "${scriptId}" is not configured in the active project`, "warning");
         return;
       }
-      const cwd =
-        activeThreadShell()?.thread.worktreePath ?? proj.project.workspaceRoot ?? process.cwd();
+      const cwd = activeWorkspaceCwd() ?? process.cwd();
       const isLocal = runtime.discovered?.source === "local-runtime";
       await surfaceManager.openTerminal({
         cwd,
@@ -2015,11 +1989,7 @@ export const T3UiProvider: ParentComponent<{
 
     switch (command) {
       case "commandPalette.toggle":
-        if (appState.overlay().kind === "command-palette") {
-          await surfaceManager.closeOverlay();
-        } else {
-          await surfaceManager.openOverlay({ kind: "command-palette" });
-        }
+        await toggleOverlay({ kind: "command-palette" });
         return;
       case "filePicker.toggle":
         await surfaceManager.openOverlay({ kind: "file-picker" });
@@ -2028,11 +1998,7 @@ export const T3UiProvider: ParentComponent<{
         await surfaceManager.openOverlay({ kind: "content-search" });
         return;
       case "projectPicker.toggle":
-        if (appState.overlay().kind === "project-picker") {
-          await surfaceManager.closeOverlay();
-        } else {
-          await surfaceManager.openOverlay({ kind: "project-picker" });
-        }
+        await toggleOverlay({ kind: "project-picker" });
         return;
       case "threadSwitcher.toggle":
         await surfaceManager.openOverlay({ kind: "thread-switcher" });
@@ -2118,10 +2084,7 @@ export const T3UiProvider: ParentComponent<{
       }
       case "editor.openFavorite": {
         const refHint = activeFocusedReferenceHint();
-        const target =
-          refHint?.filePath ??
-          activeThreadShell()?.thread.worktreePath ??
-          activeProject()?.project.workspaceRoot;
+        const target = refHint?.filePath ?? activeWorkspaceCwd();
         if (!target) {
           appState.pushToast("No workspace or file available to open in $EDITOR", "warning");
           return;
@@ -2136,10 +2099,7 @@ export const T3UiProvider: ParentComponent<{
         await surfaceManager.openSurface("files");
         return;
       case "terminal.toggle": {
-        const cwd =
-          activeThreadShell()?.thread.worktreePath ??
-          activeProject()?.project.workspaceRoot ??
-          process.cwd();
+        const cwd = activeWorkspaceCwd() ?? process.cwd();
         const isLocal = runtime.discovered?.source === "local-runtime";
         await surfaceManager.openTerminal({
           cwd,
@@ -2150,10 +2110,7 @@ export const T3UiProvider: ParentComponent<{
       }
       case "terminal.split":
       case "terminal.splitVertical": {
-        const cwd =
-          activeThreadShell()?.thread.worktreePath ??
-          activeProject()?.project.workspaceRoot ??
-          process.cwd();
+        const cwd = activeWorkspaceCwd() ?? process.cwd();
         const isLocal = runtime.discovered?.source === "local-runtime";
         const openedNative = await surfaceManager.openNativeShellSplit({
           cwd,
@@ -2264,11 +2221,7 @@ export const T3UiProvider: ParentComponent<{
         appState.setThreadFindQuery((q) => (q === null ? "" : null));
         return;
       case "modelPicker.toggle":
-        if (appState.overlay().kind === "model-picker") {
-          await surfaceManager.closeOverlay();
-        } else {
-          await surfaceManager.openOverlay({ kind: "model-picker" });
-        }
+        await toggleOverlay({ kind: "model-picker" });
         return;
       case "modelPicker.previousProvider":
         if (appState.overlay().kind === "model-picker") {

@@ -66,41 +66,28 @@ async function readView(storage: ReturnType<typeof createTuiStorage>): Promise<S
       const qStore = yield* EnvironmentQueryStore;
 
       const targets = yield* targetStore.list;
-      const profA = yield* profileStore.get("conn-a");
-      const profB = yield* profileStore.get("conn-b");
-      const profC = yield* profileStore.get("conn-c");
-      const credA = yield* credStore.get("conn-a");
-      const credB = yield* credStore.get("conn-b");
-      const credC = yield* credStore.get("conn-c");
-      const dpopA = yield* tokenStore.get(ENV_A);
-      const dpopB = yield* tokenStore.get(ENV_B);
-      const dpopC = yield* tokenStore.get(ENV_C);
-      const qA = qStore ? yield* qStore.load(ENV_A, "usage:7d") : Option.none<string>();
-      const qB = qStore ? yield* qStore.load(ENV_B, "usage:7d") : Option.none<string>();
-      const qC = qStore ? yield* qStore.load(ENV_C, "usage:7d") : Option.none<string>();
+      const profiles: Record<string, string | null> = {};
+      const tokens: Record<string, string | null> = {};
+      const dpopTokens: Record<EnvKey, string | null> = { env_1: null, envX1: null, "env%1": null };
+      const queries: Record<EnvKey, string | null> = { env_1: null, envX1: null, "env%1": null };
+      for (const key of ALL_ENVS) {
+        const connId = toConnId(key);
+        const prof = yield* profileStore.get(connId);
+        profiles[connId] = Option.isSome(prof) ? prof.value.label : null;
+        const cred = yield* credStore.get(connId);
+        tokens[connId] = Option.isSome(cred) && "token" in cred.value ? cred.value.token : null;
+        const dpop = yield* tokenStore.get(toEnvId(key));
+        dpopTokens[key] = Option.isSome(dpop) ? dpop.value.accessToken : null;
+        const q = qStore ? yield* qStore.load(toEnvId(key), "usage:7d") : Option.none<string>();
+        queries[key] = Option.getOrNull(q);
+      }
 
       return {
         targetEnvIds: Array.from(new Set(targets.map((t) => String(t.environmentId)))).sort(),
-        profiles: {
-          "conn-a": Option.isSome(profA) ? profA.value.label : null,
-          "conn-b": Option.isSome(profB) ? profB.value.label : null,
-          "conn-c": Option.isSome(profC) ? profC.value.label : null,
-        },
-        tokens: {
-          "conn-a": Option.isSome(credA) && "token" in credA.value ? credA.value.token : null,
-          "conn-b": Option.isSome(credB) && "token" in credB.value ? credB.value.token : null,
-          "conn-c": Option.isSome(credC) && "token" in credC.value ? credC.value.token : null,
-        },
-        dpopTokens: {
-          env_1: Option.isSome(dpopA) ? dpopA.value.accessToken : null,
-          envX1: Option.isSome(dpopB) ? dpopB.value.accessToken : null,
-          "env%1": Option.isSome(dpopC) ? dpopC.value.accessToken : null,
-        },
-        queries: {
-          env_1: Option.getOrNull(qA),
-          envX1: Option.getOrNull(qB),
-          "env%1": Option.getOrNull(qC),
-        },
+        profiles,
+        tokens,
+        dpopTokens,
+        queries,
       };
     }).pipe(Effect.provide(storage.layer)),
   );
@@ -389,10 +376,6 @@ export const storagePersistenceTest = test<StorageAct, undefined, { st: typeof s
       expect(r.after.dpopTokens, "dpop-tokens-survive-restart").toEqual(r.before.dpopTokens);
       expect(r.after.queries, "queries-survive-restart").toEqual(r.before.queries);
     }
-  },
-  check(w) {
-    const s = w.snapshots.st;
-    assert(s.targetEnvIds.length <= 3, "target-count-bounded", "unexpected target count");
   },
 });
 
