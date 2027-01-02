@@ -10,6 +10,7 @@ import {
   encodeJsonFrame,
   type ControlReply,
 } from "../src/attach/protocol.ts";
+import { tryReattachExistingDaemon } from "../src/daemon/launch.ts";
 import { createSocketRenderer } from "../src/daemon/virtualTty.ts";
 import { startLiveDaemonHarness, waitFor } from "./helpers/liveTuiHarness.ts";
 
@@ -285,5 +286,91 @@ describe("daemon Unix-socket server & multi-surface attach", () => {
       releaseRenderer();
       await h.cleanup();
     }
+  });
+});
+
+describe("tryReattachExistingDaemon error separation", () => {
+  test("returns null when ping fails or reports not ok so caller may spawn a new daemon", async () => {
+    let attachCalled = false;
+    const onPingThrow = await tryReattachExistingDaemon({
+      socketPath: "/tmp/dead.sock",
+      cwd: "/tmp",
+      sendControl: async () => {
+        throw new Error("ECONNREFUSED");
+      },
+      attach: async () => {
+        attachCalled = true;
+        return 0;
+      },
+    });
+    expect(onPingThrow).toBeNull();
+    expect(attachCalled).toBe(false);
+
+    const onPingFalse = await tryReattachExistingDaemon({
+      socketPath: "/tmp/unhealthy.sock",
+      cwd: "/tmp",
+      sendControl: async () => ({ ok: false, error: "not ready" }),
+      attach: async () => {
+        attachCalled = true;
+        return 0;
+      },
+    });
+    expect(onPingFalse).toBeNull();
+    expect(attachCalled).toBe(false);
+  });
+
+  test("propagates reattach errors after successful ping instead of falling through to spawn a duplicate daemon", async () => {
+    let attachCalled = false;
+    await expect(
+      tryReattachExistingDaemon({
+        socketPath: "/tmp/live.sock",
+        originPaneId: "pane-1",
+        cwd: "/repo",
+        sendControl: async (_sock, req) => {
+          if (req.action === "ping") return { ok: true };
+          throw new Error("reattach timeout");
+        },
+        attach: async () => {
+          attachCalled = true;
+          return 0;
+        },
+      }),
+    ).rejects.toThrow("reattach timeout");
+    expect(attachCalled).toBe(false);
+
+    await expect(
+      tryReattachExistingDaemon({
+        socketPath: "/tmp/live.sock",
+        cwd: "/repo",
+        sendControl: async (_sock, req) => {
+          if (req.action === "ping") return { ok: true };
+          return { ok: false, error: "mux busy" };
+        },
+        attach: async () => {
+          attachCalled = true;
+          return 0;
+        },
+      }),
+    ).rejects.toThrow("mux busy");
+    expect(attachCalled).toBe(false);
+  });
+
+  test("attaches and returns exit code when both ping and reattach succeed", async () => {
+    const actions: string[] = [];
+    const code = await tryReattachExistingDaemon({
+      socketPath: "/tmp/live.sock",
+      originPaneId: "pane-1",
+      cwd: "/repo",
+      sendControl: async (_sock, req) => {
+        actions.push(req.action);
+        return { ok: true };
+      },
+      attach: async (opts) => {
+        expect(opts).toEqual({ socketPath: "/tmp/live.sock", surfaceId: "main-thread" });
+        return 42;
+      },
+    });
+    expect(actions).toEqual(["ping", "reattach"]);
+    expect(code).toBe(42);
   });
 });

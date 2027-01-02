@@ -1,5 +1,9 @@
-import type { ThreadPendingUserInput } from "@t3tools/client-runtime/state/thread-requests";
-import { canRespondToUserInput } from "../../state/threadRequests.ts";
+import type {
+  ThreadPendingApproval,
+  ThreadPendingUserInput,
+} from "@t3tools/client-runtime/state/thread-requests";
+import type { ProviderApprovalDecision } from "@t3tools/contracts";
+import { canRespondToUserInput, isApprovalLive } from "../../state/threadRequests.ts";
 
 export interface ThreadInputKey {
   readonly name: string;
@@ -70,6 +74,30 @@ export function routeFindInThreadKey(
     return { kind: "close" };
   }
   return { kind: "passthrough_to_input" };
+}
+
+export function routePendingApprovalKey(input: {
+  readonly approval: Pick<ThreadPendingApproval, "responseCapability"> | null;
+  readonly composerActive: boolean;
+  readonly composerEmpty: boolean;
+  readonly key: ThreadInputKey;
+}): ProviderApprovalDecision | null {
+  const { approval, composerActive, composerEmpty, key } = input;
+  if (!approval || !isApprovalLive(approval)) return null;
+  if (composerActive && !composerEmpty) return null;
+  if (key.ctrl || key.option || key.meta || key.super) return null;
+  switch (key.name) {
+    case "y":
+      return "accept";
+    case "a":
+      return "acceptForSession";
+    case "n":
+      return "decline";
+    case "c":
+      return "cancel";
+    default:
+      return null;
+  }
 }
 
 export type AskQuestionKeyAction =

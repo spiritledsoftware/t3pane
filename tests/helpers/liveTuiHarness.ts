@@ -590,6 +590,7 @@ export async function createVirtualTtyHarness(
 
   const mounted = new Set<MountedVirtualSurface>();
   let runtime: T3ClientRuntime | null = options.runtime ?? null;
+  let ownedAppState: AppState | null = null;
   let cleanedUp = false;
 
   const cleanup = async () => {
@@ -599,6 +600,8 @@ export async function createVirtualTtyHarness(
       await item.destroy().catch(() => {});
     }
     mounted.clear();
+    ownedAppState?.dispose();
+    ownedAppState = null;
     if (runtime) {
       await runtime.dispose().catch(() => {});
     }
@@ -619,14 +622,14 @@ export async function createVirtualTtyHarness(
       options.tuiSettings === undefined;
     const appState =
       options.appState ??
-      createAppState(
+      (ownedAppState = createAppState(
         useDiskTuiSettings
           ? undefined
           : {
               persistTuiSettings: false,
               initialTuiSettings: options.tuiSettings,
             },
-      );
+      ));
     options.configureAppState?.(appState);
     const mux = options.mux ?? new NoneMuxProvider();
     const surfaceManager = new SurfaceManager({

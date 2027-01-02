@@ -156,8 +156,8 @@ export class RexMuxProvider implements MuxProvider {
 
   private readonly serverArg: readonly string[];
   private readonly exec: typeof execCommand;
-  private cachedSessionId: string | null = process.env.REX_SESSION || null;
-  private cachedOriginBlock: string | null = process.env.REX_BLOCK || null;
+  private cachedSessionId: string | null;
+  private cachedOriginBlock: string | null;
 
   constructor(options?: {
     readonly server?: string;
@@ -165,11 +165,11 @@ export class RexMuxProvider implements MuxProvider {
     readonly block?: string;
     readonly exec?: typeof execCommand;
   }) {
-    const srv = options?.server ?? process.env.REX_SERVER;
+    const srv = options ? options.server : process.env.REX_SERVER;
     this.serverArg = srv ? ["-S", srv] : [];
     this.exec = options?.exec ?? execCommand;
-    if (options?.session) this.cachedSessionId = options.session;
-    if (options?.block) this.cachedOriginBlock = options.block;
+    this.cachedSessionId = (options ? options.session : process.env.REX_SESSION) || null;
+    this.cachedOriginBlock = (options ? options.block : process.env.REX_BLOCK) || null;
   }
 
   private async runRex(args: readonly string[], timeoutMs = 5000): Promise<string> {

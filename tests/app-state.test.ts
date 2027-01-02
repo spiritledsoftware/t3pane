@@ -181,4 +181,50 @@ describe("appState navigation history with drafts", () => {
       dispose();
     }
   });
+
+  test("gates watchTuiKeybindings on persistTuiSettings=false and disposes retained watchers cleanly", () => {
+    const freshRoot = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-appstate-watch-"));
+    const savedT3Home = process.env.T3_HOME;
+    const savedXdgConfig = process.env.XDG_CONFIG_HOME;
+    process.env.T3_HOME = path.join(freshRoot, "t3home");
+    process.env.XDG_CONFIG_HOME = path.join(freshRoot, "config");
+
+    try {
+      const userdataDir = path.join(process.env.T3_HOME, "userdata");
+      expect(fs.existsSync(userdataDir)).toBe(false);
+
+      // When persistTuiSettings is false, watchTuiKeybindings must NOT run (so userdataDir is not created)
+      const isolated = createAppState({ persistTuiSettings: false });
+      try {
+        expect(fs.existsSync(userdataDir)).toBe(false);
+        expect(typeof isolated.dispose).toBe("function");
+      } finally {
+        isolated.dispose();
+        // Calling dispose twice is idempotent
+        isolated.dispose();
+      }
+
+      // When persistTuiSettings is true, watchers attach and dispose() tears them down cleanly;
+      // malformed tui-settings.json on disk is not overwritten by updateTuiSettings.
+      fs.mkdirSync(userdataDir, { recursive: true });
+      const settingsPath = path.join(userdataDir, "tui-settings.json");
+      const broken = '{"nerdFontIcons": true';
+      fs.writeFileSync(settingsPath, broken, "utf8");
+
+      const persisted = createAppState({ persistTuiSettings: true });
+      try {
+        persisted.updateTuiSettings({ ansiColors: true });
+        expect(fs.readFileSync(settingsPath, "utf8")).toBe(broken);
+        expect(persisted.toasts().some((t) => t.level === "error")).toBe(true);
+      } finally {
+        persisted.dispose();
+      }
+    } finally {
+      if (savedT3Home === undefined) delete process.env.T3_HOME;
+      else process.env.T3_HOME = savedT3Home;
+      if (savedXdgConfig === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = savedXdgConfig;
+      fs.rmSync(freshRoot, { recursive: true, force: true });
+    }
+  });
 });

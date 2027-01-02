@@ -16,9 +16,13 @@ import {
 import * as DateTime from "effect/DateTime";
 import { Atom } from "effect/reactivity";
 import { UNICODE_ICONS } from "../src/ui/theme/icons.ts";
-import { routeAskQuestionKey } from "../src/ui/thread/threadInputRouting.ts";
+import {
+  routeAskQuestionKey,
+  routePendingApprovalKey,
+} from "../src/ui/thread/threadInputRouting.ts";
 import {
   isAskQuestionToolName,
+  relativizePathWithinRoot,
   summarizeWorkItem,
 } from "../src/ui/thread/timeline.ts";
 import { createVirtualTtyHarness } from "./helpers/liveTuiHarness.ts";
@@ -579,5 +583,85 @@ describe("ThreadSurface Find-in-Thread and ask_question keyboard integration", (
     } finally {
       await h.cleanup();
     }
+  });
+});
+
+describe("routePendingApprovalKey & relativizePathWithinRoot", () => {
+  test("routePendingApprovalKey handles bare y/a/n/c and rejects meta/super/ctrl/option modified Chords", () => {
+    const live = { responseCapability: "live" as const };
+    expect(
+      routePendingApprovalKey({
+        approval: live,
+        composerActive: false,
+        composerEmpty: true,
+        key: { name: "y" },
+      }),
+    ).toBe("accept");
+    expect(
+      routePendingApprovalKey({
+        approval: live,
+        composerActive: true,
+        composerEmpty: true,
+        key: { name: "a" },
+      }),
+    ).toBe("acceptForSession");
+    expect(
+      routePendingApprovalKey({
+        approval: live,
+        composerActive: false,
+        composerEmpty: false,
+        key: { name: "n" },
+      }),
+    ).toBe("decline");
+    expect(
+      routePendingApprovalKey({
+        approval: live,
+        composerActive: false,
+        composerEmpty: true,
+        key: { name: "c" },
+      }),
+    ).toBe("cancel");
+
+    // Modified chords (Cmd+C, Cmd+A, Cmd+N, Cmd+Y, Meta+*, Ctrl+*, Option+*) must NEVER trigger approval
+    for (const name of ["y", "a", "n", "c"]) {
+      for (const mods of [
+        { meta: true },
+        { super: true },
+        { ctrl: true },
+        { option: true },
+      ]) {
+        expect(
+          routePendingApprovalKey({
+            approval: live,
+            composerActive: false,
+            composerEmpty: true,
+            key: { name, ...mods },
+          }),
+        ).toBeNull();
+      }
+    }
+
+    // Non-empty active composer blocks bare single-key chords
+    expect(
+      routePendingApprovalKey({
+        approval: live,
+        composerActive: true,
+        composerEmpty: false,
+        key: { name: "y" },
+      }),
+    ).toBeNull();
+  });
+
+  test("relativizePathWithinRoot enforces path-separator boundaries and handles sibling-prefix paths", () => {
+    expect(relativizePathWithinRoot("/repo/src/app.ts", "/repo")).toBe("src/app.ts");
+    expect(relativizePathWithinRoot("/repo/src/app.ts", "/repo/")).toBe("src/app.ts");
+    expect(relativizePathWithinRoot("/repo/..hidden", "/repo")).toBe("..hidden");
+    // Sibling directory sharing the same string prefix must NOT produce ../repo-other/file.ts
+    expect(relativizePathWithinRoot("/repo-other/src/app.ts", "/repo")).toBe(
+      "/repo-other/src/app.ts",
+    );
+    expect(relativizePathWithinRoot("/other/file.ts", "/repo")).toBe("/other/file.ts");
+    expect(relativizePathWithinRoot("src/relative.ts", "/repo")).toBe("src/relative.ts");
+    expect(relativizePathWithinRoot("/repo/src/app.ts", null)).toBe("/repo/src/app.ts");
   });
 });

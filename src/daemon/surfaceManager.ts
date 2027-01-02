@@ -60,6 +60,20 @@ export interface SurfaceManagerContext {
   readonly surfaceManager: SurfaceManager;
 }
 
+export function posixSingleQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+export function buildRunAndStayShellArgv(
+  command: string,
+  shell = process.env.SHELL || "/bin/sh",
+): readonly string[] {
+  // Separate command from `exec` with a newline so commands ending in `;` or trailing `#`
+  // comments stay syntactically valid and never comment out the interactive shell handoff.
+  const runAndStay = `${command}\nexec ${posixSingleQuote(shell)} -l`;
+  return [shell, "-lc", runAndStay];
+}
+
 export class SurfaceManager {
   private readonly surfaces = new Map<string, SurfaceRecord>();
   private readonly shellPaneIds = new Set<string>();
@@ -704,6 +718,7 @@ export class SurfaceManager {
     readonly cwd: string;
     readonly isLocalEnvironment: boolean;
     readonly title?: string;
+    readonly command?: string;
   }): Promise<void> {
     return this.enqueueLifecycle(() => this.openTerminalUnlocked(options));
   }
@@ -712,8 +727,35 @@ export class SurfaceManager {
     readonly cwd: string;
     readonly isLocalEnvironment: boolean;
     readonly title?: string;
+    readonly command?: string;
   }): Promise<void> {
     if (this.isQuit) return;
+    const command = options.command?.trim();
+    if (command) {
+      if (this.isNativeSplitMode && options.isLocalEnvironment) {
+        const openedNative = await this.openNativeShellSplitUnlocked({
+          cwd: options.cwd,
+          isLocalEnvironment: true,
+          direction: "down",
+          ratio: 0.32,
+          title: options.title ?? "Script",
+          command,
+        });
+        if (openedNative) return;
+        this.appState.pushToast("Native shell failed, using T3 PTY", "warning");
+      }
+      const opened = await this.openSurfaceUnlocked("terminal", {
+        direction: "down",
+        ratio: 0.35,
+        title: options.title ?? "T3 Terminal",
+        noToggle: true,
+      });
+      if (!this.isNativeSplitMode || opened !== null) {
+        this.appState.emitTerminalCommand("new", { commandText: `${command}\r` });
+      }
+      return;
+    }
+
     if (this.isNativeSplitMode && options.isLocalEnvironment && this.mux.capabilities.nativeShell) {
       try {
         const anchor = this.surfaces.get("main-thread")?.paneId ?? this.originPaneId ?? undefined;
@@ -760,10 +802,9 @@ export class SurfaceManager {
     if (!this.isNativeSplitMode || !options.isLocalEnvironment) return false;
     const anchor = this.surfaces.get("main-thread")?.paneId ?? this.originPaneId ?? undefined;
     if (options.command) {
-      const shell = process.env.SHELL || "/bin/sh";
-      const runAndStay = `${options.command}; exec ${shell} -l`;
+      const argv = buildRunAndStayShellArgv(options.command);
       try {
-        const paneId = await this.mux.openSplit([shell, "-lc", runAndStay], {
+        const paneId = await this.mux.openSplit(argv, {
           direction: options.direction,
           originPaneId: anchor,
           ratio: options.ratio ?? 0.35,

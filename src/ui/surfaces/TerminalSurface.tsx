@@ -1,13 +1,14 @@
 import { StyledText, type TextRenderable } from "@opentui/core";
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import { ThreadId } from "@t3tools/contracts";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { useDynamicAtom } from "../../runtime/solidBridge.ts";
 import { useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { usePaneWidth } from "../paneWidth.tsx";
 import { KeyHintsBar, QuietAction, SurfaceHeader, ToastStack } from "../components/Primitives.tsx";
+import { PendingTerminalCommandQueue } from "../terminal/initialCommandQueue.ts";
 import { VtRenderScheduler } from "../terminal/vtRenderScheduler.ts";
 import { VtScreen, keyEventToPtySequence } from "../terminal/vtScreen.ts";
 
@@ -65,7 +66,19 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
   let fedChunkCount = 0;
   let fedLastChunkLen = 0;
 
+  const initialCommandQueue = new PendingTerminalCommandQueue<EnvironmentId, ThreadId>((entry) => {
+    void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.terminal.write, {
+      environmentId: entry.environmentId,
+      input: {
+        threadId: entry.threadId,
+        terminalId: entry.terminalId,
+        data: entry.data,
+      },
+    });
+  });
+
   onCleanup(() => {
+    initialCommandQueue.dispose();
     renderScheduler.dispose();
     vt.dispose();
   });
@@ -105,7 +118,10 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
 
   // Incrementally stream raw ANSI bytes from T3 server chunks into the VT100 screen
   createEffect(() => {
-    const key = `${envId() ?? ""}:${threadId()}:${terminalId()}`;
+    const curEnvId = envId();
+    const curThreadId = threadId();
+    const curTerminalId = terminalId();
+    const key = `${curEnvId ?? ""}:${curThreadId}:${curTerminalId}`;
     const res = termAttachRes();
     if (key !== fedSessionKey) {
       fedSessionKey = key;
@@ -114,7 +130,17 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
       vt.reset();
       renderScheduler.flush();
     }
+    if (res._tag === "Failure") {
+      if (curEnvId) {
+        initialCommandQueue.cancel(curEnvId, curThreadId, curTerminalId);
+      }
+      return;
+    }
     if (res._tag !== "Success") return;
+
+    if (curEnvId) {
+      initialCommandQueue.notifyAttached(curEnvId, curThreadId, curTerminalId);
+    }
 
     const chunks = res.value.output.chunks;
     // Detect buffer reset / clear
@@ -192,17 +218,17 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
   let nextTabNum = 1;
   const spawnNewTab = (initialCommand?: string) => {
     const nextId = `term-${++nextTabNum}`;
+    const targetEnvId = envId();
+    const targetThreadId = threadId();
     setTabs((prev) => [...prev, nextId]);
     setTerminalId(nextId);
-    if (initialCommand) {
-      setTimeout(() => {
-        const e = envId();
-        if (!e) return;
-        void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.terminal.write, {
-          environmentId: e,
-          input: { threadId: threadId(), terminalId: nextId, data: initialCommand },
-        });
-      }, 250);
+    if (initialCommand && targetEnvId) {
+      initialCommandQueue.schedule({
+        environmentId: targetEnvId,
+        threadId: targetThreadId,
+        terminalId: nextId,
+        data: initialCommand,
+      });
     }
   };
 
@@ -210,6 +236,7 @@ export function TerminalSurface(props: { readonly focused?: boolean; readonly st
     const e = envId();
     const cur = terminalId();
     if (e) {
+      initialCommandQueue.cancel(e, threadId(), cur);
       void runAtomCommand(ui.runtime.registry, ui.runtime.atoms.terminal.close, {
         environmentId: e,
         input: { threadId: threadId(), terminalId: cur },

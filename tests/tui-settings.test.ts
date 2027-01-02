@@ -189,4 +189,37 @@ describe("~/.t3/userdata/tui-settings.json loader & Nerd Font icons", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  test("throws and preserves existing file on malformed JSON or non-ENOENT read errors, while still creating on ENOENT", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3pane-settings-corrupt-"));
+    const newFile = path.join(tmpDir, "missing-tui-settings.json");
+    const corruptFile = path.join(tmpDir, "corrupt-tui-settings.json");
+    const arrayFile = path.join(tmpDir, "array-tui-settings.json");
+    const dirAsFile = path.join(tmpDir, "dir-settings.json");
+    try {
+      // ENOENT: creates new file cleanly
+      const created = saveTuiSettings({ nerdFontIcons: true }, newFile);
+      expect(created).toEqual({ ...DEFAULT_TUI_SETTINGS, nerdFontIcons: true });
+      expect(fs.existsSync(newFile)).toBe(true);
+
+      // Malformed JSON: must throw and NOT overwrite existing contents
+      const rawBroken = '{"nerdFontIcons": true, "customFlag": 123';
+      fs.writeFileSync(corruptFile, rawBroken, "utf8");
+      expect(() => saveTuiSettings({ ansiColors: true }, corruptFile)).toThrow();
+      expect(fs.readFileSync(corruptFile, "utf8")).toBe(rawBroken);
+
+      // Non-object JSON: must throw and NOT overwrite existing contents
+      fs.writeFileSync(arrayFile, "[1, 2, 3]", "utf8");
+      expect(() => saveTuiSettings({ ansiColors: true }, arrayFile)).toThrow(
+        /expected an object/i,
+      );
+      expect(fs.readFileSync(arrayFile, "utf8")).toBe("[1, 2, 3]");
+
+      // Non-ENOENT read error (EISDIR): must throw
+      fs.mkdirSync(dirAsFile);
+      expect(() => saveTuiSettings({ ansiColors: true }, dirAsFile)).toThrow();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

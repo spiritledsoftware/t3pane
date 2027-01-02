@@ -92,6 +92,14 @@ function numericPaneId(paneId: string): string | null {
   return null;
 }
 
+export function parseZellijNumericPaneId(paneId?: string): number | null {
+  if (!paneId) return null;
+  const raw = numericPaneId(paneId);
+  if (raw === null) return null;
+  const num = Number(raw);
+  return Number.isFinite(num) ? num : null;
+}
+
 interface ZellijPaneRow {
   readonly id: number;
   readonly is_plugin?: boolean;
@@ -126,10 +134,16 @@ export class ZellijMuxProvider implements MuxProvider {
 
   private readonly sessionName: string;
   private readonly initialPaneId: string | null;
+  private readonly exec: typeof execCommand;
 
-  constructor(sessionName: string, initialPaneId: string | null) {
+  constructor(
+    sessionName: string,
+    initialPaneId: string | null,
+    exec: typeof execCommand = execCommand,
+  ) {
     this.sessionName = sessionName;
     this.initialPaneId = initialPaneId;
+    this.exec = exec;
   }
 
   static async create(
@@ -163,7 +177,7 @@ export class ZellijMuxProvider implements MuxProvider {
       const num = numericPaneId(options.originPaneId);
       if (num) env.ZELLIJ_PANE_ID = num;
     }
-    return execCommand(["zellij", "--session", this.sessionName, "action", ...actionArgs], {
+    return this.exec(["zellij", "--session", this.sessionName, "action", ...actionArgs], {
       removeEnv: options?.originPaneId ? [] : ["ZELLIJ_PANE_ID"],
       env,
       cwd: options?.cwd,
@@ -186,8 +200,8 @@ export class ZellijMuxProvider implements MuxProvider {
   }
 
   private async resolveOriginPaneGeometry(originPaneId?: string): Promise<ZellijPaneGeometry | undefined> {
-    const num = originPaneId ? Number(numericPaneId(originPaneId)) : NaN;
-    if (!Number.isFinite(num)) return undefined;
+    const num = parseZellijNumericPaneId(originPaneId);
+    if (num === null) return undefined;
     const panes = await this.fetchRawPanes();
     const row = panes.find((p) => !p.is_plugin && !p.exited && p.id === num);
     if (!row) return undefined;
@@ -209,8 +223,8 @@ export class ZellijMuxProvider implements MuxProvider {
   }
 
   private async findVisibleFloatTabForOrigin(originPaneId?: string): Promise<number | null> {
-    const num = originPaneId ? Number(numericPaneId(originPaneId)) : NaN;
-    if (!Number.isFinite(num)) return null;
+    const num = parseZellijNumericPaneId(originPaneId);
+    if (num === null) return null;
     const panes = await this.fetchRawPanes();
     const row = panes.find((p) => !p.is_plugin && p.id === num);
     if (row?.tab_id === undefined) return null;

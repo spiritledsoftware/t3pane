@@ -9,6 +9,7 @@ import {
   DETAILS_FLOAT_HEIGHT_ROWS,
   DETAILS_FLOAT_WIDTH_COLS,
   SurfaceManager,
+  buildRunAndStayShellArgv,
 } from "../src/daemon/surfaceManager.ts";
 import type { VirtualTtyConnection } from "../src/daemon/virtualTty.ts";
 import { NoneMuxProvider } from "../src/mux/providers/none.ts";
@@ -46,7 +47,10 @@ class FakeAsyncMuxProvider implements MuxProvider {
   readonly focusedPanes: string[] = [];
   readonly openedFloats: FloatOptions[] = [];
   readonly openedSplits: SplitOptions[] = [];
+  readonly openedSplitArgvs: Array<ReadonlyArray<string>> = [];
+  readonly openedShells: Array<{ readonly cwd: string; readonly options: SplitOptions }> = [];
   failNextFloat = false;
+  failAllSplits = false;
   private nextId = 1;
 
   constructor(options?: {
@@ -71,9 +75,13 @@ class FakeAsyncMuxProvider implements MuxProvider {
     return this.originPaneId;
   }
 
-  async openSplit(_argv: ReadonlyArray<string>, options: SplitOptions): Promise<string> {
+  async openSplit(argv: ReadonlyArray<string>, options: SplitOptions): Promise<string> {
     await this.tick();
+    this.openedSplitArgvs.push(argv);
     this.openedSplits.push(options);
+    if (this.failAllSplits) {
+      throw new Error("simulated split failure");
+    }
     const id = `pane-${this.nextId++}`;
     this.livePanes.set(id, { id, floating: false, shell: false });
     return id;
@@ -91,8 +99,9 @@ class FakeAsyncMuxProvider implements MuxProvider {
     return id;
   }
 
-  async openShell(_cwd: string, _options: SplitOptions): Promise<string> {
+  async openShell(cwd: string, options: SplitOptions): Promise<string> {
     await this.tick();
+    this.openedShells.push({ cwd, options });
     const id = `pane-${this.nextId++}`;
     this.livePanes.set(id, { id, floating: false, shell: true });
     return id;
@@ -679,5 +688,91 @@ describe("SurfaceManager single-pane maximize and focus consistency", () => {
     await sm.closeActiveSecondarySurface("overlay");
     expect(sm.listSurfaces().some((s) => s.id === files!.id)).toBe(false);
     expect(appState.focusedSurfaceId()).toBe("main-thread");
+  });
+
+  test("openTerminal executes command in native split or T3 PTY while preserving command-less behavior", async () => {
+    // 1. Native split + local environment with command -> runs command via openSplit (not idle openShell)
+    const native = createNativeManager();
+    await native.sm.openTerminal({
+      cwd: "/repo/app",
+      isLocalEnvironment: true,
+      title: "Script: dev",
+      command: "bun run dev",
+    });
+    expect(native.mux.openedShells).toHaveLength(0);
+    expect(native.mux.openedSplitArgvs).toHaveLength(1);
+    expect(native.mux.openedSplitArgvs[0]?.[1]).toBe("-lc");
+    expect(native.mux.openedSplitArgvs[0]?.[2]).toContain("bun run dev");
+    expect(native.mux.openedSplits[0]?.cwd).toBe("/repo/app");
+
+    // 2. Native split + local environment WITHOUT command -> preserves openShell behavior
+    await native.sm.openTerminal({
+      cwd: "/repo/app",
+      isLocalEnvironment: true,
+      title: "Shell",
+    });
+    expect(native.mux.openedShells).toHaveLength(1);
+    expect(native.mux.openedShells[0]?.cwd).toBe("/repo/app");
+
+    // 3. Single-pane mode with command -> opens terminal with noToggle and emits terminalCommand
+    const single = createSinglePaneManager();
+    single.appState.setSingleRightSurface("terminal");
+    await single.sm.openTerminal({
+      cwd: "/repo/app",
+      isLocalEnvironment: false,
+      title: "Script: test",
+      command: "bun test",
+    });
+    expect(single.appState.singleRightSurface()).toBe("terminal");
+    expect(single.appState.focusedRegion()).toBe("right");
+    expect(single.appState.terminalCommand()).toMatchObject({
+      kind: "new",
+      commandText: "bun test\r",
+    });
+
+    // 4. Single-pane mode WITHOUT command -> still toggles existing terminal closed
+    await single.sm.openTerminal({
+      cwd: "/repo/app",
+      isLocalEnvironment: false,
+      title: "T3 Terminal",
+    });
+    expect(single.appState.singleRightSurface()).toBeNull();
+
+    // 5. Native-split fallback: if opening the fallback terminal surface fails (returns null),
+    // do NOT queue a stale terminalCommand
+    const failingNative = createNativeManager();
+    failingNative.mux.failAllSplits = true;
+    await failingNative.sm.openTerminal({
+      cwd: "/repo/app",
+      isLocalEnvironment: true,
+      title: "Script: build",
+      command: "bun run build",
+    });
+    expect(failingNative.appState.terminalCommand()).toBeNull();
+  });
+
+  test("buildRunAndStayShellArgv handles trailing semicolons, comments, and $SHELL paths with spaces", () => {
+    const withSemi = buildRunAndStayShellArgv("echo hi;", "/bin/sh");
+    expect(withSemi).toEqual(["/bin/sh", "-lc", "echo hi;\nexec '/bin/sh' -l"]);
+    expect(Bun.spawnSync(["/bin/sh", "-n", "-c", withSemi[2]!]).exitCode).toBe(0);
+
+    const withComment = buildRunAndStayShellArgv("echo hi # trailing comment", "/bin/sh");
+    expect(withComment).toEqual([
+      "/bin/sh",
+      "-lc",
+      "echo hi # trailing comment\nexec '/bin/sh' -l",
+    ]);
+    expect(Bun.spawnSync(["/bin/sh", "-n", "-c", withComment[2]!]).exitCode).toBe(0);
+
+    const withSpacesAndQuote = buildRunAndStayShellArgv(
+      "bun run dev",
+      "/Users/my user/it's/zsh",
+    );
+    expect(withSpacesAndQuote).toEqual([
+      "/Users/my user/it's/zsh",
+      "-lc",
+      "bun run dev\nexec '/Users/my user/it'\\''s/zsh' -l",
+    ]);
+    expect(Bun.spawnSync(["/bin/sh", "-n", "-c", withSpacesAndQuote[2]!]).exitCode).toBe(0);
   });
 });

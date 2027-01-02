@@ -65,6 +65,7 @@ export async function startDaemonServer(options: {
     try {
       fs.unlinkSync(getSessionRecordPath(sessionName));
     } catch {}
+    appState.dispose();
     await runtime.dispose().catch(() => {});
     options.onShutdownComplete?.();
   };

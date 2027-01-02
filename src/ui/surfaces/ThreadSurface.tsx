@@ -120,6 +120,7 @@ import {
   resolveThreadModePill,
   routeAskQuestionKey,
   routeFindInThreadKey,
+  routePendingApprovalKey,
 } from "../thread/threadInputRouting.ts";
 import {
   applyComposerTriggerReplacement,
@@ -146,6 +147,7 @@ import {
   groupTimelineItems,
   isTranscriptScrolledAboveBottom,
   isWorkGroupActive,
+  relativizePathWithinRoot,
   resolveBlockCursorOnTimelineChange,
   resolveSubagentEffectiveStatus,
   resolveSubagentPresentation,
@@ -1097,14 +1099,12 @@ export function ThreadSurface(props: {
     if (!block) return false;
     const ref = extractBlockFileRef(block);
     if (!ref) return false;
-    const root =
-      scopedShell()?.thread.worktreePath ?? ui.activeProject()?.project.workspaceRoot ?? null;
-    const rel =
-      root && path.isAbsolute(ref.path) && ref.path.startsWith(root)
-        ? path.relative(root, ref.path)
-        : ref.path;
+    const root = activeCwd();
+    const rel = relativizePathWithinRoot(ref.path, root);
+    const editorTarget =
+      root && !path.isAbsolute(ref.path) ? path.resolve(root, ref.path) : ref.path;
     ui.appState.setSelectedFilePath(rel, root);
-    void ui.openFileInEditor(ref.path, ref.line);
+    void ui.openFileInEditor(editorTarget, ref.line);
     ui.appState.pushToast(
       `Opening ${rel}${ref.line ? `:${ref.line}` : ""} in $EDITOR`,
       "info",
@@ -2023,31 +2023,16 @@ export function ThreadSurface(props: {
 
     // Pending approvals single-key Chords when composer is inactive or empty
     const firstApproval = activePendingApproval();
-    if (
-      firstApproval &&
-      isApprovalLive(firstApproval) &&
-      (!isComposerActive() || composerText().trim().length === 0)
-    ) {
-      if (key.name === "y" && !key.ctrl && !key.option) {
-        key.preventDefault();
-        void handleApproval(firstApproval, "accept");
-        return;
-      }
-      if (key.name === "a" && !key.ctrl && !key.option) {
-        key.preventDefault();
-        void handleApproval(firstApproval, "acceptForSession");
-        return;
-      }
-      if (key.name === "n" && !key.ctrl && !key.option) {
-        key.preventDefault();
-        void handleApproval(firstApproval, "decline");
-        return;
-      }
-      if (key.name === "c" && !key.ctrl && !key.option) {
-        key.preventDefault();
-        void handleApproval(firstApproval, "cancel");
-        return;
-      }
+    const approvalDecision = routePendingApprovalKey({
+      approval: firstApproval,
+      composerActive: isComposerActive(),
+      composerEmpty: composerText().trim().length === 0,
+      key,
+    });
+    if (firstApproval && approvalDecision) {
+      key.preventDefault();
+      void handleApproval(firstApproval, approvalDecision);
+      return;
     }
 
     // Pending user input (`ask_question`) full keyboard routing

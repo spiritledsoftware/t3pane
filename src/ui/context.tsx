@@ -194,29 +194,7 @@ export function formatDuration(ms: number): string {
   return `${hr}h ${remMin}m`;
 }
 
-const LOCAL_UI_SLASH_COMMANDS: ReadonlySet<string> = new Set([
-  "/quit",
-  "/detach",
-  "/model",
-  "/theme",
-  "/diff",
-  "/files",
-  "/pr",
-  "/prs",
-  "/issues",
-  "/usage",
-  "/workflows",
-  "/settings",
-  "/connections",
-  "/scheduled",
-  "/schedule",
-  "/preview",
-  "/clear",
-]);
-
-export function isLocalUiSlashCommand(text: string): boolean {
-  return LOCAL_UI_SLASH_COMMANDS.has(text.trim());
-}
+export { isLocalSlashCommand as isLocalUiSlashCommand } from "../state/threadRequests.ts";
 
 export function truncateText(text: string, max: number): string {
   if (max <= 1) return text.slice(0, Math.max(0, max));
@@ -1997,18 +1975,12 @@ export const T3UiProvider: ParentComponent<{
       const cwd =
         activeThreadShell()?.thread.worktreePath ?? proj.project.workspaceRoot ?? process.cwd();
       const isLocal = runtime.discovered?.source === "local-runtime";
-      const openedNative = await surfaceManager.openNativeShellSplit({
+      await surfaceManager.openTerminal({
         cwd,
         isLocalEnvironment: isLocal,
-        direction: "down",
-        ratio: 0.32,
         title: `Script: ${script.name}`,
         command: script.command,
       });
-      if (!openedNative) {
-        await surfaceManager.openSurface("terminal", { noToggle: true });
-        appState.emitTerminalCommand("new", { commandText: `${script.command}\r` });
-      }
       appState.pushToast(`Running script "${script.name}"`, "info");
       return;
     }
