@@ -11,11 +11,11 @@ import { truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import {
   AutoScrollBox,
   DiffStatPips,
+  InlinePromptBar,
   KeyHintsBar,
   QuietAction,
   SurfaceHeader,
   TabStrip,
-  TextInput,
   ToastStack,
 } from "../components/Primitives.tsx";
 import { createLocalGitDiffController, execGitAsync } from "../diff/gitLocal.ts";
@@ -532,34 +532,6 @@ export function DiffSurface(props: { readonly focused?: boolean; readonly standa
       `${isSelected ? `${ui.icons().cursor} ` : "  "}${wt.isMain ? ui.icons().localCheckout : ui.icons().worktree} ${wt.branch}${wt.isMain ? " (main)" : ""}`,
       wtLayout().branchMaxChars,
     );
-
-  const InlinePromptBar = (p: {
-    readonly label: string;
-    readonly value: string;
-    readonly onInput: (value: string) => void;
-    readonly placeholder: string;
-  }) => (
-    <box
-      flexDirection="row"
-      gap={1}
-      flexShrink={0}
-      paddingLeft={1}
-      paddingRight={1}
-      backgroundColor={c().surfaceOverlay}
-    >
-      <text fg={c().accent} flexShrink={0}>
-        {p.label}
-      </text>
-      <TextInput
-        focused={true}
-        value={p.value}
-        onInput={p.onInput}
-        placeholder={p.placeholder}
-        width="100%"
-        backgroundColor={c().surface}
-      />
-    </box>
-  );
 
   return (
     <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>

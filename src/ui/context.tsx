@@ -196,27 +196,27 @@ export function formatDuration(ms: number): string {
 
 export { isLocalSlashCommand as isLocalUiSlashCommand } from "../state/threadRequests.ts";
 
-const LOCAL_SLASH_OVERLAY_COMMANDS: Readonly<Record<string, OverlayMode>> = {
-  "/model": { kind: "model-picker" },
-  "/project": { kind: "project-picker" },
-  "/projects": { kind: "project-picker" },
-  "/theme": { kind: "theme-picker" },
-};
+const LOCAL_SLASH_OVERLAY_COMMANDS: ReadonlyMap<string, OverlayMode> = new Map([
+  ["/model", { kind: "model-picker" }],
+  ["/project", { kind: "project-picker" }],
+  ["/projects", { kind: "project-picker" }],
+  ["/theme", { kind: "theme-picker" }],
+]);
 
-const LOCAL_SLASH_SURFACE_COMMANDS: Readonly<Record<string, SurfaceKind>> = {
-  "/diff": "diff",
-  "/files": "files",
-  "/pr": "pull-requests",
-  "/prs": "pull-requests",
-  "/issues": "issues",
-  "/usage": "usage",
-  "/workflows": "workflows",
-  "/settings": "settings",
-  "/connections": "connections",
-  "/scheduled": "scheduled-tasks",
-  "/schedule": "scheduled-tasks",
-  "/preview": "preview",
-};
+const LOCAL_SLASH_SURFACE_COMMANDS: ReadonlyMap<string, SurfaceKind> = new Map([
+  ["/diff", "diff"],
+  ["/files", "files"],
+  ["/pr", "pull-requests"],
+  ["/prs", "pull-requests"],
+  ["/issues", "issues"],
+  ["/usage", "usage"],
+  ["/workflows", "workflows"],
+  ["/settings", "settings"],
+  ["/connections", "connections"],
+  ["/scheduled", "scheduled-tasks"],
+  ["/schedule", "scheduled-tasks"],
+  ["/preview", "preview"],
+]);
 
 export function truncateText(text: string, max: number): string {
   if (max <= 1) return text.slice(0, Math.max(0, max));
@@ -1397,12 +1397,12 @@ export const T3UiProvider: ParentComponent<{
       await surfaceManager.detachAll();
       return true;
     }
-    const localOverlay = LOCAL_SLASH_OVERLAY_COMMANDS[trimmed];
+    const localOverlay = LOCAL_SLASH_OVERLAY_COMMANDS.get(trimmed);
     if (localOverlay) {
       await surfaceManager.openOverlay(localOverlay);
       return true;
     }
-    const localSurface = LOCAL_SLASH_SURFACE_COMMANDS[trimmed];
+    const localSurface = LOCAL_SLASH_SURFACE_COMMANDS.get(trimmed);
     if (localSurface) {
       await surfaceManager.openSurface(localSurface);
       return true;

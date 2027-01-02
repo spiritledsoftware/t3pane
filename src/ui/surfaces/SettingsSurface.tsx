@@ -1272,31 +1272,36 @@ export function SettingsSurface(props: {
                   index={0}
                   label="Default Permission Mode"
                   badge="server"
-                  valueText={serverSettings()?.defaultRuntimeMode ?? prefs().defaultRuntimeMode}                />
+                  valueText={serverSettings()?.defaultRuntimeMode ?? prefs().defaultRuntimeMode}
+                />
                 <SettingRow
                   index={1}
                   label="Auto-Pull Repositories on Open"
                   badge="server"
                   valueText={boolText(resolvedServerSettings().defaultAutoPull)}
-                  valueColor={boolColor(resolvedServerSettings().defaultAutoPull)}                />
+                  valueColor={boolColor(resolvedServerSettings().defaultAutoPull)}
+                />
                 <SettingRow
                   index={2}
                   label="Enable Workflows"
                   badge="server"
                   valueText={boolText(resolvedServerSettings().workflowsEnabled)}
-                  valueColor={boolColor(resolvedServerSettings().workflowsEnabled)}                />
+                  valueColor={boolColor(resolvedServerSettings().workflowsEnabled)}
+                />
                 <SettingRow
                   index={3}
                   label="Enable Guest Thread Sharing"
                   badge="server"
                   valueText={boolText(resolvedServerSettings().guestSharingEnabled)}
-                  valueColor={boolColor(resolvedServerSettings().guestSharingEnabled)}                />
+                  valueColor={boolColor(resolvedServerSettings().guestSharingEnabled)}
+                />
                 <SettingRow
                   index={4}
                   label="Prompt Suggestions"
                   badge="server"
                   valueText={boolText(resolvedServerSettings().promptSuggestionsEnabled)}
-                  valueColor={boolColor(resolvedServerSettings().promptSuggestionsEnabled)}                />
+                  valueColor={boolColor(resolvedServerSettings().promptSuggestionsEnabled)}
+                />
                 <text fg={c().textMuted}>{`TUI Settings: ${getTuiSettingsPath()}`}</text>
                 <text fg={c().textMuted}>{`Preferences:  ${getUserPreferencesPath()}`}</text>
                 <text fg={c().textMuted}>{`State:        ${getT3PaneStateDir()}`}</text>
@@ -1310,34 +1315,39 @@ export function SettingsSurface(props: {
                 <SettingRow
                   index={0}
                   label="Color Appearance (Dark / Light)"
-                  valueText={prefs().appearance === "dark" ? "dark" : "light"}                />
+                  valueText={prefs().appearance === "dark" ? "dark" : "light"}
+                />
                 <SettingRow
                   index={1}
                   label="Nerd Font Icons"
                   badge="tui-settings.json"
                   detail={getTuiSettingsPath()}
                   valueText={boolText(ui.appState.tuiSettings().nerdFontIcons)}
-                  valueColor={boolColor(ui.appState.tuiSettings().nerdFontIcons)}                />
+                  valueColor={boolColor(ui.appState.tuiSettings().nerdFontIcons)}
+                />
                 <SettingRow
                   index={2}
                   label="Transparent Terminal Background"
                   badge="tui-settings.json"
                   detail="Leave canvas & sidebar unset so terminal opacity/blur shines through"
                   valueText={boolText(ui.appState.tuiSettings().transparentBackground)}
-                  valueColor={boolColor(ui.appState.tuiSettings().transparentBackground)}                />
+                  valueColor={boolColor(ui.appState.tuiSettings().transparentBackground)}
+                />
                 <SettingRow
                   index={3}
                   label="Compact Pane Chrome"
                   badge="tui-settings.json"
                   detail="auto collapses headers/hints in mux splits & narrow panes"
-                  valueText={ui.appState.tuiSettings().compactChrome}                />
+                  valueText={ui.appState.tuiSettings().compactChrome}
+                />
                 <SettingRow
                   index={4}
                   label="ANSI-16 Terminal Palette"
                   badge="tui-settings.json"
                   detail="Inherit your terminal emulator's native 16-color theme"
                   valueText={boolText(ui.appState.tuiSettings().ansiColors)}
-                  valueColor={boolColor(ui.appState.tuiSettings().ansiColors)}                />
+                  valueColor={boolColor(ui.appState.tuiSettings().ansiColors)}
+                />
                 <Show when={ui.appState.tuiSettings().ansiColors}>
                   <RailBlock railColor={c().warning} bg={c().surfaceRaised}>
                     <text fg={c().warning}>
@@ -1405,37 +1415,43 @@ export function SettingsSurface(props: {
                   label="Show Thinking / Reasoning Blocks"
                   badge="local"
                   valueText={boolText(prefs().showThinking)}
-                  valueColor={boolColor(prefs().showThinking)}                />
+                  valueColor={boolColor(prefs().showThinking)}
+                />
                 <SettingRow
                   index={1}
                   label="Show Tool Calls & Work Log"
                   badge="local"
                   valueText={boolText(prefs().showToolCalls)}
-                  valueColor={boolColor(prefs().showToolCalls)}                />
+                  valueColor={boolColor(prefs().showToolCalls)}
+                />
                 <SettingRow
                   index={2}
                   label="Send Message on Enter"
                   badge="local"
                   detail="When off, use Ctrl+Enter to submit."
                   valueText={boolText(prefs().sendOnEnter)}
-                  valueColor={boolColor(prefs().sendOnEnter)}                />
+                  valueColor={boolColor(prefs().sendOnEnter)}
+                />
                 <SettingRow
                   index={3}
                   label="Follow-up while Running"
                   badge="local"
-                  valueText={prefs().followUpBehavior}                />
+                  valueText={prefs().followUpBehavior}
+                />
                 <SettingRow
                   index={4}
                   label="Inline Prompt Suggestions"
                   badge="server"
                   valueText={boolText(resolvedServerSettings().promptSuggestionsEnabled)}
-                  valueColor={boolColor(resolvedServerSettings().promptSuggestionsEnabled)}                />
+                  valueColor={boolColor(resolvedServerSettings().promptSuggestionsEnabled)}
+                />
                 <SettingRow
                   index={5}
                   label="Background Thread Compaction"
                   badge="server"
                   valueText={boolText(resolvedServerSettings().backgroundCompactionEnabled)}
-                  valueColor={boolColor(resolvedServerSettings().backgroundCompactionEnabled)}                />
+                  valueColor={boolColor(resolvedServerSettings().backgroundCompactionEnabled)}
+                />
               </Match>
 
               {/* THREADS & SIDEBAR */}
@@ -1448,31 +1464,36 @@ export function SettingsSurface(props: {
                   label="Boring Sidebar (Project-First Hierarchy)"
                   badge="local"
                   valueText={boolText(prefs().boringSidebar)}
-                  valueColor={boolColor(prefs().boringSidebar)}                />
+                  valueColor={boolColor(prefs().boringSidebar)}
+                />
                 <SettingRow
                   index={1}
                   label="Expand Working Section"
                   badge="local"
                   valueText={boolText(prefs().workingExpanded)}
-                  valueColor={boolColor(prefs().workingExpanded)}                />
+                  valueColor={boolColor(prefs().workingExpanded)}
+                />
                 <SettingRow
                   index={2}
                   label="Expand Snoozed Section"
                   badge="local"
                   valueText={boolText(prefs().snoozedExpanded)}
-                  valueColor={boolColor(prefs().snoozedExpanded)}                />
+                  valueColor={boolColor(prefs().snoozedExpanded)}
+                />
                 <SettingRow
                   index={3}
                   label="Expand Settled Section"
                   badge="local"
                   valueText={boolText(prefs().settledExpanded)}
-                  valueColor={boolColor(prefs().settledExpanded)}                />
+                  valueColor={boolColor(prefs().settledExpanded)}
+                />
                 <SettingRow
                   index={4}
                   label="Thread Groups"
                   badge="server"
                   valueText={boolText(resolvedServerSettings().threadGroupsEnabled)}
-                  valueColor={boolColor(resolvedServerSettings().threadGroupsEnabled)}                />
+                  valueColor={boolColor(resolvedServerSettings().threadGroupsEnabled)}
+                />
                 <SettingRow
                   index={5}
                   label="Auto-Settle Idle Threads After"
@@ -1481,25 +1502,29 @@ export function SettingsSurface(props: {
                     serverSettings()?.sidebarAutoSettleAfterDays
                       ? `${serverSettings()!.sidebarAutoSettleAfterDays}d`
                       : "Off"
-                  }                />
+                  }
+                />
                 <SettingRow
                   index={6}
                   label="Keep Open-PR Threads Unsettled"
                   badge="server"
                   valueText={boolText(resolvedServerSettings().sidebarAutoSettleKeepPullRequests)}
-                  valueColor={boolColor(resolvedServerSettings().sidebarAutoSettleKeepPullRequests)}                />
+                  valueColor={boolColor(resolvedServerSettings().sidebarAutoSettleKeepPullRequests)}
+                />
                 <SettingRow
                   index={7}
                   label="Auto-Settle Thread on PR Merge"
                   badge="server"
                   valueText={boolText(resolvedServerSettings().sidebarAutoSettleOnMerge)}
-                  valueColor={boolColor(resolvedServerSettings().sidebarAutoSettleOnMerge)}                />
+                  valueColor={boolColor(resolvedServerSettings().sidebarAutoSettleOnMerge)}
+                />
                 <SettingRow
                   index={8}
                   label="Auto-Resume Rate-Limited Threads"
                   badge="server"
                   valueText={boolText(resolvedServerSettings().autoResumeLimitedThreads)}
-                  valueColor={boolColor(resolvedServerSettings().autoResumeLimitedThreads)}                />
+                  valueColor={boolColor(resolvedServerSettings().autoResumeLimitedThreads)}
+                />
               </Match>
 
               {/* ARCHIVED THREADS */}
@@ -1577,32 +1602,37 @@ export function SettingsSurface(props: {
                   index={0}
                   label="Diff Layout Mode"
                   badge="local"
-                  valueText={prefs().diffLayout}                />
+                  valueText={prefs().diffLayout}
+                />
                 <SettingRow
                   index={1}
                   label="Ignore Whitespace Changes"
                   badge="local"
                   valueText={boolText(prefs().diffIgnoreWhitespace)}
-                  valueColor={boolColor(prefs().diffIgnoreWhitespace)}                />
+                  valueColor={boolColor(prefs().diffIgnoreWhitespace)}
+                />
                 <SettingRow
                   index={2}
                   label="Default Pull Request Merge Method"
                   badge="server"
                   valueText={formatPullRequestMergeMethod(
                     resolvedServerSettings().pullRequestMergeMethod,
-                  )}                />
+                  )}
+                />
                 <SettingRow
                   index={3}
                   label="AI Pull Request Review Guides"
                   badge="server"
                   valueText={boolText(resolvedServerSettings().reviewGuidesEnabled)}
-                  valueColor={boolColor(resolvedServerSettings().reviewGuidesEnabled)}                />
+                  valueColor={boolColor(resolvedServerSettings().reviewGuidesEnabled)}
+                />
                 <SettingRow
                   index={4}
                   label="Remove Agent Credits on Merge"
                   badge="server"
                   valueText={boolText(resolvedServerSettings().removeAgentCreditsOnMerge)}
-                  valueColor={boolColor(resolvedServerSettings().removeAgentCreditsOnMerge)}                />
+                  valueColor={boolColor(resolvedServerSettings().removeAgentCreditsOnMerge)}
+                />
               </Match>
 
               {/* WORKTREES */}
@@ -1614,18 +1644,21 @@ export function SettingsSurface(props: {
                   index={0}
                   label="Default Workspace Mode for New Threads"
                   badge="server"
-                  valueText={serverSettings()?.defaultThreadEnvMode ?? prefs().defaultWorkspaceMode}                />
+                  valueText={serverSettings()?.defaultThreadEnvMode ?? prefs().defaultWorkspaceMode}
+                />
                 <SettingRow
                   index={1}
                   label="Start New Worktrees from Origin"
                   badge="server"
                   valueText={boolText(resolvedServerSettings().newWorktreesStartFromOrigin)}
-                  valueColor={boolColor(resolvedServerSettings().newWorktreesStartFromOrigin)}                />
+                  valueColor={boolColor(resolvedServerSettings().newWorktreesStartFromOrigin)}
+                />
                 <SettingRow
                   index={2}
                   label="Git Submodules in Worktrees"
                   badge="server"
-                  valueText={resolvedServerSettings().worktreeSubmodules ?? "default"}                />
+                  valueText={resolvedServerSettings().worktreeSubmodules ?? "default"}
+                />
               </Match>
 
               {/* PROJECTS & SCRIPTS */}
@@ -1796,7 +1829,8 @@ export function SettingsSurface(props: {
                   label="T3 MCP Gateway"
                   badge="server"
                   valueText={boolText(resolvedServerSettings().mcpGatewayEnabled)}
-                  valueColor={boolColor(resolvedServerSettings().mcpGatewayEnabled)}                />
+                  valueColor={boolColor(resolvedServerSettings().mcpGatewayEnabled)}
+                />
                 <Show when={mcpFormOpen()}>
                   <RailBlock
                     railColor={c().accent}
@@ -1852,7 +1886,8 @@ export function SettingsSurface(props: {
                         }
                         badge={cfg.transport.type}
                         valueText={`${boolText(cfg.enabled)} · d del`}
-                        valueColor={boolColor(cfg.enabled)}                      />
+                        valueColor={boolColor(cfg.enabled)}
+                      />
                     )}
                   </For>
                 </Show>

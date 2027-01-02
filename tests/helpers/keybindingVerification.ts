@@ -95,6 +95,7 @@ export function verifyCheatsheetMatchesLiveStepping(
 
   // Converse: every Key Sequence reachable via stepKeySequence (exploring continuations) MUST appear in cheatsheet!
   const cheatsheetByKey = new Map(cheatsheet.map((r) => [r.canonicalKey, r.command]));
+  const reachable = new Map<string, (typeof cheatsheet)[number]["command"]>();
   const explore = (prefix: ReadonlyArray<string>) => {
     const conts = getActiveContinuations(prefix, compiled, ctx);
     for (const entry of conts) {
@@ -112,6 +113,7 @@ export function verifyCheatsheetMatchesLiveStepping(
           "reachable-command-in-cheatsheet",
           `sequence "${fullKey}" executes "${entry.command}" via stepKeySequence, but cheatsheet has ${JSON.stringify(cheatsheetByKey.get(fullKey) ?? null)}`,
         );
+        reachable.set(fullKey, entry.command);
       } else {
         assertCond(
           step.kind === "prefix",
@@ -125,4 +127,10 @@ export function verifyCheatsheetMatchesLiveStepping(
     }
   };
   explore([]);
+  assertEqual(
+    cheatsheetByKey,
+    reachable,
+    "cheatsheet-equals-reachable",
+    "cheatsheet entries and live stepKeySequence-reachable commands must match in both directions",
+  );
 }

@@ -34,7 +34,7 @@ import { clampSelectionIndex } from "../../state/secondarySurfaces.ts";
 import { runCheckedAtomCommand } from "../../state/threadExecution.ts";
 import { formatRelativeTime, toneColor, truncateText, useSurfaceKeyContext, useT3Ui } from "../context.tsx";
 import { MarkdownView } from "../components/MarkdownView.tsx";
-import { AutoScrollBox, KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TabStrip, TextInput, ToastStack } from "../components/Primitives.tsx";
+import { AutoScrollBox, InlinePromptBar, KeyHintsBar, QuietAction, RailBlock, SurfaceHeader, TabStrip, TextInput, ToastStack } from "../components/Primitives.tsx";
 import {
   lineToPullRequestReviewPosition,
   parseUnifiedPatch,
@@ -745,34 +745,6 @@ export function PullRequestsSurface(props: {
         ? ui.theme().semantic.guest
         : c().error;
 
-  const InlineComposerBar = (p: {
-    readonly label: string;
-    readonly value: string;
-    readonly onInput: (value: string) => void;
-    readonly placeholder: string;
-  }) => (
-    <box
-      flexDirection="row"
-      gap={1}
-      flexShrink={0}
-      paddingLeft={1}
-      paddingRight={1}
-      backgroundColor={c().surfaceOverlay}
-    >
-      <text fg={c().accent} flexShrink={0}>
-        {p.label}
-      </text>
-      <TextInput
-        focused={true}
-        value={p.value}
-        onInput={p.onInput}
-        placeholder={p.placeholder}
-        width="100%"
-        backgroundColor={c().surface}
-      />
-    </box>
-  );
-
   return (
     <box flexDirection="column" width="100%" height="100%" backgroundColor={c().canvas}>
       <SurfaceHeader
@@ -1073,7 +1045,7 @@ export function PullRequestsSurface(props: {
 
                 {/* Top-level Comment Input */}
                 <Show when={commentOpen()}>
-                  <InlineComposerBar
+                  <InlinePromptBar
                     label="PR Comment:"
                     value={commentBody()}
                     onInput={(v) => setCommentBody(v)}
@@ -1083,7 +1055,7 @@ export function PullRequestsSurface(props: {
 
                 {/* Inline Review Draft Composer */}
                 <Show when={inlineDraftOpen()}>
-                  <InlineComposerBar
+                  <InlinePromptBar
                     label={`Inline (${activeDiffFile()?.path}:${activeDiffLine()?.newLine ?? activeDiffLine()?.oldLine ?? "?"}):`}
                     value={inlineDraftBody()}
                     onInput={(v) => setInlineDraftBody(v)}
@@ -1131,7 +1103,7 @@ export function PullRequestsSurface(props: {
 
                 {/* Inline Reply Bar for Review Threads */}
                 <Show when={replyThreadId() !== null}>
-                  <InlineComposerBar
+                  <InlinePromptBar
                     label="Reply:"
                     value={replyBody()}
                     onInput={(v) => setReplyBody(v)}

@@ -594,6 +594,39 @@ export function TextInput(props: InputProps) {
   );
 }
 
+export function InlinePromptBar(props: {
+  readonly label: string;
+  readonly value: string;
+  readonly onInput: (value: string) => void;
+  readonly placeholder: string;
+}) {
+  const ui = useT3Ui();
+  const c = () => ui.theme().colors;
+
+  return (
+    <box
+      flexDirection="row"
+      gap={1}
+      flexShrink={0}
+      paddingLeft={1}
+      paddingRight={1}
+      backgroundColor={c().surfaceOverlay}
+    >
+      <text fg={c().accent} flexShrink={0}>
+        {props.label}
+      </text>
+      <TextInput
+        focused={true}
+        value={props.value}
+        onInput={(value) => props.onInput(value)}
+        placeholder={props.placeholder}
+        width="100%"
+        backgroundColor={c().surface}
+      />
+    </box>
+  );
+}
+
 type AutoScrollbarOptions<T> = Omit<NonNullable<T>, "visible"> & {
   readonly visible?: never;
 };
