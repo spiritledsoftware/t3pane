@@ -1,5 +1,15 @@
 # t3pane
 
+## 0.5.3
+
+### Patch Changes
+
+- [#129](https://github.com/spiritledsoftware/t3pane/pull/129) [`355a4f1`](https://github.com/spiritledsoftware/t3pane/commit/355a4f184f4e22741cb596cfb4dc8dbfbb0990c9) Thanks [@ian-pascoe](https://github.com/ian-pascoe)! - Fix `HerdrAppMuxProvider.focusPane` stale-surface recovery and verified mux, daemon, state, and surface runtime bugs (reattach error handling, Rex constructor env isolation, Zellij pane ID coercion, settings write safety, appState watcher lifecycle, `/project` slash-command parity, project script execution, async/cancelable local git diff and commands, preview URL validation and thread media reset, terminal initial-command timer cleanup, and thread file-path/approval-modifier guards).
+
+- [#127](https://github.com/spiritledsoftware/t3pane/pull/127) [`b4be1e2`](https://github.com/spiritledsoftware/t3pane/commit/b4be1e296d02fcffb10ddcc7aba981b88deb8a92) Thanks [@ian-pascoe](https://github.com/ian-pascoe)! - Surface command failures cleanly across Pull Requests, Scheduled Tasks, Issues, Overlays, and Thread actions without discarding user drafts on error, and wire inline secret requests to the real `secrets.answerRequest` RPC with masked input and decline support.
+
+- [#132](https://github.com/spiritledsoftware/t3pane/pull/132) [`3385d08`](https://github.com/spiritledsoftware/t3pane/commit/3385d0864db353e522e76ba8d9184692e68ac5cc) Thanks [@ian-pascoe](https://github.com/ian-pascoe)! - Replace the hand-rolled greedy fuzzy matcher in `src/ui/fuzzy.ts` with `fuzzysort` v4.1.0 (preserving smart-case semantics) for faster picker filtering and multi-term/Unicode-aware matching.
+
 ## 0.5.2
 
 ### Patch Changes

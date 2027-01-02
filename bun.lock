@@ -36,7 +36,7 @@
     },
     "packages/t3pane": {
       "name": "t3pane",
-      "version": "0.5.2",
+      "version": "0.5.3",
       "bin": {
         "t3pane": "bin/t3pane.mjs",
       },
